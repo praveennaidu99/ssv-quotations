@@ -297,3 +297,17 @@
   /* force crisp fills/colours in the PDF */
   *{ -webkit-print-color-adjust:exact; print-color-adjust:exact }
 }
+
+
+/* HSN summary under a GST invoice (Settings switch, off by default) */
+.d-hsn{margin-top:2mm}
+.d-hsn th,.d-hsn td{font-size:calc(var(--fs) * .85);padding:1mm 2mm}
+.d-hsn td.num{text-align:right}
+.d-hsn tr.d-hsn-total td{font-weight:700}
+/* rate list */
+.d-ratetitle{text-align:center;margin:3mm 0 1mm}
+.d-ratedate{text-align:right;margin-bottom:2mm}
+.d-rates td.desc{text-align:left}
+.d-rates td.num{text-align:right}
+.d-rates td.sl{text-align:center}
+.d-ratenote{font-size:calc(var(--fs) * .85);margin-top:3mm}

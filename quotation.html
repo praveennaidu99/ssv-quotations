@@ -188,6 +188,9 @@
         <div class="card home-draft" id="homeDraft" hidden></div>
         <div class="due-banner" id="homeDue" hidden></div>
         <div class="start-card" id="homeStart" hidden></div>
+        <div class="due-banner" id="homeCloud" hidden></div>
+        <div class="due-banner is-late" id="homeBackup" hidden></div>
+        <div class="card follow-card" id="homeFollow" hidden></div>
 
         <div class="kw-row" id="homeKpis"></div>
 
@@ -389,6 +392,7 @@
               </div>
             </div>
             <p class="hint ed-tip">Type in <b>Description</b> — past items and their last rate are suggested.</p>
+            <div class="quick-items" id="quickItems" hidden></div>
 
             <div class="lines-wrap">
               <table class="lines" id="linesTable">
@@ -474,6 +478,18 @@
               <label class="field" data-layouts="A B">
                 <span>Vehicle number</span>
                 <input type="text" id="q_vehicle" placeholder="TS 03 UB 3700">
+              </label>
+              <label class="field" data-layouts="A B">
+                <span>E-way bill no. <small>(blank = hide)</small></span>
+                <input type="text" id="q_ewayNo" placeholder="12-digit number" inputmode="numeric">
+              </label>
+              <label class="field" data-layouts="A B">
+                <span>Transporter <small>(blank = hide)</small></span>
+                <input type="text" id="q_transporter" placeholder="e.g. SRI SAI TRANSPORT">
+              </label>
+              <label class="field" data-layouts="A B">
+                <span>Distance <small>(km, blank = hide)</small></span>
+                <input type="text" id="q_distance" placeholder="e.g. 140" inputmode="numeric">
               </label>
               <label class="field span-2" data-layouts="A B">
                 <span>Quantity beside NET TOTAL <small>(blank = add up every line automatically)</small></span>
@@ -784,6 +800,43 @@
 
         <div class="card">
           <div class="card-head">
+            <h2>Jobs</h2><span class="muted">quotation → challan → invoice → paid</span>
+          </div>
+          <div class="chips" id="jobStages" role="group" aria-label="Job stage"></div>
+          <div class="lines-wrap">
+            <table class="grid-table jobs-table">
+              <thead><tr><th>Date</th><th>Customer / job</th><th>Documents</th><th class="col-n">Value</th><th>Stage</th></tr></thead>
+              <tbody id="jobsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Cash book</h2>
+            <label class="field-inline"><span>Month</span><input type="month" id="cashMonth" class="inline-select"></label>
+          </div>
+          <div class="cash-form">
+            <label class="field"><span>Date</span><input type="date" id="cashDate"></label>
+            <label class="field cash-note"><span>What for</span><input type="text" id="cashNote" placeholder="e.g. Labour wages, diesel, advance from customer"></label>
+            <label class="field"><span>Amount</span><input type="number" id="cashAmt" step="0.01" min="0" inputmode="decimal"></label>
+            <label class="field"><span>Category (cash out)</span><select id="cashCat"></select></label>
+            <div class="row-actions cash-btns">
+              <button type="button" class="btn" id="cashIn">+ Cash in</button>
+              <button type="button" class="btn btn-primary" id="cashOut">− Cash out</button>
+            </div>
+          </div>
+          <p class="hint">Cash bills from the Bills screen and cash payments on invoices appear here by themselves.</p>
+          <div class="lines-wrap">
+            <table class="grid-table cash-table">
+              <thead><tr><th>Date</th><th>Particulars</th><th class="col-n">Cash in</th><th class="col-n">Cash out</th><th class="col-n">Balance</th></tr></thead>
+              <tbody id="cashBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
             <h2>GST summary by month</h2>
             <span class="muted">for GSTR-1 / GSTR-3B</span>
           </div>
@@ -803,7 +856,11 @@
         <div class="list-head">
           <div class="list-head-top">
             <h1>Products</h1>
-            <button class="btn btn-primary" id="btnAddItem">+ Add product</button>
+            <div class="row-actions wrap">
+              <button class="btn" id="btnRateList" title="Your price list as a letterhead PDF (only what the search shows, if you searched)">Rate list PDF</button>
+              <button class="btn btn-wa" id="btnRateShare">Send rate list</button>
+              <button class="btn btn-primary" id="btnAddItem">+ Add product</button>
+            </div>
           </div>
           <div class="hist-summary" id="itemStats"></div>
         </div>
@@ -874,6 +931,7 @@
             <button class="btn btn-small btn-primary" id="btnAddCustomer">+ Add customer</button>
           </div>
         </div>
+        <div class="chips cust-chips" id="custChips" role="group" aria-label="Show customers"></div>
         <div class="cust-grid" id="custGrid"></div>
         <p class="hint">The quickest way to add one: fill in the billing address on a document and press <b>Save as customer</b>.</p>
       </div>
@@ -1044,6 +1102,7 @@
             </div>
             <label class="field checkline span-2"><input type="checkbox" id="s_roundTotal"><span>Round grand total to a whole number</span></label>
             <label class="field checkline span-2"><input type="checkbox" id="s_showWords"><span>Print the amount in words</span></label>
+            <label class="field checkline span-2"><input type="checkbox" id="s_hsnSummary"><span>Print an HSN summary table under GST invoices (taxable value and tax per HSN/SAC)</span></label>
             <label class="field"><span>Word for currency</span><input type="text" id="s_wordsCurrency" placeholder="RUPEES"></label>
             <label class="field"><span>Words ending</span><input type="text" id="s_wordsSuffix" placeholder="ONLY/-"></label>
           </div>
@@ -1199,6 +1258,38 @@
 
   <!-- What a merge would do, shown before anything is written. Nothing reaches the
        database until the Add button in here is pressed. -->
+  <!-- ---------------- ONE CUSTOMER ---------------- -->
+  <div class="modal" id="custDialog" hidden>
+    <div class="modal-box">
+      <div class="modal-head">
+        <h2 id="custDlgTitle">Edit customer</h2>
+        <button class="icon-btn" id="custDlgClose" title="Close">×</button>
+      </div>
+      <p class="modal-sub" id="cdIssues"></p>
+      <div class="grid grid-2">
+        <label class="field span-2"><span>Customer name</span><input type="text" id="cd_name"></label>
+        <label class="field span-2"><span>Address <small>(one line per line)</small></span><textarea id="cd_address" rows="5"></textarea></label>
+        <label class="field"><span>Pin</span><input type="text" id="cd_pin" inputmode="numeric"></label>
+        <label class="field"><span>State</span><input type="text" id="cd_state"></label>
+        <label class="field"><span>Cell</span><input type="text" id="cd_phone" inputmode="tel"></label>
+        <label class="field"><span>GSTIN</span><input type="text" id="cd_gstin"></label>
+        <label class="field"><span>Contact person</span><input type="text" id="cd_contact"></label>
+        <label class="field"><span>Email</span><input type="text" id="cd_email" inputmode="email"></label>
+      </div>
+      <div class="row-actions wrap pay-actions">
+        <button type="button" class="btn" id="cdTidy" title="Take out lines like 'Shipping Address', 'INVOICE NO.', repeated names; move phone, GSTIN and pin to their boxes">Tidy address</button>
+        <button type="button" class="btn btn-primary" id="cdSave">Save</button>
+      </div>
+      <div class="cd-merge" id="cdMergeRow">
+        <p class="hint">Same customer saved twice? Merge this one into the other — its documents move across.</p>
+        <div class="row-actions wrap">
+          <select id="cdMergeInto" class="inline-select"></select>
+          <button type="button" class="btn btn-small btn-danger-ghost" id="cdMerge">Merge</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- ---------------- PAYMENTS FOR ONE INVOICE ---------------- -->
   <div class="modal" id="payDialog" hidden>
     <div class="modal-box">

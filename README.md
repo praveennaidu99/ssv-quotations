@@ -941,6 +941,28 @@ The PDF libraries (html2canvas 1.4.1, jsPDF 2.5.1, MIT) are in `assets/vendor/pd
 **The editor** is three steps — 1 Customer, 2 Items, 3 Tax & total — with the number and date above them.
 Fields used now and then are under **More…** in each step; nothing was removed.
 
+## Your data on every device, and the assistant extras
+
+**Added 21 November 2026.**
+
+**Cloud (More → Cloud backup).** Sign in with email and password (set in Supabase → Authentication → Users;
+no e-mail codes needed). On an empty device the latest cloud copy loads by itself; on a device with work of
+its own, Home offers **Add it** when another device has saved newer work (a merge — nothing is removed).
+Every save backs up, compressed. An empty device never uploads, so it cannot replace the real copy.
+
+| Feature | Where |
+|---|---|
+| **Customer clean-up** — finds messy names/addresses and duplicates; **Tidy all addresses**, a proper edit form, **Merge** | Customers |
+| **Delivery challan → GST invoice** | Make GST invoice button on a saved challan |
+| **E-way bill no., transporter, distance** — printed beside the totals only when filled | Editor → Notes, terms & extra boxes |
+| **Rate list PDF / Send rate list** — letterhead price list (what the search shows) | Products |
+| **Follow up** — quotations unanswered 3+ days, with WhatsApp follow-up, Got the order, Lost | Home |
+| **Cash book** — cash in/out by month with opening and closing balance | Money |
+| **Jobs** — quotation → challan → invoice → paid | Money |
+| **Backup reminder** — after 7 days without a backup, when the cloud is off | Home |
+| **HSN summary table** under GST invoices | Settings switch, off by default |
+| **Quick add** — your 8 most used items as one-tap chips | Editor, step 2 |
+
 ## Changing the printed page
 
 The printed document lives in exactly two places, separate from the rest of the app:

@@ -182,6 +182,7 @@ function defaultDB() {
       roundGrandTotal: true,
 
       showAmountWords: true,
+      hsnSummary: false,
       wordsCurrency: 'RUPEES',
       wordsSuffix: 'ONLY/-',
 
@@ -1725,6 +1726,7 @@ function renderHomeSummary() {
   renderHomeCharts(F, fyLabel);
   renderDueBanner('homeDue', true);
   renderHomeStart();
+  renderAssistHome();
 }
 
 /* ---------- monthly billing: capsule bars ---------- */
@@ -1861,6 +1863,7 @@ const FIELD_MAP = {
   q_docType: 'docType', q_number: 'number', q_date: 'date', q_validUntil: 'validUntil',
   q_category: 'category', q_status: 'status', q_reference: 'reference',
   q_sideNote: 'sideNote', q_vehicle: 'vehicle', q_qtyTotal: 'qtyTotalText',
+  q_ewayNo: 'ewayNo', q_transporter: 'transporter', q_distance: 'distance',
   q_notes: 'notes', q_terms: 'terms',
   q_projectTitle: 'projectTitle', q_transfer: 'transfer', q_scopeNote: 'scopeNote'
 };
@@ -2633,7 +2636,8 @@ function renderGridForm(H, opt) {
   const totalRows = 1 + t.taxRows.length + (t.discount ? 1 : 0) + (t.taxRows.length ? 1 : 0);
   const sideNote = [
     Q.sideNote ? esc(Q.sideNote) : '',
-    Q.vehicle ? '<span class="veh">VEHICLE NUMBER<br>' + esc(Q.vehicle) + '</span>' : ''
+    Q.vehicle ? '<span class="veh">VEHICLE NUMBER<br>' + esc(Q.vehicle) + '</span>' : '',
+    ewayNoteHtml()
   ].join('');
 
   /* An imported document whose item rows could not be read still knows its total, from
@@ -2692,6 +2696,7 @@ function renderGridForm(H, opt) {
            '<div class="d-block-label">Payment details:</div>' + bankLines() + '</td></tr>');
   }
   H.push('</tbody></table>');
+  H.push(hsnSummaryHtml(t));
 
   docSign(H);
 }
@@ -3325,7 +3330,7 @@ function renderHistory() {
           '\u22ef</button>' +
         '<div class="row-menu" hidden>' +
           (q.committed && t.key === 'invoice' ? '<button type="button" data-pay="' + q.id + '">Payments\u2026</button>' : '') +
-          (q.committed && (t.key === 'quotation' || t.key === 'proforma_invoice') ? '<button type="button" data-mkinv="' + q.id + '">Make GST invoice</button>' : '') +
+          (q.committed && (t.key === 'quotation' || t.key === 'proforma_invoice' || t.key === 'delivery_challan') ? '<button type="button" data-mkinv="' + q.id + '">Make GST invoice</button>' : '') +
           (q.committed ? '<button type="button" data-wa="' + q.id + '">Send PDF on WhatsApp</button>' : '') +
           '<button type="button" data-dup="' + q.id + '">Copy to a new document</button>' +
           '<button type="button" class="danger" data-delq="' + q.id + '">Delete\u2026</button>' +
@@ -3947,8 +3952,12 @@ function deleteProduct(id) {
    --------------------------------------------------------- */
 function renderCustomers() {
   const term = ($('custSearch').value || '').toLowerCase().trim();
-  const list = DB.customers.filter((c) => !term ||
-    PARTY_FIELDS.map((f) => c[f]).filter(Boolean).join(' ').toLowerCase().includes(term));
+  renderCustChips();
+  const all = DB.customers;
+  const list = all.filter((c) => (!term ||
+    PARTY_FIELDS.map((f) => c[f]).filter(Boolean).join(' ').toLowerCase().includes(term)) &&
+    (CUST_FILTER === 'all' || (CUST_FILTER === 'dup' ? custIssues(c, all).indexOf('possible duplicate') >= 0
+                                                     : custIssues(c, all).some((x) => x !== 'possible duplicate'))));
 
   const grid = $('custGrid');
   if (!list.length) {
@@ -3964,6 +3973,7 @@ function renderCustomers() {
     const count = DB.quotes.filter((q) => q.customerId === c.id).length;
     return '<div class="cust-card" data-id="' + c.id + '">' +
       '<h3>' + esc(c.name || '(no name)') + '</h3>' +
+      (custIssues(c, all).length ? '<p class="cust-issues">' + custIssues(c, all).map((x) => '<span class="pill rejected">' + esc(x) + '</span>').join(' ') + '</p>' : '') +
       '<p>' + esc(lines) + '</p>' +
       (count ? '<p style="margin-top:6px;color:#8b94a3">' + count + ' document' + (count > 1 ? 's' : '') + '</p>' : '') +
       '<div class="cust-actions">' +
@@ -3974,47 +3984,11 @@ function renderCustomers() {
   }).join('') + moreRow('customers', list.length, page.length, 0);
 }
 
-const CUST_PROMPTS = [
-  ['name', 'Customer name:'],
-  ['address', 'Address (commas become new lines):'],
-  ['pin', 'Pin:'],
-  ['state', 'State:'],
-  ['phone', 'Cell:'],
-  ['gstin', 'GSTIN:']
-];
-
-function editCustomerDialog(c) {
-  const next = {};
-  for (const [f, label] of CUST_PROMPTS) {
-    const cur = f === 'address' ? String(c.address || '').replace(/\n/g, ', ') : (c[f] || '');
-    const v = prompt(label, cur);
-    if (v === null) return false;
-    next[f] = f === 'address'
-      ? v.split(',').map((x) => x.trim()).filter(Boolean).join('\n')
-      : v.trim();
-  }
-  Object.assign(c, next);
-  touchCustomer(c.id);
-  acInvalidate();
-  save();
-  renderCustomers();
-  refreshPickers();
-  return true;
-}
+/* Adding and editing a customer is a form (openCustDialog, section 18e), not a chain of prompts. */
 
 function bindCustomers() {
   $('custSearch').addEventListener('input', () => { resetShown('customers'); renderCustomers(); });
-  $('btnAddCustomer').addEventListener('click', () => {
-    const c = blankCustomer();
-    DB.customers.push(c);
-    const kept = editCustomerDialog(c);
-    if (!kept || !c.name) {
-      DB.customers = DB.customers.filter((x) => x.id !== c.id);
-      removeRec('customers', c.id);
-      save();
-      renderCustomers();
-    }
-  });
+  $('btnAddCustomer').addEventListener('click', () => openCustDialog(null));
   $('custGrid').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -4023,7 +3997,7 @@ function bindCustomers() {
     const c = DB.customers.find((x) => x.id === id);
     if (!c) return;
 
-    if (b.dataset.editc) editCustomerDialog(c);
+    if (b.dataset.editc) openCustDialog(c);
     else if (b.dataset.delc) {
       if (confirm('Delete “' + c.name + '”? Saved documents keep their own copy of the address.')) {
         DB.customers = DB.customers.filter((x) => x.id !== id);
@@ -4083,6 +4057,7 @@ const SET_MAP = {
   s_tax2On: ['tax2', 'on', 'bool'], s_tax2Label: ['tax2', 'label'], s_tax2Rate: ['tax2', 'rate', 'num'],
   s_roundTotal: ['roundGrandTotal', null, 'bool'],
   s_showWords: ['showAmountWords', null, 'bool'],
+  s_hsnSummary: ['hsnSummary', null, 'bool'],
   s_wordsCurrency: ['wordsCurrency'], s_wordsSuffix: ['wordsSuffix'],
 
   s_terms: ['terms'],
@@ -4465,6 +4440,7 @@ function saveBackupOnPhone(P, name, json) {
 
 /** @param name optional file name — the merge uses it to mark its pre-merge backup. */
 function exportBackup(name) {
+  markBackedUp();
   name = typeof name === 'string' && name ? name : 'ssv-backup-' + todayISO() + '.json';
   const json = JSON.stringify(backupPayload(), null, 2);
   const phone = mobile();
@@ -4622,6 +4598,8 @@ function cloudBackupSoon() {
 
 function cloudBackupNow(force) {
   if (!cloudReady()) return Promise.resolve(false);
+  /* never send an empty database: a new device signing in would replace the real copy as "latest" */
+  if (localIsEmpty()) return Promise.resolve(false);
   if (cloudBusy) { cloudAgain = true; return Promise.resolve(false); }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     cloudSet('waiting', 'No internet — it will back up when the connection is back');
@@ -4646,6 +4624,9 @@ function cloudBackupNow(force) {
     }, tok))).then(() => {
       cloudLsSet(CLOUD_HASH_KEY, hash);
       CLOUD.at = new Date(); CLOUD.docs = docs;
+      /* Recorded outside the data on purpose: writing it into DB.settings would itself be an
+         edit, and the next backup would fire for it — a loop of uploads. */
+      cloudLsSet(CLOUD_LAST_KEY, CLOUD.at.toISOString());
       cloudSet('ok');
       return true;
     });
@@ -4687,7 +4668,7 @@ function cloudSet(status, error) {
 
 /* The owner asked (2026-11-21) to leave sign-in out for now: the card stays hidden until this
    is turned back on. Nothing is backed up to the cloud while nobody is signed in. */
-const CLOUD_UI = false;
+const CLOUD_UI = true;
 
 function renderCloud() {
   const card = $('cloudCard');
@@ -4750,8 +4731,8 @@ function bindCloud() {
     cloudSignInPassword(email, pass).then(() => {
       $('cloudPass').value = '';
       cloudSet('ok');
-      toast('Signed in — backing up now');
-      return cloudBackupNow(true);
+      toast('Signed in');
+      return cloudAfterSignIn();
     }, (e) => toast(/invalid login|credentials/i.test(e.message) ? 'Wrong email or password' : 'Could not sign in: ' + e.message, true))
       .then(() => { $('btnCloudPass').disabled = false; });
   };
@@ -4776,8 +4757,8 @@ function bindCloud() {
     cloudVerifyCode(pendingEmail, code).then(() => {
       $('cloudCodeRow').hidden = true;
       cloudSet('ok');
-      toast('Signed in — backing up now');
-      return cloudBackupNow(true);
+      toast('Signed in');
+      return cloudAfterSignIn();
     }, (e) => toast('That code did not work: ' + e.message, true))
       .then(() => { $('btnCloudVerify').disabled = false; });
   });
@@ -4807,7 +4788,7 @@ function bindCloud() {
   }
   renderCloud();
   /* catch anything saved while this device was offline or signed out */
-  if (cloudReady()) setTimeout(() => cloudBackupNow(false), 8000);
+  if (cloudReady()) setTimeout(cloudStartupCheck, 2500);
 }
 
 function importBackup(e) {
@@ -5212,7 +5193,8 @@ function pickBackup() {
 }
 
 /** One restore path, whichever way the file arrived. */
-function applyBackup(text) {
+function applyBackup(text, opts) {
+  const quiet = !!(opts && opts.quiet);
   try {
       const data = JSON.parse(text);
       if (!data || typeof data !== 'object' || !data.settings) throw new Error('not a backup');
@@ -5220,7 +5202,7 @@ function applyBackup(text) {
          The counts are in the message so that replacing 199 documents with 3 cannot be
          mistaken for adding 3. */
       const have = (DB.quotes || []).length, coming = (data.quotes || []).length;
-      if (!confirm('REPLACE ALL DATA ON THIS DEVICE?\n\n' +
+      if (!quiet && !confirm('REPLACE ALL DATA ON THIS DEVICE?\n\n' +
                    'This device has ' + have + ' document(s). They will be removed and ' +
                    'replaced by the ' + coming + ' document(s) in this file.\n\n' +
                    'To ADD the other device\'s work instead of replacing yours, cancel this ' +
@@ -5248,7 +5230,7 @@ function applyBackup(text) {
       refreshPickers();
       fillEditor();
       renderDeviceCard();
-      showView('editor');
+      showView(quiet ? 'home' : 'editor');
       toast(DEVICE && DEVICE.dataOrigin
         ? 'Backup restored — this data was made on another device'
         : 'Backup restored');
@@ -7182,7 +7164,7 @@ function renderBillTable() {
       '<td>' + esc(fmtBillDate(b.date)) + '</td>' +
       '<td class="bt-party"><b>' + esc(b.party) + '</b>' + (b.gstin ? '<div class="muted">' + esc(b.gstin) + '</div>' : '') + '</td>' +
       '<td>' + esc(b.billNo || '—') + '</td>' +
-      '<td><span class="pill ' + (b.kind === 'sale' ? 'accepted' : 'issued') + '">' + esc(BILL_KINDS[b.kind]) + '</span></td>' +
+      '<td><span class="pill ' + (b.kind === 'sale' ? 'accepted' : 'issued') + '">' + esc(BILL_KINDS[b.kind] || 'Cash in') + '</span></td>' +
       '<td><span class="pill ' + (b.mode === 'cash' ? 'expired' : b.mode === 'bank' ? 'sent' : 'draft') + '">' + esc(BILL_MODES[b.mode]) + '</span></td>' +
       '<td class="col-n">' + esc(money(gst)) + '</td>' +
       '<td class="col-n"><b>' + esc(money(b.total)) + '</b></td>' +
@@ -7408,7 +7390,7 @@ function moneyFigures(fy) {
   });
 
   (DB.bills || []).forEach((b) => {
-    if (!inP(b.date)) return;
+    if (!inP(b.date) || b.kind === 'cashin') return;
     const m = String(b.date).slice(0, 7), net = billNet(b);
     if (b.kind === 'sale') {
       F.sales += net; F.gstOut += billTax(b);
@@ -7496,6 +7478,8 @@ function renderMoney() {
   renderProfitChart(F);
   renderExpBars(F);
   renderGstTable(F);
+  renderJobs();
+  renderCashBook();
 }
 
 function renderPayTable(F) {
@@ -7762,7 +7746,7 @@ function moneyRegisters(fy) {
     sales.push([fmtBillDate(b.date), b.billNo || '', b.party, b.gstin || '', round2(billNet(b)), num(b.cgst), num(b.sgst), num(b.igst), num(b.total), '', '', 'Sale bill']);
   });
   const purch = [['Date', 'Bill no.', 'Party', 'GSTIN', 'Category', 'Paid by', 'Taxable value', 'CGST', 'SGST', 'IGST', 'Total', 'Note']];
-  (DB.bills || []).filter((b) => b.kind !== 'sale' && inP(b.date)).sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach((b) => {
+  (DB.bills || []).filter((b) => b.kind === 'purchase' && inP(b.date)).sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach((b) => {
     purch.push([fmtBillDate(b.date), b.billNo || '', b.party, b.gstin || '', BILL_CATS[b.cat] || BILL_CATS.material, BILL_MODES[b.mode] || '',
                 round2(billNet(b)), num(b.cgst), num(b.sgst), num(b.igst), num(b.total), b.note || '']);
   });
@@ -7824,7 +7808,8 @@ function updateEditorExtras() {
   if (!mk || !Q) return;
   const saved = !!(Q.committed && DB.quotes.some((x) => x.id === Q.id && x.committed));
   const key = template(Q).key;
-  mk.hidden = !(saved && (key === 'quotation' || key === 'proforma_invoice'));
+  mk.hidden = !(saved && (key === 'quotation' || key === 'proforma_invoice' || key === 'delivery_challan'));
+  renderQuickItems();
   py.hidden = !(saved && key === 'invoice');
   if (!py.hidden) {
     const rec = DB.quotes.find((x) => x.id === Q.id);
@@ -7903,6 +7888,7 @@ function exportBackupGz() {
     a.href = URL.createObjectURL(blob); a.download = name;
     document.body.appendChild(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    markBackedUp();
     toast('Compressed backup downloaded — ' + Math.max(1, Math.round(gz.length / 1024)) + ' KB instead of ' + Math.round(json.length / 1024) + ' KB');
   }, (e) => toast('Could not compress: ' + ((e && e.message) || e), true));
 }
@@ -7996,12 +7982,15 @@ function docFileBase(q) {
 }
 
 /** A copy of the A4 page, laid out as it prints (no page padding — each PDF page adds its margin). */
-function printClone() {
+/** A page laid out as it prints (no page padding — each PDF page adds its margin).
+    With no html, a copy of the document on screen; with html, any page in the same style. */
+function printClone(html) {
   renderDocument();
   const src = $('sheet');
   const box = document.createElement('div');
   box.style.cssText = 'position:fixed;left:-10000px;top:0;width:210mm;background:#fff;z-index:-1';
-  const c = src.cloneNode(true);
+  const c = html == null ? src.cloneNode(true) : document.createElement('div');
+  if (html != null) { c.className = src.className; c.innerHTML = html; }
   c.removeAttribute('id');
   c.style.cssText = (src.getAttribute('style') || '') + ';width:210mm;min-height:0;padding-top:0;padding-bottom:0;box-shadow:none;margin:0;transform:none';
   box.appendChild(c);
@@ -8009,10 +7998,11 @@ function printClone() {
   return { box: box, sheet: c };
 }
 
-function makeDocPdf() {
-  if (!Q) return Promise.reject(new Error('Open a document first'));
+/** Any page (see printClone) as an A4 PDF file, pages breaking between table rows. */
+function pdfFromPage(html, name, opt) {
+  opt = opt || {};
   return Promise.all(PDF_LIBS.map(loadScript)).then(() => {
-    const { box, sheet } = printClone();
+    const { box, sheet } = printClone(html);
     const done = (x) => { box.remove(); return x; };
     return (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(() => {
       const mm = mmToPx();
@@ -8029,7 +8019,7 @@ function makeDocPdf() {
         cuts.push(fit.length ? fit[fit.length - 1] : start + pageH);
       }
       cuts.push(total);
-      return window.html2canvas(sheet, { scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false }).then((canvas) => {
+      return window.html2canvas(sheet, { scale: opt.scale || 2, backgroundColor: '#ffffff', useCORS: true, logging: false }).then((canvas) => {
         const k = canvas.height / total;
         const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
         for (let i = 0; i < cuts.length - 1; i++) {
@@ -8040,15 +8030,20 @@ function makeDocPdf() {
           g.fillStyle = '#fff'; g.fillRect(0, 0, part.width, part.height);
           g.drawImage(canvas, 0, y0, canvas.width, y1 - y0, 0, 0, canvas.width, y1 - y0);
           if (i) pdf.addPage();
-          pdf.addImage(part.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 7, 210, (y1 - y0) / canvas.width * 210);
+          pdf.addImage(part.toDataURL('image/jpeg', opt.quality || 0.92), 'JPEG', 0, 7, 210, (y1 - y0) / canvas.width * 210);
         }
-        pdf.setProperties({ title: docFileBase(Q), author: firmName(), creator: 'SSV Quotations' });
-        const blob = pdf.output('blob');
-        const file = new File([blob], docFileBase(Q) + '.pdf', { type: 'application/pdf' });
-        PDF_CACHE = { key: Q.id + '|' + Q.updatedAt, file: file };
-        return done(file);
+        pdf.setProperties({ title: name, author: firmName(), creator: 'SSV Quotations' });
+        return done(new File([pdf.output('blob')], name + '.pdf', { type: 'application/pdf' }));
       });
     }).catch((e) => { done(); throw e; });
+  });
+}
+
+function makeDocPdf() {
+  if (!Q) return Promise.reject(new Error('Open a document first'));
+  return pdfFromPage(null, docFileBase(Q)).then((file) => {
+    PDF_CACHE = { key: Q.id + '|' + Q.updatedAt, file: file };
+    return file;
   });
 }
 
@@ -8216,7 +8211,8 @@ function renderHomeStart() {
   box.innerHTML = '<div class="start-t"><b>Bring in your clients, products and documents</b>' +
     '<small>This device is empty. Choose the backup file from your PC or phone (More → Backup there) and everything — ' +
     'clients, price list, past documents — is here and suggested as you type.</small></div>' +
-    '<button type="button" class="btn btn-primary" data-start-restore>Choose backup file</button>';
+    '<div class="row-actions wrap">' + (cloudConfigured() && !cloudSession() ? '<button type="button" class="btn btn-primary" data-start-signin>Sign in to load my data</button>' : '') +
+    '<button type="button" class="btn ' + (cloudConfigured() && !cloudSession() ? 'btn-ghost-light' : 'btn-primary') + '" data-start-restore>Choose backup file</button></div>';
 }
 
 function bindExport() {
@@ -8225,6 +8221,552 @@ function bindExport() {
   on('btnWord', downloadWord);
   on('btnShareWa', shareDocPdf);
   document.addEventListener('click', (e) => { if (e.target.closest('[data-start-restore]')) pickBackup(); });
+}
+
+/* ---------------------------------------------------------
+   18e. Assistant extras  (2026-11-21)
+   Cloud data on every device · customer clean-up · e-way bill box · rate list PDF ·
+   quotation follow-ups · cash book · job tracker · backup reminder · HSN summary ·
+   quick-add items.
+   --------------------------------------------------------- */
+
+/* ---------- the cloud: your data on every device ---------- */
+const CLOUD_LAST_KEY = 'ssv.cloud.lastAt';
+const localIsEmpty = () => !(DB.quotes || []).length && !(DB.customers || []).length &&
+                           !(DB.items || []).length && !(DB.bills || []).length;
+
+function cloudLatest() {
+  return cloudToken().then((tok) => cloudFetch(
+    '/rest/v1/backups?select=id,created_at,device_id,device_label,doc_count&order=created_at.desc&limit=1',
+    { method: 'GET' }, tok)).then((rows) => (rows && rows[0]) || null);
+}
+
+/** Bring the latest cloud copy onto an empty device — nothing here to lose, so no question. */
+function cloudLoadInto(b) {
+  return cloudFetchBackup(b.id).then((data) => {
+    applyBackup(JSON.stringify(data), { quiet: true });
+    cloudLsSet(CLOUD_LAST_KEY, b.created_at);
+    cloudLsSet(CLOUD_HASH_KEY, null);
+    toast('Your data is here — ' + (b.doc_count || 0) + ' documents loaded from the cloud');
+  });
+}
+
+function showCloudNewer(b) {
+  const box = $('homeCloud');
+  if (!box || !b) return;
+  const when = new Date(b.created_at);
+  box.innerHTML = '<span class="due-ico" aria-hidden="true">↓</span><div class="due-t"><b>Newer work from ' +
+    esc(b.device_label || 'another device') + '</b><small>Saved ' + esc(when.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })) +
+    ' · ' + (b.doc_count || 0) + ' documents. Add it to this device — nothing here is removed.</small></div>' +
+    '<button type="button" class="btn btn-small btn-primary" data-cloud-merge="' + esc(b.id) + '" data-at="' + esc(b.created_at) + '">Add it</button>';
+  box.hidden = false;
+}
+
+/** After signing in: an empty device gets the cloud copy; a device with work of its own is
+    offered the other device's newer work; then this device backs up. */
+function cloudAfterSignIn() {
+  return cloudLatest().then((b) => {
+    if (b && localIsEmpty()) return cloudLoadInto(b);
+    if (b && b.device_id !== (DEVICE && DEVICE.deviceId)) showCloudNewer(b);
+    return cloudBackupNow(true);
+  }).catch((e) => toast('Signed in, but the cloud could not be read: ' + e.message, true));
+}
+
+function cloudStartupCheck() {
+  if (!cloudReady()) return;
+  cloudLatest().then((b) => {
+    if (!b) return cloudBackupNow(false);
+    if (localIsEmpty()) return cloudLoadInto(b);
+    const last = cloudLsGet(CLOUD_LAST_KEY) || '';
+    if (b.device_id !== (DEVICE && DEVICE.deviceId) && String(b.created_at) > String(last)) showCloudNewer(b);
+    return cloudBackupNow(false);
+  }).catch(() => {});
+}
+
+/* ---------- 1. customer clean-up ---------- */
+const JUNK_LINE = /shipping address|billing address|invoice\W*no|quotation\W*no|^pin\b|pin\s*code|\bSER\/|\bQTN\/|gst\s*in|gstin|\bcell\b|\bph(one)?\s*[:.]|e\s*-?\s*mail|@|iec\s*no|state\s*code/i;
+/* a line where the old document's own text begins — the archive reader ran on past the address */
+const DOC_START = /^(quotation|proforma\s*invoice|tax\s*invoice|invoice\b|delivery\s*challan|estimate\b|date\s*[:\-]|s\.?\s*no\b|sl\.?\s*no\b|work\b|description\b|unit\s*rate|total\b|transfer\b|\d+\s*-?\s*tone?\b|fire\s*tube|s\.?\s*description|\d+\s*tph\b|boiler\s+err?ection|\d{1,2}\s+\D.*\d[\d,]*$)/i;
+const GREETING = /^(respected\s+sir|dear\s+sir|sir\b|to\s*[:,]?$)/i;
+let CUST_FILTER = 'all';
+
+/** A customer name with what the archive reader glued on taken off:
+    "Respected sir X", "X X INVOICE.NO", "X Cell : 98…". */
+function tidyName(n) {
+  let t = String(n || '').replace(GREETING, '').replace(/\b(invoice|quotation)\W*no\b.*$/i, '').replace(/\b(cell|ph|mobile)\b.*$/i, '').replace(/\s+/g, ' ').trim();
+  const w = t.split(' ');
+  if (w.length >= 2 && w.length % 2 === 0 && w.slice(0, w.length / 2).join(' ').toUpperCase() === w.slice(w.length / 2).join(' ').toUpperCase()) t = w.slice(0, w.length / 2).join(' ');
+  return t || String(n || '').trim();
+}
+
+function custDupKey(c) {
+  const g = String(c.gstin || '').replace(/\s+/g, '').toUpperCase();
+  return { g: g, n: acNorm(c.name) };
+}
+function custIssues(c, all) {
+  const out = [];
+  const lines = String(c.address || '').split('\n').map((x) => x.trim()).filter(Boolean);
+  if (lines.some((l) => JUNK_LINE.test(l) || DOC_START.test(l) || GREETING.test(l) || acNorm(l) === acNorm(c.name))) out.push('messy address');
+  if (tidyName(c.name) !== String(c.name || '').trim()) out.push('messy name');
+  if (lines.length > 9) out.push('long address');
+  const k = custDupKey(c);
+  if ((all || DB.customers).some((o) => o.id !== c.id && ((k.g && custDupKey(o).g === k.g) || (k.n && custDupKey(o).n === k.n)))) out.push('possible duplicate');
+  return out;
+}
+
+/** The address with the junk the archive reader carried in taken out; found phone, GSTIN
+    and pin moved to their own boxes when those are empty. Shown for checking, never saved unseen. */
+function tidyCustomer(f) {
+  const found = { phone: '', gstin: '', pin: '' };
+  const cleanName = tidyName(f.name);
+  const name = acNorm(cleanName), rawName = acNorm(f.name);
+  const seen = new Set();
+  let stopped = false;
+  const keep = String(f.address || '').split('\n').map((x) => x.trim()).filter((l) => {
+    if (!l || stopped) return false;
+    if (GREETING.test(l)) return false;
+    /* "INVOICE NO. SER/…" is junk to drop, not the start of the document — the address can go on after it */
+    if (DOC_START.test(l) && !JUNK_LINE.test(l)) { stopped = true; return false; }
+    if (acNorm(l) === rawName) return false;
+    const g = l.toUpperCase().match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]\b/);
+    if (g && !found.gstin) found.gstin = g[0];
+    const pl = l.match(/pin\W*(\d{3})\s?(\d{3})/i);
+    if (pl && !found.pin) found.pin = pl[1] + pl[2];
+    const ph = l.replace(/[^\d+]/g, '').replace(/^\+?91/, '');
+    if (/cell|ph|mobile|mob/i.test(l) && ph.length >= 10 && !found.phone) found.phone = ph.slice(-10);
+    if (JUNK_LINE.test(l)) return false;
+    if (acNorm(l) === name || (name && acNorm(l).indexOf(name) === 0 && JUNK_LINE.test(l))) return false;
+    const key = acNorm(l); if (seen.has(key)) return false; seen.add(key);
+    return true;
+  });
+  const pin = keep.join(' ').match(/\b(\d{3})\s?(\d{3})\b/);
+  if (pin && !found.pin) found.pin = pin[1] + pin[2];
+  return {
+    name: cleanName,
+    address: keep.join('\n'),
+    phone: f.phone || found.phone, gstin: f.gstin || found.gstin, pin: f.pin || found.pin
+  };
+}
+
+let CUST_EDIT = null;           /* the customer in the dialog; null while adding a new one */
+function openCustDialog(c) {
+  CUST_EDIT = c || null;
+  const v = c || blankCustomer();
+  $('custDlgTitle').textContent = c ? 'Edit customer' : 'Add customer';
+  ['name', 'address', 'pin', 'state', 'phone', 'gstin', 'contact', 'email'].forEach((f) => { $('cd_' + f).value = v[f] || ''; });
+  const issues = c ? custIssues(c) : [];
+  $('cdIssues').innerHTML = issues.length ? issues.map((x) => '<span class="pill rejected">' + esc(x) + '</span>').join(' ') : '';
+  const others = DB.customers.filter((o) => !c || o.id !== c.id).slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  $('cdMergeInto').innerHTML = '<option value="">— merge into another customer —</option>' +
+    others.map((o) => '<option value="' + esc(o.id) + '"' + (c && custIssues(c).indexOf('possible duplicate') >= 0 &&
+      (custDupKey(o).g && custDupKey(o).g === custDupKey(c).g || custDupKey(o).n === custDupKey(c).n) ? ' selected' : '') + '>' +
+      esc(o.name) + (o.gstin ? ' · ' + esc(o.gstin) : '') + '</option>').join('');
+  $('cdMergeRow').hidden = !c;
+  $('custDialog').hidden = false;
+  setTimeout(() => $('cd_name').focus(), 30);
+}
+
+function saveCustDialog() {
+  const f = {};
+  ['name', 'address', 'pin', 'state', 'phone', 'gstin', 'contact', 'email'].forEach((k) => { f[k] = String($('cd_' + k).value || '').trim(); });
+  if (!f.name) { toast('Type the customer name', true); return; }
+  f.gstin = f.gstin.replace(/\s+/g, '').toUpperCase();
+  let c = CUST_EDIT;
+  if (!c) { c = blankCustomer(); DB.customers.push(c); }
+  if (c.name && c.name !== f.name) { c.aliases = (c.aliases || []).concat([c.name]).filter((x, i, a) => a.indexOf(x) === i); }
+  Object.assign(c, f);
+  touchCustomer(c.id); acInvalidate(); save();
+  $('custDialog').hidden = true;
+  renderCustomers(); refreshPickers();
+  toast('Saved ' + c.name);
+}
+
+function mergeCustomers(fromId, intoId) {
+  const from = DB.customers.find((x) => x.id === fromId), into = DB.customers.find((x) => x.id === intoId);
+  if (!from || !into || from === into) return;
+  let moved = 0;
+  DB.quotes.forEach((q) => { if (q.customerId === fromId) { q.customerId = intoId; q.updatedAt = new Date().toISOString(); touchDoc(q.id); moved++; } });
+  into.aliases = (into.aliases || []).concat([from.name], from.aliases || []).filter((x, i, a) => x && a.indexOf(x) === i && x !== into.name);
+  PARTY_FIELDS.forEach((k) => { if (!into[k] && from[k]) into[k] = from[k]; });
+  DB.customers = DB.customers.filter((x) => x.id !== fromId);
+  removeRec('customers', fromId);
+  touchCustomer(intoId); acInvalidate(); save();
+  toast('Merged into ' + into.name + ' — ' + moved + ' document' + (moved === 1 ? '' : 's') + ' moved');
+}
+
+/** Tidy every saved customer at once. Only the customer entries change; past documents keep what they printed. */
+function tidyAllCustomers() {
+  const all = DB.customers;
+  const messy = all.filter((c) => custIssues(c, all).some((x) => x !== 'possible duplicate'));
+  if (!messy.length) { toast('Nothing to tidy'); return; }
+  if (!confirm('Tidy the addresses of ' + messy.length + ' customer' + (messy.length === 1 ? '' : 's') + '?\n\n' +
+    'Lines like "Shipping Address", "INVOICE NO.", "Cell :", "GST IN" and repeated names or lines are taken out; ' +
+    'phone, GSTIN and pin move to their own boxes when those are empty.\n\nPast documents are not changed.')) return;
+  let changed = 0;
+  messy.forEach((c) => {
+    const t = tidyCustomer(c);
+    if (t.name !== c.name || t.address !== c.address || t.phone !== (c.phone || '') || t.gstin !== (c.gstin || '') || t.pin !== (c.pin || '')) {
+      if (t.name !== c.name) c.aliases = (c.aliases || []).concat([c.name]).filter((x, i, a) => x && a.indexOf(x) === i);
+      Object.assign(c, t); touchCustomer(c.id); changed++;
+    }
+  });
+  acInvalidate(); save(); renderCustomers(); refreshPickers();
+  toast(changed + ' customer address' + (changed === 1 ? '' : 'es') + ' tidied');
+}
+
+function renderCustChips() {
+  const box = $('custChips');
+  if (!box) return;
+  const all = DB.customers;
+  const messy = all.filter((c) => custIssues(c, all).some((x) => x !== 'possible duplicate')).length;
+  const dup = all.filter((c) => custIssues(c, all).indexOf('possible duplicate') >= 0).length;
+  const chip = (k, label, n) => '<button type="button" class="chip' + (CUST_FILTER === k ? ' on' : '') + '" data-cf="' + k + '" aria-pressed="' + (CUST_FILTER === k) + '">' +
+    esc(label) + (n != null ? ' <b>' + n + '</b>' : '') + '</button>';
+  box.innerHTML = chip('all', 'All', all.length) + chip('messy', 'Needs cleaning', messy) + chip('dup', 'Possible duplicates', dup) +
+    (messy ? '<button type="button" class="btn btn-small" data-tidy-all>Tidy all addresses</button>' : '');
+}
+
+/* ---------- 3. e-way bill: printed in the note box beside the totals, only when filled ---------- */
+function ewayNoteHtml() {
+  const bits = [];
+  if (String(Q.ewayNo || '').trim()) bits.push('E-WAY BILL NO.<br>' + esc(Q.ewayNo));
+  if (String(Q.transporter || '').trim()) bits.push('TRANSPORTER<br>' + esc(Q.transporter));
+  if (String(Q.distance || '').trim()) bits.push('DISTANCE<br>' + esc(Q.distance) + (/km/i.test(Q.distance) ? '' : ' KM'));
+  return bits.map((b) => '<span class="veh">' + b + '</span>').join('');
+}
+
+/* ---------- 9. HSN summary table under a GST invoice (Settings switch) ---------- */
+function hsnSummaryHtml(t) {
+  if (!DB.settings.hsnSummary || t.frozen || template(Q).key !== 'invoice' || !t.taxRows.length) return '';
+  const groups = new Map();
+  shownLines().forEach((l) => {
+    if (l.sectionHeading || l.taxable === false) return;
+    const k = String(l.hsn || '').trim() || '—';
+    groups.set(k, (groups.get(k) || 0) + lineAmount(l));
+  });
+  if (!groups.size) return '';
+  const scale = t.netTotal > 0 ? t.afterDiscount / t.netTotal : 1;
+  const head = '<tr><th>HSN/SAC</th><th>Taxable value</th>' + t.taxRows.map((x) => '<th>' + esc(x.label) + ' ' + esc(fmtNum(x.rate, 2)) + '%</th>').join('') + '<th>Total tax</th></tr>';
+  const T = { v: 0, tax: t.taxRows.map(() => 0), tot: 0 };
+  const rows = [...groups].map(([k, amt]) => {
+    const v = round2(amt * scale);
+    const taxes = t.taxRows.map((x, i) => { const a = round2(v * num(x.rate) / 100); T.tax[i] += a; return a; });
+    const tot = round2(taxes.reduce((a, b) => a + b, 0));
+    T.v += v; T.tot += tot;
+    return '<tr><td>' + esc(k) + '</td><td class="num">' + esc(fmtAmount(v)) + '</td>' + taxes.map((a) => '<td class="num">' + esc(fmtAmount(a)) + '</td>').join('') +
+      '<td class="num">' + esc(fmtAmount(tot)) + '</td></tr>';
+  }).join('');
+  return '<table class="d-items d-hsn"><thead>' + head + '</thead><tbody>' + rows +
+    '<tr class="d-hsn-total"><td>Total</td><td class="num">' + esc(fmtAmount(round2(T.v))) + '</td>' +
+    T.tax.map((a) => '<td class="num">' + esc(fmtAmount(round2(a))) + '</td>').join('') + '<td class="num">' + esc(fmtAmount(round2(T.tot))) + '</td></tr></tbody></table>';
+}
+
+/* ---------- 4. rate list PDF ---------- */
+function rateListHtml(list) {
+  const H = [];
+  docHead(H, {});
+  H.push('<div class="d-ctitle d-ratetitle">RATE LIST</div>');
+  H.push('<div class="d-cdate d-ratedate">Date: ' + esc(fmtDate(todayISO())) + '</div>');
+  H.push('<table class="d-items d-rates"><colgroup><col style="width:13mm"><col><col style="width:26mm"><col style="width:20mm"><col style="width:32mm"></colgroup>' +
+    '<thead><tr><th>S.NO</th><th class="desc">DESCRIPTION</th><th>HSN/SAC</th><th>UNIT</th><th>RATE (' + esc(DB.settings.currencyCode || 'INR') + ')</th></tr></thead><tbody>');
+  list.forEach((it, i) => {
+    H.push('<tr><td class="sl">' + String(i + 1).padStart(2, '0') + '</td><td class="desc">' + esc(it.description) + '</td><td>' + esc(it.hsn || '') +
+      '</td><td>' + esc(it.unit || '') + '</td><td class="num">' + esc(fmtPrice(knownRate(it))) + '</td></tr>');
+  });
+  H.push('</tbody></table>');
+  H.push('<p class="d-ratenote">Rates are exclusive of GST and subject to change. ' + esc(firmName()) + '</p>');
+  return H.join('');
+}
+
+function rateListItems() {
+  const term = acNorm(($('itemSearch') && $('itemSearch').value) || '');
+  return DB.items.filter((it) => knownRate(it) != null && (!term || acNorm(it.description).indexOf(term) >= 0 || String(it.hsn || '').indexOf(term) >= 0))
+    .sort((a, b) => String(a.description).localeCompare(String(b.description)));
+}
+
+function makeRateList(share) {
+  const list = rateListItems();
+  if (!list.length) { toast('No products with a rate to list', true); return; }
+  toast('Making the rate list (' + list.length + ' items)…');
+  pdfFromPage(rateListHtml(list), 'SSV Rate List ' + todayISO(), { scale: 1.5, quality: 0.8 }).then((f) => {
+    if (share) shareFile(f, 'Our current rate list is attached.\n\nThank you,\n' + firmName(), '');
+    else { saveBlob(f.name, f); toast('Rate list downloaded — ' + list.length + ' items'); }
+  }, (e) => toast('Could not make the rate list: ' + ((e && e.message) || e), true));
+}
+
+/* ---------- 5. quotation follow-ups ---------- */
+function followUps() {
+  const today = todayISO();
+  const used = new Set();
+  DB.quotes.forEach((q) => { if (q && q.committed) { if (q.fromDoc) used.add(q.fromDoc); if (q.reference && template(q).key === 'invoice') used.add(q.reference); } });
+  return DB.quotes.filter((q) => q && q.committed && !q.imported && !q.deleted &&
+      (template(q).key === 'quotation' || template(q).key === 'proforma_invoice') &&
+      ['draft', 'sent'].indexOf(q.status || 'draft') >= 0 && !used.has(q.number) &&
+      isoDaysBetween(q.date, today) >= 3)
+    .map((q) => ({ q: q, days: isoDaysBetween(q.date, today) }))
+    .sort((a, b) => b.days - a.days);
+}
+
+function renderFollowUps() {
+  const box = $('homeFollow');
+  if (!box) return;
+  const list = followUps();
+  box.hidden = !list.length;
+  if (!list.length) return;
+  box.innerHTML = '<div class="card-head"><h2>Follow up</h2><span class="muted">' + list.length + ' quotation' + (list.length === 1 ? '' : 's') +
+    ' waiting for an answer</span></div>' + list.slice(0, 6).map((x) =>
+    '<div class="fu-row"><div class="fu-t"><b>' + esc(moneyCustKey(x.q).name || '(no name)') + '</b><small>' + esc(x.q.number || '') + ' · ' +
+      esc(money(num(computeTotals(x.q).grand))) + ' · sent ' + x.days + ' days ago</small></div>' +
+    '<div class="row-actions"><button type="button" class="btn btn-tiny btn-wa" data-fu-wa="' + esc(x.q.id) + '">Follow up</button>' +
+    '<button type="button" class="btn btn-tiny" data-fu-won="' + esc(x.q.id) + '">Got the order</button>' +
+    '<button type="button" class="btn btn-tiny btn-danger-ghost" data-fu-lost="' + esc(x.q.id) + '">Lost</button></div></div>').join('');
+}
+
+function followUpMessage(q) {
+  return ['Dear ' + (moneyCustKey(q).name || 'Sir/Madam') + ',', '',
+    'Following up on our ' + (TYPE_LABEL[template(q).key] || 'quotation').toLowerCase() + ' ' + (q.number || '') + ' dated ' + fmtBillDate(q.date) +
+    ' for ' + money(num(computeTotals(q).grand)) + (q.projectTitle ? ' (' + q.projectTitle + ')' : '') + '.',
+    'Please let us know if you would like to go ahead or need any changes.', '', 'Thank you,', firmName()].join('\n');
+}
+
+function setDocStatus(id, status) {
+  const q = DB.quotes.find((x) => x.id === id);
+  if (!q) return;
+  q.status = status; q.updatedAt = new Date().toISOString(); touchDoc(id); save();
+}
+
+/* ---------- 6. cash book ---------- */
+const CASHBOOK = { month: null };
+function cashEntries() {
+  const out = [];
+  (DB.bills || []).forEach((b) => {
+    if (b.mode !== 'cash') return;
+    const inflow = b.kind === 'sale' || b.kind === 'cashin';
+    out.push({ date: b.date, text: (b.party || '') + (b.billNo ? ' · ' + b.billNo : '') + (b.note ? ' · ' + b.note : ''),
+               cin: inflow ? num(b.total) : 0, cout: inflow ? 0 : num(b.total), bill: b.id });
+  });
+  (DB.quotes || []).filter(isOwnInvoice).forEach((q) => paymentsOf(q).forEach((p) => {
+    if (p.mode === 'cash') out.push({ date: p.date, text: 'Received · ' + (q.number || '') + ' · ' + (moneyCustKey(q).name || ''), cin: num(p.amount), cout: 0 });
+  }));
+  return out.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+}
+
+function renderCashBook() {
+  const box = $('cashBody');
+  if (!box) return;
+  if (!CASHBOOK.month) CASHBOOK.month = todayISO().slice(0, 7);
+  $('cashMonth').value = CASHBOOK.month;
+  const all = cashEntries();
+  let bal = 0;
+  all.forEach((e) => { if (String(e.date).slice(0, 7) < CASHBOOK.month) bal += e.cin - e.cout; });
+  const opening = round2(bal);
+  const rows = all.filter((e) => String(e.date).slice(0, 7) === CASHBOOK.month);
+  let tin = 0, tout = 0;
+  const html = ['<tr class="cash-open"><td></td><td>Opening balance</td><td></td><td></td><td class="col-n"><b>' + esc(money(opening)) + '</b></td></tr>'];
+  rows.forEach((e) => {
+    bal = round2(bal + e.cin - e.cout); tin += e.cin; tout += e.cout;
+    html.push('<tr><td>' + esc(fmtBillDate(e.date)) + '</td><td>' + esc(e.text) + '</td><td class="col-n">' + (e.cin ? esc(money(e.cin)) : '') +
+      '</td><td class="col-n">' + (e.cout ? esc(money(e.cout)) : '') + '</td><td class="col-n">' + esc(money(bal)) + '</td></tr>');
+  });
+  html.push('<tr class="cash-close"><td></td><td><b>Closing balance</b></td><td class="col-n"><b>' + esc(money(tin)) + '</b></td><td class="col-n"><b>' +
+    esc(money(tout)) + '</b></td><td class="col-n"><b>' + esc(money(round2(bal))) + '</b></td></tr>');
+  box.innerHTML = html.join('');
+}
+
+function addCashEntry(dir) {
+  const amt = round2(num($('cashAmt').value));
+  const note = String($('cashNote').value || '').trim();
+  if (!(amt > 0)) { toast('Type the amount', true); return; }
+  if (!note) { toast('Type what it was for', true); return; }
+  const date = $('cashDate').value || todayISO();
+  DB.bills.push({ id: uid(), kind: dir === 'in' ? 'cashin' : 'purchase', party: note, gstin: '', billNo: '', date: date,
+    taxable: amt, cgst: 0, sgst: 0, igst: 0, total: amt, mode: 'cash', cat: dir === 'in' ? 'other' : ($('cashCat').value || 'other'),
+    note: '', source: 'Cash book', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+  touchMeta('bills'); save();
+  $('cashAmt').value = ''; $('cashNote').value = '';
+  CASHBOOK.month = date.slice(0, 7);
+  renderMoney();
+  toast((dir === 'in' ? 'Cash in ' : 'Cash out ') + money(amt) + ' recorded');
+}
+
+/* ---------- 7. job tracker ---------- */
+const JOB_STAGES = [['quoted', 'Quoted'], ['accepted', 'Order received'], ['delivered', 'Delivered'], ['invoiced', 'Invoiced'], ['paid', 'Paid']];
+let JOB_FILTER = '';
+function jobsList(fy) {
+  const all = fy === 'all', from = all ? '0000' : fy, to = all ? '9999' : fyEndOf(fy);
+  const saved = DB.quotes.filter((q) => q && q.committed && !q.deleted);
+  const byRef = {};
+  saved.forEach((q) => { [q.fromDoc, q.reference].filter(Boolean).forEach((r) => { (byRef[r] = byRef[r] || []).push(q); }); });
+  const usedIds = new Set(), jobs = [];
+  const linked = (q) => (byRef[q.number] || []).filter((x) => x.id !== q.id);
+  saved.filter((q) => (template(q).key === 'quotation' || template(q).key === 'proforma_invoice') && String(q.date) >= from && String(q.date) < to)
+    .forEach((q) => {
+      const kids = linked(q);
+      const challans = kids.filter((x) => template(x).key === 'delivery_challan');
+      const invoices = kids.filter((x) => template(x).key === 'invoice').concat(challans.flatMap((c) => linked(c).filter((x) => template(x).key === 'invoice')));
+      [q].concat(kids, invoices).forEach((x) => usedIds.add(x.id));
+      jobs.push({ start: q, challans: challans, invoices: invoices });
+    });
+  saved.filter((q) => template(q).key === 'delivery_challan' && !usedIds.has(q.id) && String(q.date) >= from && String(q.date) < to)
+    .forEach((c) => {
+      const invoices = linked(c).filter((x) => template(x).key === 'invoice');
+      [c].concat(invoices).forEach((x) => usedIds.add(x.id));
+      jobs.push({ start: c, challans: [c], invoices: invoices });
+    });
+  saved.filter((q) => template(q).key === 'invoice' && !usedIds.has(q.id) && String(q.date) >= from && String(q.date) < to)
+    .forEach((q) => jobs.push({ start: q, challans: [], invoices: [q] }));
+  jobs.forEach((j) => {
+    const S = moneySettings();
+    const inv = j.invoices.map((q) => invState(q, S));
+    j.value = inv.length ? inv.reduce((a, x) => a + x.grand, 0) : num(computeTotals(j.start).grand);
+    j.balance = inv.reduce((a, x) => a + x.balance, 0);
+    j.stage = inv.length ? (inv.every((x) => x.balance <= 0.5) ? 'paid' : 'invoiced')
+      : j.challans.length ? 'delivered' : j.start.status === 'accepted' ? 'accepted'
+      : ['rejected', 'expired'].indexOf(j.start.status) >= 0 ? 'lost' : 'quoted';
+  });
+  return jobs.sort((a, b) => String(b.start.date).localeCompare(String(a.start.date)));
+}
+
+function renderJobs() {
+  const box = $('jobsBody');
+  if (!box) return;
+  const jobs = jobsList(MONEY.fy || dashFyStart(todayISO()));
+  const count = {}; jobs.forEach((j) => { count[j.stage] = (count[j.stage] || 0) + 1; });
+  $('jobStages').innerHTML = '<button type="button" class="chip' + (!JOB_FILTER ? ' on' : '') + '" data-job="">All <b>' + jobs.length + '</b></button>' +
+    JOB_STAGES.map(([k, l]) => '<button type="button" class="chip' + (JOB_FILTER === k ? ' on' : '') + '" data-job="' + k + '">' + esc(l) + ' <b>' + (count[k] || 0) + '</b></button>').join('');
+  const shown = jobs.filter((j) => !JOB_FILTER || j.stage === JOB_FILTER).slice(0, 60);
+  const pill = { quoted: 'issued', accepted: 'sent', delivered: 'expired', invoiced: 'rejected', paid: 'accepted', lost: 'draft' };
+  const label = Object.fromEntries(JOB_STAGES.concat([['lost', 'Lost']]));
+  box.innerHTML = shown.length ? shown.map((j) => {
+    const steps = [...new Set([j.start.number, ...j.challans.map((c) => c.number), ...j.invoices.map((i) => i.number)].filter(Boolean))];
+    return '<tr data-job-open="' + esc(j.start.id) + '"><td>' + esc(fmtBillDate(j.start.date)) + '</td><td><b>' + esc(moneyCustKey(j.start).name || '') + '</b>' +
+      (j.start.projectTitle ? '<div class="muted">' + esc(j.start.projectTitle) + '</div>' : '') + '</td><td class="job-chain">' + steps.map(esc).join(' → ') + '</td>' +
+      '<td class="col-n">' + esc(money(j.value)) + '</td><td><span class="pill ' + pill[j.stage] + '">' + esc(label[j.stage]) + '</span>' +
+      (j.stage === 'invoiced' ? ' <small class="muted">' + esc(dashMoney(j.balance)) + ' due</small>' : '') + '</td></tr>';
+  }).join('') : '<tr class="empty-row"><td colspan="5">No jobs in this period.</td></tr>';
+}
+
+/* ---------- 8. backup reminder ---------- */
+function markBackedUp() { DB.settings.lastBackupAt = new Date().toISOString(); touchSettings(); saveSoon(); }
+function renderBackupReminder() {
+  const box = $('homeBackup');
+  if (!box) return;
+  const last = DB.settings.lastBackupAt;
+  const days = last ? Math.floor((Date.now() - Date.parse(last)) / 86400000) : null;
+  const show = !localIsEmpty() && !cloudReady() && (days == null || days >= 7);
+  box.hidden = !show;
+  if (!show) return;
+  box.innerHTML = '<span class="due-ico" aria-hidden="true">!</span><div class="due-t"><b>' +
+    (days == null ? 'No backup taken on this device yet' : 'No backup for ' + days + ' days') +
+    '</b><small>Everything lives in this browser. A backup is one small file — keep it on your phone or e-mail it to yourself. ' +
+    'Or sign in (More → Cloud backup) and it is automatic.</small></div>' +
+    '<button type="button" class="btn btn-small btn-primary" data-backup-now>Back up now</button>';
+}
+
+/* ---------- 10. quick-add items ---------- */
+let QUICK_KEY = '';
+function renderQuickItems() {
+  const box = $('quickItems');
+  if (!box) return;
+  const top = DB.items.filter((it) => num(it.useCount) > 0).slice()
+    .sort((a, b) => num(b.useCount) - num(a.useCount) || String(b.lastUsed || '').localeCompare(String(a.lastUsed || ''))).slice(0, 8);
+  const key = top.map((x) => x.id + ':' + x.useCount).join(',');
+  if (key === QUICK_KEY) return;
+  QUICK_KEY = key;
+  box.hidden = !top.length;
+  box.innerHTML = top.length ? '<span class="qi-k">Quick add</span>' + top.map((it) =>
+    '<button type="button" class="chip qi" data-qi="' + esc(it.id) + '" title="' + esc(it.description) + (knownRate(it) != null ? ' · ' + money(knownRate(it)) : '') + '">' +
+    esc(String(it.description).length > 28 ? String(it.description).slice(0, 27) + '…' : it.description) + '</button>').join('') : '';
+}
+
+function quickAdd(id) {
+  const it = DB.items.find((x) => x.id === id);
+  if (!it || !Q) return;
+  let line = Q.lines.find((l) => !l.sectionHeading && !String(l.description || '').trim() && !num(l.unitPrice));
+  if (!line) { line = blankLine(); Q.lines.push(line); }
+  applyProductToLine(line, it);
+  renderLines(); refresh();
+  toast('Added ' + it.description);
+}
+
+/* ---------- wiring ---------- */
+function renderAssistHome() {
+  renderFollowUps();
+  renderBackupReminder();
+}
+
+function bindAssist() {
+  /* the cloud's "add newer work" banner */
+  document.addEventListener('click', (e) => {
+    const m = e.target.closest('[data-cloud-merge]');
+    if (m) {
+      m.disabled = true;
+      cloudFetchBackup(m.dataset.cloudMerge).then((data) => {
+        cloudLsSet(CLOUD_LAST_KEY, m.dataset.at);
+        $('homeCloud').hidden = true;
+        prepareMerge(JSON.stringify(data));
+      }, (err) => { m.disabled = false; toast('Could not fetch it: ' + err.message, true); });
+      return;
+    }
+    if (e.target.closest('[data-backup-now]')) { (canGzip() && !mobile() && !desktop() ? exportBackupGz : exportBackup)(); setTimeout(renderBackupReminder, 400); return; }
+    if (e.target.closest('[data-start-signin]')) {
+      showView('settings');
+      setTimeout(() => { const c = $('cloudCard'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); const em = $('cloudEmail'); if (em) em.focus(); }, 120);
+    }
+  });
+
+  /* customers */
+  const chips = $('custChips');
+  if (chips) chips.addEventListener('click', (e) => {
+    if (e.target.closest('[data-tidy-all]')) return tidyAllCustomers();
+    const b = e.target.closest('[data-cf]'); if (!b) return; CUST_FILTER = b.dataset.cf; renderCustomers();
+  });
+  $('custDlgClose').addEventListener('click', () => { $('custDialog').hidden = true; });
+  $('custDialog').addEventListener('click', (e) => { if (e.target === $('custDialog')) $('custDialog').hidden = true; });
+  $('cdSave').addEventListener('click', saveCustDialog);
+  $('cdTidy').addEventListener('click', () => {
+    const f = {}; ['name', 'address', 'pin', 'phone', 'gstin'].forEach((k) => { f[k] = $('cd_' + k).value; });
+    const t = tidyCustomer(f);
+    $('cd_name').value = t.name; $('cd_address').value = t.address; $('cd_phone').value = t.phone; $('cd_gstin').value = t.gstin; $('cd_pin').value = t.pin;
+    toast('Address tidied — check it, then Save');
+  });
+  $('cdMerge').addEventListener('click', () => {
+    const into = $('cdMergeInto').value;
+    if (!CUST_EDIT || !into) { toast('Choose the customer to merge into', true); return; }
+    const target = DB.customers.find((x) => x.id === into);
+    if (!confirm('Merge "' + CUST_EDIT.name + '" into "' + (target && target.name) + '"?\n\nTheir documents move to ' + (target && target.name) +
+                 ' and this entry is removed. Printed documents keep the name they were issued with.')) return;
+    mergeCustomers(CUST_EDIT.id, into);
+    $('custDialog').hidden = true; renderCustomers(); refreshPickers();
+  });
+
+  /* products: rate list */
+  const rl = $('btnRateList'); if (rl) rl.addEventListener('click', () => makeRateList(false));
+  const rs = $('btnRateShare'); if (rs) rs.addEventListener('click', () => makeRateList(true));
+
+  /* follow-ups */
+  const fu = $('homeFollow');
+  if (fu) fu.addEventListener('click', (e) => {
+    const w = e.target.closest('[data-fu-wa]'), won = e.target.closest('[data-fu-won]'), lost = e.target.closest('[data-fu-lost]');
+    if (w) { const q = DB.quotes.find((x) => x.id === w.dataset.fuWa); if (q) { waOpen(moneyCustKey(q).phone, followUpMessage(q)); if ((q.status || 'draft') === 'draft') setDocStatus(q.id, 'sent'); } return; }
+    if (won) { setDocStatus(won.dataset.fuWon, 'accepted'); renderFollowUps(); if (confirm('Order received. Make the GST invoice now?')) makeInvoiceFrom(won.dataset.fuWon); return; }
+    if (lost) { setDocStatus(lost.dataset.fuLost, 'rejected'); renderFollowUps(); toast('Marked as lost'); }
+  });
+
+  /* cash book */
+  $('cashMonth').addEventListener('change', (e) => { CASHBOOK.month = e.target.value || todayISO().slice(0, 7); renderCashBook(); });
+  $('cashIn').addEventListener('click', () => addCashEntry('in'));
+  $('cashOut').addEventListener('click', () => addCashEntry('out'));
+  $('cashDate').value = todayISO();
+  $('cashCat').innerHTML = Object.keys(BILL_CATS).map((k) => '<option value="' + k + '"' + (k === 'other' ? ' selected' : '') + '>' + esc(BILL_CATS[k]) + '</option>').join('');
+
+  /* jobs */
+  $('jobStages').addEventListener('click', (e) => { const b = e.target.closest('[data-job]'); if (!b) return; JOB_FILTER = b.dataset.job; renderJobs(); });
+  $('jobsBody').addEventListener('click', (e) => { const tr = e.target.closest('[data-job-open]'); if (tr) openQuote(tr.dataset.jobOpen); });
+
+  /* quick add */
+  const qi = $('quickItems');
+  if (qi) qi.addEventListener('click', (e) => { const b = e.target.closest('[data-qi]'); if (b) quickAdd(b.dataset.qi); });
 }
 
 /* ---------------------------------------------------------
@@ -8400,6 +8942,7 @@ function init() {
   bindBills();
   bindMoney();
   bindExport();
+  bindAssist();
   bindSettings();
   bindMerge();
   bindZoom();

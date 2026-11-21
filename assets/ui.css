@@ -2305,3 +2305,52 @@ body.side-mini .side-mark{width:44px;height:44px}
   .pane-preview .preview-bar{flex-wrap:wrap;row-gap:10px}
   .pane-preview .export-btns{flex-basis:100%;justify-content:flex-end;margin-left:0}
 }
+
+
+/* =========================================================
+   ASSISTANT EXTRAS (2026-11-21)
+   ========================================================= */
+@media screen{
+  /* follow-ups on Home */
+  .follow-card .fu-row{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #EEF2F7}
+  .follow-card .fu-row:first-of-type{border-top:0}
+  .fu-t{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
+  .fu-t b{font-size:14px;color:var(--ls-navy)}
+  .fu-t small{font-size:12.5px;color:var(--ink-soft)}
+  .follow-card .row-actions{flex:none;gap:6px}
+
+  /* quick-add item chips in the editor */
+  .quick-items{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 12px}
+  .qi-k{font-size:12px;font-weight:700;color:var(--ink-faint);text-transform:uppercase;letter-spacing:.06em;margin-right:4px}
+  .chip.qi{font-size:12.5px;padding:5px 12px}
+
+  /* customers */
+  .cust-chips{margin:0 0 14px}
+  .cust-issues{margin:2px 0 6px}
+  .cd-merge{margin-top:16px;padding-top:12px;border-top:1px dashed #D5DEEA}
+  .cd-merge .inline-select{flex:1 1 240px}
+
+  /* cash book */
+  .cash-form{display:grid;grid-template-columns:150px minmax(0,2fr) 130px minmax(0,1.2fr) auto;gap:10px;align-items:end;margin-bottom:8px}
+  .cash-btns{gap:6px;flex-wrap:nowrap}
+  .cash-table tr.cash-open td,.cash-table tr.cash-close td{background:var(--ls-inset)}
+
+  /* jobs */
+  #jobStages{margin:0 0 12px}
+  .jobs-table tr[data-job-open]{cursor:pointer}
+  .jobs-table tr[data-job-open]:hover td{background:#F6F8FB}
+  .job-chain{font-size:12.5px;color:var(--ink-soft)}
+
+  /* first-visit card: a second, quieter button */
+  .start-card .btn.btn-ghost-light{background:transparent;color:#fff;border-color:rgba(255,255,255,.6)}
+  .start-card .row-actions{flex:none;gap:8px}
+}
+@media screen and (max-width:900px){
+  .cash-form{grid-template-columns:1fr 1fr}
+  .cash-form .cash-note{grid-column:1/-1}
+  .cash-btns{grid-column:1/-1}
+  .cash-btns .btn{flex:1}
+}
+@media screen and (max-width:700px){
+  .follow-card .fu-row{flex-direction:column;align-items:stretch}
+}
