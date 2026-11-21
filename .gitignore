@@ -33,3 +33,4 @@ local.properties
 .DS_Store
 Thumbs.db
 ARCHIVE-ANALYSIS.md
+.wrangler/
