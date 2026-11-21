@@ -187,6 +187,7 @@
         <!-- Only when a started document has not been saved. Built by renderHome(). -->
         <div class="card home-draft" id="homeDraft" hidden></div>
         <div class="due-banner" id="homeDue" hidden></div>
+        <div class="start-card" id="homeStart" hidden></div>
 
         <div class="kw-row" id="homeKpis"></div>
 
@@ -248,13 +249,16 @@
 
         <div class="pane pane-form">
 
-          <div class="card">
+          <!-- The editor is three steps — customer, items, total — with the document's
+               number and date in one compact strip above them. Everything used now and
+               then (heading wording, status, reference, tax rows, extra boxes) is folded
+               under "More…" so the form shows only what nearly every document needs.
+               Every field keeps its id, so nothing behind the form changed. -->
+          <div class="card ed-doc">
             <div class="card-head">
-              <h2>Document details</h2>
+              <h2>Document</h2>
               <span class="pill" id="quoteStatusPill">Draft</span>
             </div>
-            <!-- Which of the four real SSV forms this document is printed on. The
-                 layout drives the structure; the heading below is only wording. -->
             <!-- Only for documents read out of the archive: where this one came from
                  and anything about it that did not add up. Hidden otherwise. -->
             <div class="doc-source" id="docSource" hidden></div>
@@ -263,126 +267,128 @@
 
             <div class="grid grid-3">
               <label class="field">
-                <span>Heading printed on the page</span>
-                <select id="q_docType">
-                  <option value="QUOTATION">QUOTATION</option>
-                  <option value="PROFORMA INVOICE">PROFORMA INVOICE</option>
-                  <option value="INVOICE">INVOICE</option>
-                  <option value="ESTIMATE">ESTIMATE</option>
-                  <option value="DELIVERY CHALLAN">DELIVERY CHALLAN</option>
-                </select>
-              </label>
-              <label class="field">
                 <span>Number</span>
                 <input type="text" id="q_number" placeholder="auto">
-                <!-- A draft has always SHOWN its number without taking it — the counter
-                     moves on the first save and nowhere else. This says so, because a
-                     number sitting in the field otherwise looks issued. -->
                 <span class="hint number-note" id="numberNote" hidden></span>
               </label>
               <label class="field">
                 <span>Date</span>
                 <input type="date" id="q_date">
               </label>
-              <label class="field" data-layouts="A B">
-                <span>Work type <small>(box under the date)</small></span>
-                <input type="text" id="q_category" placeholder="e.g. BOILER SERVICE">
-              </label>
               <label class="field" data-layouts="A B C C2">
                 <span>Valid until <small>(blank = hide)</small></span>
                 <input type="date" id="q_validUntil">
               </label>
-              <!-- layout B only: the TRANSFER box beside the challan number -->
-              <label class="field" data-layouts="B">
-                <span>Transfer <small>(box above the number)</small></span>
-                <input type="text" id="q_transfer" placeholder="TRANSFER">
-              </label>
-              <!-- layouts C and C2: the project band above the item table -->
-              <label class="field span-2" data-layouts="C C2">
-                <span>Project title <small>— printed above the table</small></span>
+              <label class="field span-3" data-layouts="C C2">
+                <span>Project title <small>— printed above the table, e.g. 6-TONE BOILER ERECTION</small></span>
                 <input type="text" id="q_projectTitle" placeholder="e.g. 6-TONE BOILER ERECTION">
               </label>
-              <label class="field">
-                <span>Status <small>(your own tracking)</small></span>
-                <select id="q_status">
-                  <option value="draft">Draft</option>
-                  <!-- Historical: this document was issued, but not by this app. Set on
-                       imported invoices and delivery challans so the app never claims
-                       to have created them. -->
-                  <option value="issued">Issued (historical)</option>
-                  <option value="sent">Sent</option>
-                  <option value="accepted">Accepted</option>
-                  <option value="rejected">Rejected</option>
-                  <option value="expired">Expired</option>
-                </select>
-              </label>
-              <label class="field span-3">
-                <span>Reference <small>(blank = hide)</small></span>
-                <input type="text" id="q_reference" placeholder="e.g. your PO / enquiry no.">
-              </label>
             </div>
+
+            <details class="fold">
+              <summary>More — heading, work type, status, reference</summary>
+              <div class="grid grid-3">
+                <label class="field">
+                  <span>Heading printed on the page</span>
+                  <select id="q_docType">
+                    <option value="QUOTATION">QUOTATION</option>
+                    <option value="PROFORMA INVOICE">PROFORMA INVOICE</option>
+                    <option value="INVOICE">INVOICE</option>
+                    <option value="ESTIMATE">ESTIMATE</option>
+                    <option value="DELIVERY CHALLAN">DELIVERY CHALLAN</option>
+                  </select>
+                </label>
+                <label class="field" data-layouts="A B">
+                  <span>Work type <small>(box under the date)</small></span>
+                  <input type="text" id="q_category" placeholder="e.g. BOILER SERVICE">
+                </label>
+                <!-- layout B only: the TRANSFER box beside the challan number -->
+                <label class="field" data-layouts="B">
+                  <span>Transfer <small>(box above the number)</small></span>
+                  <input type="text" id="q_transfer" placeholder="TRANSFER">
+                </label>
+                <label class="field">
+                  <span>Status <small>(your own tracking)</small></span>
+                  <select id="q_status">
+                    <option value="draft">Draft</option>
+                    <!-- Historical: issued, but not by this app (set on imported documents). -->
+                    <option value="issued">Issued (historical)</option>
+                    <option value="sent">Sent</option>
+                    <option value="accepted">Accepted</option>
+                    <option value="rejected">Rejected</option>
+                    <option value="expired">Expired</option>
+                  </select>
+                </label>
+                <label class="field span-2">
+                  <span>Reference <small>(blank = hide)</small></span>
+                  <input type="text" id="q_reference" placeholder="e.g. your PO / enquiry no.">
+                </label>
+              </div>
+            </details>
           </div>
 
-          <div class="card">
+          <!-- 1 · Customer -->
+          <div class="card ed-step">
             <div class="card-head">
-              <h2>Billing address</h2>
-              <div class="row-actions">
-                <select id="q_customerPicker" class="inline-select">
-                  <option value="">— pick a saved customer —</option>
-                </select>
-                <button class="btn btn-small" id="btnSaveCustomer">Save as customer</button>
-              </div>
+              <h2><span class="step-n">1</span>Customer</h2>
             </div>
             <div class="grid grid-2">
               <label class="field span-2">
-                <span>Customer name</span>
-                <input type="text" id="c_name" placeholder="Customer name">
+                <span>Customer name <small>— type 1 or 2 letters to pick a past client</small></span>
+                <input type="text" id="c_name" placeholder="Start typing the customer's name">
               </label>
               <label class="field span-2">
                 <span>Address <small>(one line per line)</small></span>
-                <textarea id="c_address" rows="3" placeholder="Poosala (V),&#10;Sulthanabad (M),&#10;Peddapalli (D),"></textarea>
+                <textarea id="c_address" rows="3" placeholder="Village / area,&#10;Mandal,&#10;District,"></textarea>
               </label>
-              <label class="field"><span>Pin</span><input type="text" id="c_pin" placeholder="505 185"></label>
-              <label class="field"><span>State</span><input type="text" id="c_state" placeholder="Telangana"></label>
-              <label class="field"><span>Cell</span><input type="text" id="c_phone" placeholder="92480 99907"></label>
+              <label class="field"><span>Cell</span><input type="text" id="c_phone" placeholder="98480 12345" inputmode="tel"></label>
               <label class="field"><span>GSTIN</span><input type="text" id="c_gstin" placeholder="36ABCDE1234F1Z5"></label>
-              <label class="field"><span>Contact person <small>(optional)</small></span><input type="text" id="c_contact"></label>
-              <label class="field"><span>Email <small>(optional)</small></span><input type="text" id="c_email"></label>
             </div>
-          </div>
-
-          <!-- only the grid forms print a shipping box -->
-          <div class="card" data-layouts="A B">
-            <div class="card-head">
-              <h2>Shipping address</h2>
-              <label class="field checkline" style="margin-left:auto">
+            <details class="fold">
+              <summary>More customer details — pin, state, contact, email</summary>
+              <div class="grid grid-2">
+                <label class="field"><span>Pin</span><input type="text" id="c_pin" placeholder="505 185" inputmode="numeric"></label>
+                <label class="field"><span>State</span><input type="text" id="c_state" placeholder="Telangana"></label>
+                <label class="field"><span>Contact person <small>(optional)</small></span><input type="text" id="c_contact"></label>
+                <label class="field"><span>Email <small>(optional)</small></span><input type="text" id="c_email" inputmode="email"></label>
+                <label class="field span-2"><span>Or pick from the full customer list</span>
+                  <select id="q_customerPicker" class="inline-select">
+                    <option value="">— pick a saved customer —</option>
+                  </select></label>
+                <div class="row-actions span-2">
+                  <button class="btn btn-small" id="btnSaveCustomer">Save as customer</button>
+                </div>
+              </div>
+            </details>
+            <!-- only the grid forms print a shipping box -->
+            <details class="fold" data-layouts="A B">
+              <summary>Shipping address <small>— same as billing unless you change it</small></summary>
+              <label class="field checkline">
                 <input type="checkbox" id="sh_same" checked>
                 <span>Same as billing</span>
               </label>
-            </div>
-            <div class="grid grid-2" id="shipFields">
-              <label class="field span-2"><span>Name</span><input type="text" id="sh_name"></label>
-              <label class="field span-2"><span>Address</span><textarea id="sh_address" rows="3"></textarea></label>
-              <label class="field"><span>Pin</span><input type="text" id="sh_pin"></label>
-              <label class="field"><span>State</span><input type="text" id="sh_state"></label>
-              <label class="field"><span>Cell</span><input type="text" id="sh_phone"></label>
-              <label class="field"><span>GSTIN</span><input type="text" id="sh_gstin"></label>
-            </div>
+              <div class="grid grid-2" id="shipFields">
+                <label class="field span-2"><span>Name</span><input type="text" id="sh_name"></label>
+                <label class="field span-2"><span>Address</span><textarea id="sh_address" rows="3"></textarea></label>
+                <label class="field"><span>Pin</span><input type="text" id="sh_pin"></label>
+                <label class="field"><span>State</span><input type="text" id="sh_state"></label>
+                <label class="field"><span>Cell</span><input type="text" id="sh_phone"></label>
+                <label class="field"><span>GSTIN</span><input type="text" id="sh_gstin"></label>
+              </div>
+            </details>
           </div>
 
-          <div class="card">
+          <!-- 2 · Items -->
+          <div class="card ed-step">
             <div class="card-head">
-              <h2>Items / work</h2>
+              <h2><span class="step-n">2</span>Items</h2>
               <div class="row-actions">
-                <select id="itemPicker" class="inline-select">
-                  <option value="">— add from price list —</option>
-                </select>
-                <button class="btn btn-small" id="btnAddLine">+ Blank line</button>
                 <!-- layout C groups its table with bands like NON-IBR FLANGES -->
                 <button class="btn btn-small" id="btnAddSection" data-layouts="C" title="A heading band across the item table, e.g. NON-IBR FLANGES">+ Section heading</button>
-                <button class="btn btn-small" id="btnClearEmpty" title="Delete rows with no description and nothing to charge">Clear blank rows</button>
+                <button class="btn btn-small btn-primary" id="btnAddLine">+ Add item</button>
               </div>
             </div>
+            <p class="hint ed-tip">Type in <b>Description</b> — past items and their last rate are suggested.</p>
 
             <div class="lines-wrap">
               <table class="lines" id="linesTable">
@@ -404,18 +410,28 @@
                 <tbody id="linesBody"></tbody>
               </table>
             </div>
-            <p class="hint">Drag the ⠿ handle to reorder. <b>Disc %</b> and <b>Tax</b> only appear on the printed page if you actually use them.</p>
-            <p class="hint" data-layouts="C"><b>Rate expression</b> prints exactly as you type it and works out the amount by
-              multiplying the numbers in it — <code>01 x 1,800 x 40</code> prints as written and gives 72,000.
-              Leave it blank to use a plain unit price instead.</p>
+            <details class="fold">
+              <summary>More — add from the price list, clear blank rows, help</summary>
+              <div class="row-actions wrap">
+                <select id="itemPicker" class="inline-select">
+                  <option value="">— add from price list —</option>
+                </select>
+                <button class="btn btn-small" id="btnClearEmpty" title="Delete rows with no description and nothing to charge">Clear blank rows</button>
+              </div>
+              <p class="hint">Drag the ⠿ handle to reorder. <b>Disc %</b> and <b>Tax</b> only appear on the printed page if you actually use them.</p>
+              <p class="hint" data-layouts="C"><b>Rate expression</b> prints exactly as you type it and works out the amount by
+                multiplying the numbers in it — <code>01 x 1,800 x 40</code> prints as written and gives 72,000.
+                Leave it blank to use a plain unit price instead.</p>
+            </details>
           </div>
 
-          <div class="card">
+          <!-- 3 · Tax & total -->
+          <div class="card ed-step">
             <div class="card-head">
-              <h2>Taxes &amp; total</h2>
+              <h2><span class="step-n">3</span>Tax &amp; total</h2>
               <div class="row-actions">
-                <select id="t_taxPreset" class="inline-select">
-                  <option value="">— apply a preset —</option>
+                <select id="t_taxPreset" class="inline-select" aria-label="GST">
+                  <option value="">Change GST…</option>
                   <option value="cgst_sgst">CGST 9% + SGST 9% (inside Telangana)</option>
                   <option value="igst">IGST 18% (other state)</option>
                   <option value="cgst_igst">CGST 9% + IGST 9% (as on your old invoice)</option>
@@ -423,29 +439,33 @@
                 </select>
               </div>
             </div>
-            <div class="grid grid-3">
-              <label class="field checkline"><input type="checkbox" id="t_tax1On"><span>Tax row 1</span></label>
-              <label class="field"><span>Label</span><input type="text" id="t_tax1Label" placeholder="CGST"></label>
-              <label class="field"><span>Rate %</span><input type="number" id="t_tax1Rate" step="0.01"></label>
-              <label class="field checkline"><input type="checkbox" id="t_tax2On"><span>Tax row 2</span></label>
-              <label class="field"><span>Label</span><input type="text" id="t_tax2Label" placeholder="SGST"></label>
-              <label class="field"><span>Rate %</span><input type="number" id="t_tax2Rate" step="0.01"></label>
-              <label class="field">
-                <span>Discount <small>(blank = hide)</small></span>
-                <select id="t_discountMode">
-                  <option value="none">No discount</option>
-                  <option value="pct">Percent of net total</option>
-                  <option value="amount">Fixed amount</option>
-                </select>
-              </label>
-              <label class="field"><span>Discount value</span><input type="number" id="t_discountValue" step="0.01" value="0"></label>
-              <label class="field checkline"><input type="checkbox" id="t_roundTotal"><span>Round grand total to whole ₹</span></label>
-            </div>
             <div class="totals-preview" id="totalsPreview"></div>
+            <details class="fold">
+              <summary>More — tax rows, discount, rounding</summary>
+              <div class="grid grid-3">
+                <label class="field checkline"><input type="checkbox" id="t_tax1On"><span>Tax row 1</span></label>
+                <label class="field"><span>Label</span><input type="text" id="t_tax1Label" placeholder="CGST"></label>
+                <label class="field"><span>Rate %</span><input type="number" id="t_tax1Rate" step="0.01"></label>
+                <label class="field checkline"><input type="checkbox" id="t_tax2On"><span>Tax row 2</span></label>
+                <label class="field"><span>Label</span><input type="text" id="t_tax2Label" placeholder="SGST"></label>
+                <label class="field"><span>Rate %</span><input type="number" id="t_tax2Rate" step="0.01"></label>
+                <label class="field">
+                  <span>Discount <small>(blank = hide)</small></span>
+                  <select id="t_discountMode">
+                    <option value="none">No discount</option>
+                    <option value="pct">Percent of net total</option>
+                    <option value="amount">Fixed amount</option>
+                  </select>
+                </label>
+                <label class="field"><span>Discount value</span><input type="number" id="t_discountValue" step="0.01" value="0"></label>
+                <label class="field checkline"><input type="checkbox" id="t_roundTotal"><span>Round grand total to whole ₹</span></label>
+              </div>
+            </details>
           </div>
 
-          <div class="card">
-            <div class="card-head"><h2>Extra boxes on the page</h2></div>
+          <!-- notes, terms and the boxes only some documents use -->
+          <details class="card fold-card">
+            <summary><h2>Notes, terms &amp; extra boxes</h2><small>optional</small></summary>
             <div class="grid grid-2">
               <label class="field" data-layouts="A B">
                 <span>Note beside the totals <small>(bold)</small></span>
@@ -462,7 +482,7 @@
               <!-- layout C2 prints a NOTE: scope list under the summary table -->
               <label class="field span-2" data-layouts="C2">
                 <span>NOTE / scope list <small>(blank = hide)</small></span>
-                <textarea id="q_scopeNote" rows="4" placeholder="Customer scope or Armtec Scope&#10;* Insulation&#10;* After Steam Hyder Steam Valves and Steam Pipeline"></textarea>
+                <textarea id="q_scopeNote" rows="4" placeholder="Customer scope&#10;* Insulation&#10;* Steam valves and pipeline"></textarea>
               </label>
               <label class="field span-2" data-layouts="A B C">
                 <span>Notes row <small>(blank = hide)</small></span>
@@ -476,7 +496,7 @@
                 <button class="btn btn-small" id="btnResetTerms">Load default terms</button>
               </div>
             </div>
-          </div>
+          </details>
         </div>
 
         <div class="pane pane-preview" id="panePreview">
@@ -490,7 +510,12 @@
             <!-- Moved here from the app bar. Printing acts on the page you are looking at,
                  so it belongs beside the page and not in a strip of four buttons at the top
                  of every screen in the application. -->
-            <button class="btn btn-accent btn-small" id="btnPrint">PDF / Print</button>
+            <div class="export-btns">
+              <button class="btn btn-small" id="btnPrint" title="Print, or Save as PDF from the print window">Print</button>
+              <button class="btn btn-small" id="btnPdf">PDF</button>
+              <button class="btn btn-small" id="btnWord">Word</button>
+              <button class="btn btn-small btn-wa" id="btnShareWa">WhatsApp</button>
+            </div>
           </div>
           <div class="preview-scroll" id="previewScroll">
             <div class="paper-shadow" id="paperShadow">
@@ -510,7 +535,6 @@
         <button class="btn btn-lg btn-ghost btn-phone-only" id="btnTogglePreview">Preview</button>
         <button class="btn btn-lg" id="btnMakeInvoice" hidden>Make GST invoice</button>
         <button class="btn btn-lg" id="btnPayments" hidden>Payments</button>
-        <button class="btn btn-lg btn-wa" id="btnWhatsApp" hidden>WhatsApp</button>
         <button class="btn btn-lg btn-primary" id="btnSaveQuote">Save</button>
       </div>
     </section>

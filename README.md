@@ -924,6 +924,23 @@ out from the grand total. The printed documents are not changed.
 archive is roughly 100 KB instead of 1 MB). Settings → Backup also offers **Compressed backup (.json.gz)**
 in the browser and website versions. Restore and **Add work from the other device** accept both kinds.
 
+## PDF, Word and WhatsApp
+
+**Added 21 November 2026.** Beside the page preview: **Print**, **PDF**, **Word** and **WhatsApp**.
+
+- **PDF** is made in the app from the page shown, A4, breaking between table rows as the printed copy does,
+  named after the document (`Quotation QTN-001-26-27 CUSTOMER.pdf`).
+- **Word** downloads a `.doc` that Word opens and can edit. The layout is close to the page; the PDF is the
+  exact copy.
+- **WhatsApp** shares the PDF file itself. On a phone, and on Windows, the share panel opens with the PDF
+  attached — pick WhatsApp. Where a browser cannot share files, the PDF is downloaded and WhatsApp opens with
+  the message, ready for the file to be attached.
+
+The PDF libraries (html2canvas 1.4.1, jsPDF 2.5.1, MIT) are in `assets/vendor/pdfmake/`.
+
+**The editor** is three steps — 1 Customer, 2 Items, 3 Tax & total — with the number and date above them.
+Fields used now and then are under **More…** in each step; nothing was removed.
+
 ## Changing the printed page
 
 The printed document lives in exactly two places, separate from the rest of the app:

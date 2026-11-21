@@ -41,6 +41,9 @@ const FILES = [
   'assets/vendor/tesseract/core/tesseract-core-simd-lstm.wasm.js',
   'assets/vendor/tesseract/core/tesseract-core-lstm.wasm.js',
   'assets/vendor/tesseract/lang/eng.traineddata.gz',
+  /* PDF making (PDF, WhatsApp share) */
+  'assets/vendor/pdfmake/html2canvas.min.js',
+  'assets/vendor/pdfmake/jspdf.umd.min.js',
   'assets/vendor/pdfjs/LICENSE.txt',
   'assets/vendor/tesseract/LICENSE.txt',
   'assets/vendor/tesseract/core/LICENSE.txt',

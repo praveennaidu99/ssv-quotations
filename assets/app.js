@@ -1724,6 +1724,7 @@ function renderHomeSummary() {
               go: 'customers', goLabel: 'Open customers' });
   renderHomeCharts(F, fyLabel);
   renderDueBanner('homeDue', true);
+  renderHomeStart();
 }
 
 /* ---------- monthly billing: capsule bars ---------- */
@@ -1997,8 +1998,8 @@ function renderNumberNote() {
   el.hidden = false;
   if (!Q.committed) {
     el.className = 'hint number-note draft';
-    el.innerHTML = 'Not issued yet — <b>' + esc(n) + '</b> is taken when you save. ' +
-                   'Leaving this document unsaved uses up nothing.';
+    el.innerHTML = 'Taken when you save';
+    el.title = n + ' is only used up when the document is saved; leaving it unsaved uses up nothing.';
     return;
   }
   el.className = 'hint number-note';
@@ -3325,7 +3326,7 @@ function renderHistory() {
         '<div class="row-menu" hidden>' +
           (q.committed && t.key === 'invoice' ? '<button type="button" data-pay="' + q.id + '">Payments\u2026</button>' : '') +
           (q.committed && (t.key === 'quotation' || t.key === 'proforma_invoice') ? '<button type="button" data-mkinv="' + q.id + '">Make GST invoice</button>' : '') +
-          (q.committed ? '<button type="button" data-wa="' + q.id + '">Send on WhatsApp</button>' : '') +
+          (q.committed ? '<button type="button" data-wa="' + q.id + '">Send PDF on WhatsApp</button>' : '') +
           '<button type="button" data-dup="' + q.id + '">Copy to a new document</button>' +
           '<button type="button" class="danger" data-delq="' + q.id + '">Delete\u2026</button>' +
         '</div>' +
@@ -3432,7 +3433,7 @@ function bindHistory() {
       if (b.dataset.dup) { closeRowMenus(); return duplicateQuote(b.dataset.dup); }
       if (b.dataset.pay) { closeRowMenus(); return openPayDialog(b.dataset.pay); }
       if (b.dataset.mkinv) { closeRowMenus(); return makeInvoiceFrom(b.dataset.mkinv); }
-      if (b.dataset.wa) { closeRowMenus(); const wq = DB.quotes.find((x) => x.id === b.dataset.wa); if (wq) waForDoc(wq); return; }
+      if (b.dataset.wa) { closeRowMenus(); return shareDocById(b.dataset.wa); }
       if (b.id === 'btnHistEmptyClear') return clearAll();
       if (b.id === 'btnHistEmptyNew') { closeRowMenus(); return $('btnNewQuote').click(); }
       if (b.dataset.delq) {
@@ -7819,13 +7820,12 @@ function downloadYearBook() {
 
 /* ---------- the editor's extra buttons ---------- */
 function updateEditorExtras() {
-  const mk = $('btnMakeInvoice'), py = $('btnPayments'), wa = $('btnWhatsApp');
+  const mk = $('btnMakeInvoice'), py = $('btnPayments');
   if (!mk || !Q) return;
   const saved = !!(Q.committed && DB.quotes.some((x) => x.id === Q.id && x.committed));
   const key = template(Q).key;
   mk.hidden = !(saved && (key === 'quotation' || key === 'proforma_invoice'));
   py.hidden = !(saved && key === 'invoice');
-  wa.hidden = !saved;
   if (!py.hidden) {
     const rec = DB.quotes.find((x) => x.id === Q.id);
     const st = rec ? invState(rec) : null;
@@ -7926,7 +7926,7 @@ function bindMoney() {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.pay) return openPayDialog(b.dataset.pay);
-    if (b.dataset.wa) { const q = DB.quotes.find((x) => x.id === b.dataset.wa); if (q) waForDoc(q); return; }
+    if (b.dataset.wa) return shareDocById(b.dataset.wa);
     if (b.dataset.stmt) return openStatement(b.dataset.stmt);
   });
   $('payBody').addEventListener('dblclick', (e) => {
@@ -7969,13 +7969,262 @@ function bindMoney() {
   /* the editor */
   $('btnMakeInvoice').addEventListener('click', () => { if (Q) makeInvoiceFrom(Q.id); });
   $('btnPayments').addEventListener('click', () => { if (Q) openPayDialog(Q.id); });
-  $('btnWhatsApp').addEventListener('click', () => { const q = Q && DB.quotes.find((x) => x.id === Q.id); if (q) waForDoc(q); });
 
   /* Home's reminder */
   document.addEventListener('click', (e) => { if (e.target.closest('[data-go-money]')) showView('money'); });
 
   const gz = $('btnExportGz');
   if (gz) gz.addEventListener('click', exportBackupGz);
+}
+
+/* ---------------------------------------------------------
+   18d. PDF, Word and WhatsApp  (2026-11-21)
+
+   The PDF is made in the app from the same A4 page the preview shows, so it can be
+   shared as a file — on a phone straight into WhatsApp. Pages break between table
+   rows, as the printed copy does. The Word file is the same page as a .doc (Word
+   opens it and it can be edited); the PDF is the exact copy.
+   --------------------------------------------------------- */
+const PDF_LIBS = [VENDOR + 'pdfmake/html2canvas.min.js', VENDOR + 'pdfmake/jspdf.umd.min.js'];
+let PDF_CACHE = null;           /* { key, file } — the last PDF made, for "tap to share" */
+
+function docFileBase(q) {
+  const t = template(q);
+  const kind = { invoice: 'Invoice', delivery_challan: 'Challan', quotation: 'Quotation', proforma_invoice: 'Proforma' }[t.key] || 'Document';
+  const who = String((q.customer && q.customer.name) || '').trim().replace(/[^A-Za-z0-9]+/g, ' ').trim().slice(0, 40);
+  return (kind + ' ' + String(q.number || '').replace(/[\\/:*?"<>|]+/g, '-') + (who ? ' ' + who : '')).trim().replace(/\s+/g, ' ');
+}
+
+/** A copy of the A4 page, laid out as it prints (no page padding — each PDF page adds its margin). */
+function printClone() {
+  renderDocument();
+  const src = $('sheet');
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:-10000px;top:0;width:210mm;background:#fff;z-index:-1';
+  const c = src.cloneNode(true);
+  c.removeAttribute('id');
+  c.style.cssText = (src.getAttribute('style') || '') + ';width:210mm;min-height:0;padding-top:0;padding-bottom:0;box-shadow:none;margin:0;transform:none';
+  box.appendChild(c);
+  document.body.appendChild(box);
+  return { box: box, sheet: c };
+}
+
+function makeDocPdf() {
+  if (!Q) return Promise.reject(new Error('Open a document first'));
+  return Promise.all(PDF_LIBS.map(loadScript)).then(() => {
+    const { box, sheet } = printClone();
+    const done = (x) => { box.remove(); return x; };
+    return (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(() => {
+      const mm = mmToPx();
+      const pageH = 283 * mm;                   /* 297 mm less the 7 mm top and bottom margins */
+      const top = sheet.getBoundingClientRect().top;
+      /* where a page may end: under any table row or top-level block */
+      const breaks = [...sheet.querySelectorAll('tr, :scope > *, .d-items, table')]
+        .map((el) => el.getBoundingClientRect().bottom - top).filter((y) => y > 0).sort((a, b) => a - b);
+      const total = sheet.scrollHeight;
+      const cuts = [0];
+      while (total - cuts[cuts.length - 1] > pageH + 1) {
+        const start = cuts[cuts.length - 1];
+        const fit = breaks.filter((y) => y > start + 40 && y <= start + pageH);
+        cuts.push(fit.length ? fit[fit.length - 1] : start + pageH);
+      }
+      cuts.push(total);
+      return window.html2canvas(sheet, { scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false }).then((canvas) => {
+        const k = canvas.height / total;
+        const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
+        for (let i = 0; i < cuts.length - 1; i++) {
+          const y0 = Math.round(cuts[i] * k), y1 = Math.round(cuts[i + 1] * k);
+          const part = document.createElement('canvas');
+          part.width = canvas.width; part.height = Math.max(1, y1 - y0);
+          const g = part.getContext('2d');
+          g.fillStyle = '#fff'; g.fillRect(0, 0, part.width, part.height);
+          g.drawImage(canvas, 0, y0, canvas.width, y1 - y0, 0, 0, canvas.width, y1 - y0);
+          if (i) pdf.addPage();
+          pdf.addImage(part.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 7, 210, (y1 - y0) / canvas.width * 210);
+        }
+        pdf.setProperties({ title: docFileBase(Q), author: firmName(), creator: 'SSV Quotations' });
+        const blob = pdf.output('blob');
+        const file = new File([blob], docFileBase(Q) + '.pdf', { type: 'application/pdf' });
+        PDF_CACHE = { key: Q.id + '|' + Q.updatedAt, file: file };
+        return done(file);
+      });
+    }).catch((e) => { done(); throw e; });
+  });
+}
+
+function saveBlob(name, blob) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+}
+
+/** Saved first, so the number is taken and the file matches a real document. */
+function readyToExport() {
+  if (!Q) return false;
+  if (!Q.customer.name.trim()) { toast('Type the customer name first', true); return false; }
+  if (!Q.committed) commitQuote(true);
+  return true;
+}
+
+function downloadPdf() {
+  if (!readyToExport()) return;
+  toast('Making the PDF…');
+  makeDocPdf().then((f) => { saveBlob(f.name, f); toast('PDF downloaded — ' + f.name); },
+    (e) => toast('Could not make the PDF: ' + ((e && e.message) || e), true));
+}
+
+/* ---------- Word ----------
+   A .doc in Word's own web-page format (MHTML): the page HTML with the styles written
+   onto each element — Word does not understand the CSS variables the page uses — and
+   the logo and signature carried inside the file. */
+const WORD_PROPS = ['color', 'background-color', 'font-family', 'font-size', 'font-weight', 'font-style', 'text-align',
+  'vertical-align', 'text-decoration', 'text-transform', 'letter-spacing', 'line-height', 'white-space',
+  'border-top', 'border-right', 'border-bottom', 'border-left', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+  'width', 'height', 'border-collapse'];
+
+function inlineStyles(live, copy) {
+  const cs = getComputedStyle(live);
+  if (cs.display === 'none') { copy.remove(); return; }
+  const keep = WORD_PROPS.map((p) => {
+    let v = cs.getPropertyValue(p);
+    if (!v || v === 'normal' || v === 'none' || v === 'auto' || /^0px$/.test(v) || v === 'rgba(0, 0, 0, 0)') return '';
+    if ((p === 'width' || p === 'height') && !/^(TABLE|TD|TH|IMG|COL)$/.test(live.tagName)) return '';
+    if (/^border-/.test(p) && /^0px|none/.test(v)) return '';
+    return p + ':' + v;
+  }).filter(Boolean).join(';');
+  copy.setAttribute('style', keep);
+  copy.removeAttribute('class');
+  const a = live.children, b = [...copy.children];
+  for (let i = 0; i < a.length && i < b.length; i++) inlineStyles(a[i], b[i]);
+}
+
+function imageToBase64(src) {
+  return fetch(src).then((r) => r.blob()).then((blob) => new Promise((res) => {
+    const fr = new FileReader();
+    fr.onload = () => { const s = String(fr.result); res({ type: blob.type || 'image/png', b64: s.slice(s.indexOf(',') + 1) }); };
+    fr.readAsDataURL(blob);
+  }));
+}
+
+function downloadWord() {
+  if (!readyToExport()) return;
+  renderDocument();
+  const live = $('sheet');
+  const copy = live.cloneNode(true);
+  copy.removeAttribute('id');
+  inlineStyles(live, copy);
+  copy.setAttribute('style', 'width:180mm;font-family:' + getComputedStyle(live).fontFamily);
+  const imgs = [...copy.querySelectorAll('img')];
+  Promise.all(imgs.map((im, i) => imageToBase64(im.getAttribute('src')).then((d) => {
+    const loc = 'file:///C:/ssv/image' + (i + 1) + (d.type.indexOf('jpeg') >= 0 ? '.jpg' : '.png');
+    im.setAttribute('src', loc);
+    return Object.assign(d, { loc: loc });
+  }).catch(() => null))).then((parts) => {
+    const B = '----=_SSV_' + Date.now();
+    const html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" ' +
+      'xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"><title>' + esc(docFileBase(Q)) + '</title>' +
+      '<!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View><w:Zoom>100</w:Zoom></w:WordDocument></xml><![endif]-->' +
+      '<style>@page WordSection1{size:210mm 297mm;margin:10mm 12mm 10mm 12mm}div.WordSection1{page:WordSection1}' +
+      'table{border-collapse:collapse}td,th{mso-line-height-rule:exactly}</style></head>' +
+      '<body><div class="WordSection1">' + copy.outerHTML + '</div></body></html>';
+    let mht = 'MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary="' + B + '"\r\n\r\n' +
+      '--' + B + '\r\nContent-Type: text/html; charset="utf-8"\r\nContent-Transfer-Encoding: base64\r\nContent-Location: file:///C:/ssv/document.htm\r\n\r\n' +
+      bytesToB64(new TextEncoder().encode(html)).replace(/.{76}/g, '$&\r\n') + '\r\n';
+    parts.filter(Boolean).forEach((p) => {
+      mht += '--' + B + '\r\nContent-Type: ' + p.type + '\r\nContent-Transfer-Encoding: base64\r\nContent-Location: ' + p.loc + '\r\n\r\n' +
+        p.b64.replace(/.{76}/g, '$&\r\n') + '\r\n';
+    });
+    mht += '--' + B + '--\r\n';
+    saveBlob(docFileBase(Q) + '.doc', new Blob([mht], { type: 'application/msword' }));
+    toast('Word file downloaded — open it in Word to edit');
+  });
+}
+
+/* ---------- WhatsApp: the PDF itself ----------
+   On a phone (and on Windows with the share panel) the PDF is handed to the share sheet,
+   where WhatsApp is one tap. Where files cannot be shared, the PDF is downloaded and
+   WhatsApp opens with the message, ready for the file to be attached. */
+function waMessageFor(q) {
+  const c = moneyCustKey(q), t = template(q);
+  const lines = ['Dear ' + (c.name || 'Sir/Madam') + ',', ''];
+  const total = money(num(computeTotals(q).grand));
+  if (t.key === 'invoice') {
+    const st = invState(q);
+    lines.push('Please find attached invoice ' + (q.number || '') + ' dated ' + fmtBillDate(q.date) + ' for ' + total + '.');
+    if (st.paid > 0) lines.push('Received so far: ' + money(st.paid) + '. Balance: ' + money(Math.max(0, st.grand - st.paid)) + '.');
+    if (st.status === 'overdue') lines.push('This was due on ' + fmtBillDate(st.due) + '. Kindly arrange the payment.');
+  } else {
+    lines.push('Please find attached our ' + (TYPE_LABEL[t.key] || t.label).toLowerCase() + ' ' + (q.number || '') + ' dated ' + fmtBillDate(q.date) + ' for ' + total + '.');
+  }
+  lines.push('', 'Thank you,', firmName());
+  return lines.join('\n');
+}
+
+function shareFile(file, text, phone) {
+  const data = { files: [file], text: text, title: file.name };
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    return navigator.share(data).then(() => toast('Shared'), (e) => {
+      if (e && e.name === 'AbortError') return;                    /* the share sheet was closed */
+      if (e && e.name === 'NotAllowedError') { askTapToShare(file, text); return; }
+      fallbackShare(file, text, phone);
+    });
+  }
+  fallbackShare(file, text, phone);
+  return Promise.resolve();
+}
+
+function fallbackShare(file, text, phone) {
+  saveBlob(file.name, file);
+  waOpen(phone, text);
+  toast('PDF downloaded — attach it in the WhatsApp chat that opened');
+}
+
+/* Sharing has to follow a tap. If making the PDF took long enough for the browser to
+   forget the tap, one more tap hands it over. */
+function askTapToShare(file, text) {
+  const t = $('toast');
+  t.innerHTML = 'PDF ready. <button type="button" class="btn btn-small btn-wa" id="btnTapShare">Share on WhatsApp</button>';
+  t.hidden = false;
+  $('btnTapShare').addEventListener('click', () => { t.hidden = true; navigator.share({ files: [file], text: text }).catch(() => {}); }, { once: true });
+  setTimeout(() => { t.hidden = true; }, 15000);
+}
+
+function shareDocPdf() {
+  if (!readyToExport()) return;
+  const q = DB.quotes.find((x) => x.id === Q.id) || Q;
+  const text = waMessageFor(q), phone = moneyCustKey(q).phone;
+  const key = Q.id + '|' + Q.updatedAt;
+  if (PDF_CACHE && PDF_CACHE.key === key) { shareFile(PDF_CACHE.file, text, phone); return; }
+  toast('Making the PDF…');
+  makeDocPdf().then((f) => shareFile(f, text, phone), (e) => toast('Could not make the PDF: ' + ((e && e.message) || e), true));
+}
+
+/** From a list (Documents, Money): open the document, then share its PDF. */
+function shareDocById(id) {
+  if (!Q || Q.id !== id) openQuote(id);
+  setTimeout(shareDocPdf, 80);
+}
+
+/* ---------- first visit: bring the data in ---------- */
+function renderHomeStart() {
+  const box = $('homeStart');
+  if (!box) return;
+  const empty = !(DB.quotes || []).length && !(DB.customers || []).length && !(DB.items || []).length;
+  box.hidden = !empty;
+  if (!empty) return;
+  box.innerHTML = '<div class="start-t"><b>Bring in your clients, products and documents</b>' +
+    '<small>This device is empty. Choose the backup file from your PC or phone (More → Backup there) and everything — ' +
+    'clients, price list, past documents — is here and suggested as you type.</small></div>' +
+    '<button type="button" class="btn btn-primary" data-start-restore>Choose backup file</button>';
+}
+
+function bindExport() {
+  const on = (id, fn) => { const el = $(id); if (el) el.addEventListener('click', fn); };
+  on('btnPdf', downloadPdf);
+  on('btnWord', downloadWord);
+  on('btnShareWa', shareDocPdf);
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-start-restore]')) pickBackup(); });
 }
 
 /* ---------------------------------------------------------
@@ -8150,6 +8399,7 @@ function init() {
   bindCustomers();
   bindBills();
   bindMoney();
+  bindExport();
   bindSettings();
   bindMerge();
   bindZoom();

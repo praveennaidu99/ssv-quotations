@@ -2238,3 +2238,70 @@ body.side-mini .side-mark{width:44px;height:44px}
 @media print{
   .due-banner{display:none !important}
 }
+
+
+/* =========================================================
+   SIMPLE EDITOR — three steps, the rest folded (2026-11-21)
+   ========================================================= */
+@media screen{
+  /* step headings: a numbered dot, so the order reads at a glance */
+  .ed-step .card-head h2{display:flex;align-items:center;gap:10px}
+  .step-n{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:50%;
+    background:var(--ls-grad);color:#fff;font-size:13px;font-weight:700;flex:none}
+  .ed-tip{margin:-6px 0 10px}
+
+  /* the document type: one compact row of chips instead of four large cards */
+  .ed-doc .layout-strip{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+  .ed-doc .layout-opt{padding:7px 14px;border-radius:999px;min-height:0;flex:0 0 auto}
+  .ed-doc .layout-opt small{display:none}
+  .ed-doc .layout-opt b{font-size:13px}
+  .ed-doc .layout-lock-note{flex-basis:100%;margin:2px 0 0;font-size:12px}
+
+  /* "More…" folds inside a card */
+  details.fold{margin-top:12px;border-top:1px dashed #D5DEEA;padding-top:10px}
+  details.fold > summary{cursor:pointer;list-style:none;font-size:13px;font-weight:600;color:#22448F;
+    display:flex;align-items:center;gap:8px;padding:4px 0;user-select:none}
+  details.fold > summary::-webkit-details-marker{display:none}
+  details.fold > summary::before{content:"";width:8px;height:8px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;
+    transform:rotate(-45deg);transition:transform .2s var(--ls-ease);flex:none;margin-right:2px}
+  details.fold[open] > summary::before{transform:rotate(45deg)}
+  details.fold > summary small{font-weight:500;color:var(--ink-faint)}
+  details.fold[open] > summary{margin-bottom:10px}
+  details.fold > .grid, details.fold > .row-actions{margin-top:2px}
+
+  /* a whole card that folds */
+  details.fold-card > summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:10px}
+  details.fold-card > summary::-webkit-details-marker{display:none}
+  details.fold-card > summary h2{margin:0}
+  details.fold-card > summary small{color:var(--ink-faint);font-size:12.5px}
+  details.fold-card > summary::after{content:"";margin-left:auto;width:9px;height:9px;border-right:2px solid var(--ls-navy);
+    border-bottom:2px solid var(--ls-navy);transform:rotate(45deg);transition:transform .2s var(--ls-ease)}
+  details.fold-card[open] > summary::after{transform:rotate(-135deg)}
+  details.fold-card[open] > summary{margin-bottom:16px}
+
+  /* the total stands out in step 3 */
+  .ed-step .totals-preview{margin-top:0}
+
+  /* Print · PDF · Word · WhatsApp beside the page */
+  .export-btns{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
+
+  /* first visit on a new device */
+  .start-card{display:flex;align-items:center;gap:16px;padding:18px 20px;border-radius:20px;
+    background:var(--ls-grad);color:#fff;margin:0 0 4px}
+  .start-t{display:flex;flex-direction:column;gap:4px;flex:1;min-width:0}
+  .start-t b{font-size:15.5px}
+  .start-t small{font-size:12.5px;opacity:.88;line-height:1.45}
+  .start-card .btn.btn-primary{background:#fff;color:var(--ls-navy);border-color:#fff;flex:none}
+
+  #toast .btn{margin-left:8px}
+}
+@media screen and (max-width:700px){
+  .start-card{flex-direction:column;align-items:stretch}
+  .export-btns{width:100%;margin-left:0}
+  .export-btns .btn{flex:1}
+}
+@media screen{
+  /* the preview's bar: page count and zoom on one line, the four export buttons on the next */
+  .pane-preview .preview-bar{flex-wrap:wrap;row-gap:10px}
+  .pane-preview .export-btns{flex-basis:100%;justify-content:flex-end;margin-left:0}
+}
