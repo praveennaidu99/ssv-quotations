@@ -1,0 +1,14 @@
+// Cloudflare deploy settings for the website version (web/dist).
+// Cloudflare runs `npx wrangler deploy`, which first runs the build below, then publishes
+// the static files. There is no server code: everything runs in the browser.
+{
+  "name": "ssv-quotations",
+  "compatibility_date": "2026-11-01",
+  "build": {
+    "command": "node make-web-dist.mjs"
+  },
+  "assets": {
+    "directory": "./web/dist",
+    "not_found_handling": "single-page-application"
+  }
+}
