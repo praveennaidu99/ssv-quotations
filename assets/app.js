@@ -1,0 +1,8346 @@
+/* =========================================================
+   app.js — SSV Quotation & Invoice Builder
+   Runs entirely offline from the local file system.
+   All data lives in this browser's IndexedDB on this PC — see assets/storage.js, which
+   is the only file that knows how it is stored.
+   ========================================================= */
+(function () {
+'use strict';
+
+/* ---------------------------------------------------------
+   1. Small helpers
+   --------------------------------------------------------- */
+const $  = (id) => document.getElementById(id);
+const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+const uid = () => 'x' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+
+const round2 = (n) => Math.round((Number(n) || 0) * 100 + Number.EPSILON) / 100;
+const num    = (v) => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
+
+const esc = (s) => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
+
+function todayISO(offsetDays) {
+  const d = new Date();
+  if (offsetDays) d.setDate(d.getDate() + offsetDays);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+/** ISO date -> dd/mm/yyyy, as on the printed page. */
+function fmtDate(iso) {
+  if (!iso) return '';
+  const p = String(iso).split('-');
+  return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : iso;
+}
+
+/** Indian financial year for a date: 01/08/2026 -> "26-27" (April to March). */
+function finYear(iso) {
+  const p = String(iso || todayISO()).split('-');
+  let y = parseInt(p[0], 10), m = parseInt(p[1], 10);
+  if (!isFinite(y)) return '';
+  if (m < 4) y -= 1;                                   // Jan–Mar belongs to the previous FY
+  return String(y % 100).padStart(2, '0') + '-' + String((y + 1) % 100).padStart(2, '0');
+}
+
+let toastTimer;
+function toast(msg, isError) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'toast' + (isError ? ' err' : '');
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
+}
+
+function debounce(fn, ms) {
+  let h;
+  const wrapped = function () { clearTimeout(h); h = setTimeout(fn, ms); };
+  wrapped.flush = function () { if (h) { clearTimeout(h); h = null; fn(); } };
+  return wrapped;
+}
+
+/* ---------------------------------------------------------
+   2. Data store
+   --------------------------------------------------------- */
+/* The old localStorage database. Read once, at the first launch on the new storage,
+   and then never again — and never written to or removed. It is the rollback. */
+const STORE_KEY = 'ssv.quotationBuilder.v2';
+
+/* The letterhead lines are centred on the full page width, so the logo sits over the
+   left of that centred block. Beyond this height it starts to touch the widest lines
+   (ENGINEERING WORKS and the branch address). Raise it only if those are made
+   narrower too. */
+const MAX_LOGO_MM = 20;
+
+function defaultDB() {
+  return {
+    version: 2,
+    settings: {
+      docTitle: 'QUOTATION',
+      /* Which of the four archive layouts a brand-new document starts on. A is the
+         grid invoice the app has always printed, so this default changes nothing. */
+      defaultLayout: 'A',
+      /* Printed above the proprietor's name on the letterhead layouts (C, C2), which
+         sign off differently from the grid invoice. */
+      proprietor: 'Proprietor: G.satheesh',
+      signRoleC2: 'DIRECTOR OF THE CMNY, G.SATHEESH',
+      /* Printed under the customer block on layout C, as in the archive quotations. */
+      stateCodeLine: 'TELANGANA STATE CODE 36',
+      /* The archive's Word template spells this "DISCRIPTION". New quotations use the
+         correct spelling; documents that already exist keep the spelling they were
+         issued with, which is stored on the document itself (see `descHeading`). */
+      descHeadingC: 'DESCRIPTION OF WORK',
+
+      /* Which form the New button starts. 'ask' shows the four-way chooser, which is
+         what the app has always done; any layout id skips it and goes straight there.
+         The chooser at the top of the editor is still available either way. */
+      newDocDefault: 'ask',
+      brandLines: 'S S V\nENGINEERING WORKS',
+      company: {
+        name: 'SSV ENGINEERING WORKS',
+        address: '42-31.Gayathri Nagar street number 01. Moula-Ali Hyd. (state) TS. Pin 500040',
+        branchAddress: 'BRANCH ADDRESS : 32-104/A/1.Near Bypass Road. Ramanchandragudem. Miryalaguda. TG.Pin code 508207',
+        email: 'Gmail;ssvengworks111@gmail.com',
+        phone: 'Ph: 8247032775, 7893647135',
+        gst: '36GKYPS9767L1ZG',
+        iec: 'GKYPS9767L',
+        fromName: 'SSV ENGINEERING WORKS',
+        fromAddress: 'NO. 42-31, PLOT. 15 gayathri nagar,\nstreet no.01 moula-ali,\npin.500040.Hyderabad',
+        contactPerson: 'Satheesh G',
+        contactMobile: '+91 8247032775',
+        contactEmail: 'ssvengworks111@gmail.com'
+      },
+      colors: { brand: '#9c1006', accent: '#1f4e9c', title: '#e8a33d' },
+      docFontPt: 10,              // body text size on the page; letterhead is fixed
+      logoDataUrl: 'assets/logo.png',
+      logoHeightMm: 18,           // see MAX_LOGO_MM
+      logoSeeded: false,          // see load(): puts the logo in place once, only once
+
+      currency: '₹',
+      currencyCode: 'INR',
+      grouping: 'indian',
+      validDays: 15,
+      /* Money screen: invoices from this date are tracked for payment; due after creditDays */
+      payTrackFrom: '',
+      creditDays: 30,
+
+      numberFormat: '{prefix}/{seq}/{fy}',
+      prefix: 'SER',
+      nextSeq: 17,
+      pad: 3,
+
+      /* One counter per document type.
+         The archive ran invoices and delivery challans off the single SER/ counter, so
+         SER/002/26-27 belongs to a ₹4,98,184 invoice AND to a ₹39,800 challan. Fourteen
+         numbers in the archive are shared that way. Historical documents keep the number
+         they were issued with — they are what the customer and the GST return hold — but
+         new documents draw from their own series, so the clash cannot happen again.
+         Invoices keep SER/ and its running count; the other three start their own. */
+      series: {
+        invoice:          { label: 'Invoice',          prefix: 'SER', nextSeq: 17 },
+        delivery_challan: { label: 'Delivery challan', prefix: 'DC',  nextSeq: 1 },
+        quotation:        { label: 'Quotation',        prefix: 'QTN', nextSeq: 1 },
+        proforma_invoice: { label: 'Proforma invoice', prefix: 'PI',  nextSeq: 1 }
+      },
+
+      /* How numbers are handed out, and who may hand them out. Every field here is a
+         DESCRIPTION of the rule the code follows — a fresh database writes down what was
+         decided, so a backup opened in five years says what it was made under. None of it
+         is a switch: see deviceMarker() for why the rule cannot live in the data.
+
+           strategy      the rule in force, by id from NUMBERING_STRATEGIES.
+                         'device-prefix' — each installation puts its own marker in the
+                         number, so two counters running offline cannot meet.
+           types.*.issuedBy
+                         which kinds of installation may CREATE this document. This one IS
+                         read: the phone is left off the invoice list because SER/ is the
+                         GST series and stays the PC's. The phone can still open, print
+                         and copy the invoices it has.
+           types.*.deviceScoped
+                         which types carry the marker, copied from DEVICE_SCOPED_TYPES.
+                         Nothing reads it back to decide a number.
+           types.*.devicePrefix
+                         inert, and kept only so that an old database and a new one have
+                         the same shape. The marker is the device's, not the user's. */
+      numbering: {
+        strategy: numberingStrategy(),
+        strategyDecidedAt: '2026-08-17',
+        types: {
+          invoice:          { issuedBy: ['pc'],          deviceScoped: deviceScopedType('invoice'),          devicePrefix: '' },
+          delivery_challan: { issuedBy: ['pc', 'phone'], deviceScoped: deviceScopedType('delivery_challan'), devicePrefix: '' },
+          quotation:        { issuedBy: ['pc', 'phone'], deviceScoped: deviceScopedType('quotation'),        devicePrefix: '' },
+          proforma_invoice: { issuedBy: ['pc', 'phone'], deviceScoped: deviceScopedType('proforma_invoice'), devicePrefix: '' }
+        }
+      },
+
+      /* Defaults copied from the existing invoice. Use the preset dropdown
+         to switch to the correct CGST+SGST or IGST-only pair. */
+      tax1: { on: true, label: 'CGST', rate: 9 },
+      tax2: { on: true, label: 'IGST', rate: 9 },
+      roundGrandTotal: true,
+
+      showAmountWords: true,
+      wordsCurrency: 'RUPEES',
+      wordsSuffix: 'ONLY/-',
+
+      terms:
+        '1. This quotation is valid for 15 days from the date shown above.\n' +
+        '2. Taxes are as applicable on the date of supply.\n' +
+        '3. Transport and unloading at site are to the customer\'s account unless stated above.\n' +
+        '4. Work will be taken up on receipt of your written confirmation.\n' +
+        '5. Any change in scope will be quoted separately before work proceeds.',
+
+      showBank: true,
+      bank: {
+        name: 'AXIS BANK, DR A S RAO NAGAR HYDERABAD, 500062',
+        accName: 'SSV ENGINEERING WORKS',
+        accNo: '922020001498870',
+        ifsc: 'UTIB0000427',
+        extra: ''
+      },
+
+      showSign: true,
+      signFor: 'For SSV ENGINEERING WORKS',
+      signName: 'Proprietor',
+      signRole: 'Authorised Signature',
+      signatureDataUrl: 'assets/signature.png',
+      signWidthMm: 46,
+      signSeeded: false,          // see load(): places the signature once, only once
+      eoe: 'E.&O.E'
+    },
+    customers: [],
+    items: [],
+    quotes: [],
+    working: null,
+    /* Set by the archive import; see section 17b. Absent until an import has run. */
+    importLog: null,
+    /* One-off data fixes that must not run twice. */
+    migrations: {},
+    /* Bills & receipts uploaded on the Bills screen (2026-11-17): purchases and sales
+       recorded from other people's paperwork. Numbers only; images are never kept. */
+    bills: []
+  };
+}
+
+/** Fill in anything missing so an older or partial save still loads. */
+function mergeDefaults(target, src) {
+  Object.keys(src).forEach((k) => {
+    const sv = src[k];
+    if (sv && typeof sv === 'object' && !Array.isArray(sv)) {
+      if (!target[k] || typeof target[k] !== 'object') target[k] = {};
+      mergeDefaults(target[k], sv);
+    } else if (target[k] === undefined) {
+      target[k] = sv;
+    }
+  });
+  return target;
+}
+
+let DB;
+
+/* Whether this browser will actually keep what we write. False on an iPhone or iPad
+   when the file is opened from the Files app (Safari gives a local file an opaque
+   origin, so the store cannot be opened), and false in any browser's private mode. The app
+   still runs — it just cannot remember anything between visits, so it says so instead
+   of losing a day's work silently. */
+let storageOK = true;
+
+/* Reveals the banner in the topbar. Safe to call repeatedly. Returns true only the first
+   time, so the message that goes with it is not repeated on every keystroke. */
+function warnNoStorage() {
+  const first = storageOK;
+  storageOK = false;
+  const el = $('storageWarning');
+  if (el) el.hidden = false;
+  return first;
+}
+
+/* The other half of it, and the reason the banner is not a one-way latch.
+
+   A write that failed once is not proof the store is gone: a database closed by a browser
+   reclaiming memory, or a transaction that lost a race, both come back on the next
+   attempt. When a write actually succeeds the app is demonstrably keeping the work, and a
+   banner saying otherwise is simply false — so it comes down.
+
+   This cannot hide a real failure. It is called only where a write really did land, and
+   it refuses to speak for a store that was never opened — where write() resolves without
+   keeping anything, so a resolved promise would prove nothing. A store that is genuinely
+   gone keeps failing, and the banner stays up. */
+function noteStorageWorking() {
+  if (storageOK || !SSVStore.available()) return;
+  storageOK = true;
+  const el = $('storageWarning');
+  if (el) el.hidden = true;
+}
+
+/* The starting point for a browser that has nothing stored yet.
+
+   The phone build (make-phone-file.mjs) can bake a snapshot of this PC's settings,
+   price list and customers into the file as window.SSV_SEED. That matters most on an
+   iPhone, where a file opened from the Files app cannot store anything at all: without
+   the seed every visit would start from a blank app, and with it every visit starts
+   from the real price list and letterhead. */
+function startingDB() {
+  const seed = typeof window !== 'undefined' && window.SSV_SEED;
+  if (seed && typeof seed === 'object' && seed.settings) {
+    return JSON.parse(JSON.stringify(seed));      // plain JSON; copy so edits stay local
+  }
+  return defaultDB();
+}
+
+/* The result of the one-way move from localStorage, when it happened on this launch.
+   Shown in Settings; null on every launch after the first. */
+let MIGRATION = null;
+
+/* Set when the move was attempted and did not verify. The app then keeps running on the
+   localStorage database exactly as before — nothing is lost, and Retry is offered. */
+let MIGRATION_FAILED = null;
+
+/**
+ * Open the store, and on the very first launch move the localStorage database into it.
+ *
+ * The order matters and is the whole safety argument: the old database is read, checked,
+ * fingerprinted, written, read back and compared BEFORE the migration is recorded as
+ * done. If any step fails the flag is never set, so the next launch tries again, and
+ * localStorage is never written to or removed at any point.
+ */
+async function load() {
+  storageOK = await SSVStore.open();
+  if (!storageOK) {
+    /* Same condition the app has always warned about: an iPhone opening the file from
+       the Files app, or a browser in private mode. It still runs, it just cannot keep
+       anything — including, now, the migration. */
+    DB = mergeDefaults(startingDB(), defaultDB());
+    normaliseDB();
+    await loadDevice();      /* an id for this visit only; the card says as much */
+    return;
+  }
+
+  let data = null;
+  try { data = await SSVStore.loadAll(); } catch (e) { data = null; }
+
+  if (!data) {
+    if (SSVStore.legacyExists() && !SSVStore.migrationDone()) {
+      const report = await SSVStore.migrateFromLegacy();
+      if (report.ok) {
+        MIGRATION = report;
+        data = await SSVStore.loadAll();
+      } else {
+        /* Do not half-replace anything. Carry on from localStorage, tell the user
+           plainly, and offer to try again. */
+        MIGRATION_FAILED = report;
+        data = readLegacyDirect();
+      }
+    } else if (SSVStore.legacyExists() && SSVStore.migrationDone()) {
+      /* Migrated once, then everything erased. Honour the erase; do not resurrect. */
+      data = startingDB();
+      await SSVStore.replaceAll(mergeDefaults(data, defaultDB()));
+    } else {
+      data = startingDB();
+      await SSVStore.replaceAll(mergeDefaults(JSON.parse(JSON.stringify(data)), defaultDB()));
+    }
+  }
+
+  DB = mergeDefaults(data || startingDB(), defaultDB());
+  normaliseDB();
+  /* Before runMigrations() and before anything reads DEVICE. It is one small record in
+     the same store, so it costs a read and, on the first launch only, a write. */
+  await loadDevice();
+  runMigrations();
+
+  // Put the bundled logo and signature in for anyone whose data predates them —
+  // once each, so removing either on purpose makes it stay removed.
+  let seeded = false;
+  if (!DB.settings.logoSeeded) {
+    if (!DB.settings.logoDataUrl) DB.settings.logoDataUrl = 'assets/logo.png';
+    DB.settings.logoSeeded = true;
+    seeded = true;
+  }
+  if (!DB.settings.signSeeded) {
+    if (!DB.settings.signatureDataUrl) DB.settings.signatureDataUrl = 'assets/signature.png';
+    DB.settings.signSeeded = true;
+    seeded = true;
+  }
+  if (seeded) { touchSettings(); save(); }
+
+  // Keep the logo within the height the centred letterhead can accommodate.
+  if (num(DB.settings.logoHeightMm) > MAX_LOGO_MM) {
+    DB.settings.logoHeightMm = MAX_LOGO_MM;
+    touchSettings();
+    save();
+  }
+}
+
+/** The shape guarantees the rest of the app relies on. */
+function normaliseDB() {
+  ['customers', 'items', 'quotes'].forEach((k) => { if (!Array.isArray(DB[k])) DB[k] = []; });
+  if (!DB.migrations || typeof DB.migrations !== 'object') DB.migrations = {};
+  if (!Array.isArray(DB.bills)) DB.bills = [];
+
+  /* A list read back from the store arrives in key order — which is id order, and ids are
+     random. localStorage happened to preserve the order records were added in, and the
+     price list and customer cards showed them that way. Neither order is meaningful, so
+     rather than let the screens shuffle themselves on every reload, both are put in the
+     order a person would look for them in. History and the type-ahead sort themselves. */
+  const by = (f) => (a, b) => String(a[f] || '').localeCompare(String(b[f] || ''));
+  DB.items.sort(by('description'));
+  DB.customers.sort(by('name'));
+
+  /* The logo and the signature must be something THIS build can actually show.
+
+     On the PC they are stored as relative paths into the assets folder, which is all the
+     PC ever needed: the folder sits beside quotation.html. Carry that backup to the single
+     phone file or to the Android app — where there is no folder beside the page, and the
+     images are built into it — and those paths resolve to nothing: the letterhead loses
+     its logo and every printed document loses its signature. Since restoring a backup is
+     the intended way data reaches a phone, that is the normal case, not an edge one.
+
+     (Written without naming the paths in quotes on purpose: make-phone-file.mjs replaces
+     every quoted occurrence of them with the image data itself, comments included, which
+     put half a megabyte of base64 in this comment the first time it was written.)
+
+     A build's own bundled images are its defaults, so anything still pointing at the
+     assets folder is replaced with them. On the PC the defaults ARE those paths, nothing
+     matches, and nothing changes. An image the user chose is a data: URL and is never
+     touched. */
+  const bundled = defaultDB().settings;
+  /* The logo is fixed (2026-11-14): the company's logo is built into the app and there is
+     no longer a way to choose another. So the letterhead ALWAYS uses this build's own
+     bundled logo — including over an image chosen in an older version, and over whatever
+     a restored or merged backup carries. normaliseDB() runs after every load, restore and
+     merge, so this one line is the whole rule. */
+  if (DB.settings) DB.settings.logoDataUrl = bundled.logoDataUrl;
+  ['signatureDataUrl'].forEach((k) => {
+    const have = String((DB.settings && DB.settings[k]) || '');
+    const own = String(bundled[k] || '');
+    if (/^assets\//.test(have) && /^data:/.test(own)) DB.settings[k] = own;
+  });
+}
+
+/** The legacy database read straight from localStorage, for the one case that needs it:
+    a migration that did not verify. The app carries on exactly as it did before. */
+function readLegacyDirect() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    return raw ? JSON.parse(raw) : startingDB();
+  } catch (e) {
+    return startingDB();
+  }
+}
+
+/* ---------------------------------------------------------
+   2c. Device identity
+
+   The PC and the phone will eventually hold the same documents. The moment two copies
+   can both create one, something has to be able to say which copy made it — otherwise
+   two invoices numbered SER/076/26-27 exist and nothing can tell them apart.
+
+   That is the whole of this section: a random identifier for this INSTALLATION,
+   generated here, kept with the store, and never derived from the machine.
+
+   Nothing about the device or the person using it goes into it. No hostname, no Windows
+   user name, no IMEI, no phone number, no MAC address, no serial number. It is a random
+   UUID and would look the same on any machine in the world; telling two installations
+   apart needs nothing more, and anything more would be worth stealing.
+
+   It lives in the store's own meta row, NOT in settings, and that distinction is the
+   point of requirement 11: settings travel in a backup, and a PC backup restored onto
+   the phone must not turn the phone into a second copy of the PC. What the backup does
+   carry is a note of where it came from, which is what lets the restoring installation
+   say "this data was made somewhere else" while keeping its own identity.
+   --------------------------------------------------------- */
+const DEVICE_META = 'device';
+
+/* The two kinds of installation, and the name each starts with. A label is not unique
+   and is not meant to be — two PCs both called "PC" are still two device ids. */
+const DEVICE_ROLES = { pc: 'PC', phone: 'PHONE' };
+
+/** What kind of installation this is. The phone build declares itself by setting
+    SSV_DEVICE_ROLE before the app loads (see make-phone-file.mjs); anything else is the
+    PC. Nothing is read from the machine to work this out. */
+function buildRole() {
+  const r = typeof window !== 'undefined' && window.SSV_DEVICE_ROLE;
+  return DEVICE_ROLES[r] ? r : 'pc';
+}
+
+let DEVICE = null;
+
+/* True when the identifier cannot be kept — an iPhone opening the file from the Files
+   app, or a browser in private mode. The app still runs and still has an id for this
+   visit; it just will not be the same one next time, and the Settings card says so
+   rather than implying an identity that is not really there. */
+let DEVICE_EPHEMERAL = false;
+
+/** A random v4 UUID. Three routes, best first; which one was used is recorded, so a
+    weak fallback is visible rather than assumed. */
+function newDeviceId() {
+  const c = (typeof window !== 'undefined' && (window.crypto || window.msCrypto)) || null;
+  if (c && typeof c.randomUUID === 'function') {
+    try { return { id: c.randomUUID(), source: 'crypto.randomUUID' }; } catch (e) {}
+  }
+  const hex = (b) => Array.prototype.map.call(b, (x) => ('0' + (x & 255).toString(16)).slice(-2)).join('');
+  const shape = (h) => h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' +
+                       h.slice(16, 20) + '-' + h.slice(20, 32);
+  if (c && typeof c.getRandomValues === 'function') {
+    try {
+      const b = c.getRandomValues(new Uint8Array(16));
+      b[6] = (b[6] & 0x0f) | 0x40;                    /* version 4 */
+      b[8] = (b[8] & 0x3f) | 0x80;                    /* variant   */
+      return { id: shape(hex(b)), source: 'crypto.getRandomValues' };
+    } catch (e) {}
+  }
+  /* Last resort, for a browser with no crypto at all. Random enough to separate two
+     installations, and recorded as the weaker source it is. */
+  let h = '';
+  for (let i = 0; i < 32; i++) h += Math.floor(Math.random() * 16).toString(16);
+  return { id: shape(h), source: 'Math.random' };
+}
+
+function blankDevice() {
+  const made = newDeviceId();
+  const role = buildRole();
+  const now = new Date().toISOString();
+  return {
+    deviceId: made.id,
+    idSource: made.source,
+    deviceRole: role,
+    deviceLabel: DEVICE_ROLES[role],
+    createdAt: now,
+    lastSeenAt: now,
+    /* Set when data made on another installation is restored here. Null means the data
+       and the identity started in the same place. */
+    dataOrigin: null
+  };
+}
+
+/**
+ * Read this installation's identity, or create it on the first launch.
+ *
+ * Runs after the store is open and BEFORE anything reads DEVICE, which is why load()
+ * calls it rather than init(). Everything it does is local: no request, no lookup,
+ * nothing that needs a network to be present.
+ */
+async function loadDevice() {
+  let rec = null;
+  try { rec = storageOK ? await SSVStore.getMeta(DEVICE_META) : null; } catch (e) { rec = null; }
+
+  if (rec && rec.deviceId) {
+    DEVICE = rec;
+    /* The build decides the role: the phone file is the phone, whatever a record copied
+       from elsewhere says. The LABEL is the user's and is never overwritten. */
+    DEVICE.deviceRole = buildRole();
+    if (!DEVICE.deviceLabel) DEVICE.deviceLabel = DEVICE_ROLES[DEVICE.deviceRole];
+  } else {
+    DEVICE = blankDevice();
+  }
+  DEVICE.lastSeenAt = new Date().toISOString();
+  DEVICE_EPHEMERAL = !storageOK;
+  await saveDevice();
+}
+
+function saveDevice() {
+  if (!storageOK || !DEVICE) return Promise.resolve();
+  try { return Promise.resolve(SSVStore.setMeta(DEVICE_META, DEVICE)).catch(() => {}); }
+  catch (e) { return Promise.resolve(); }
+}
+
+function deviceRole() { return (DEVICE && DEVICE.deviceRole) || buildRole(); }
+function deviceId() { return (DEVICE && DEVICE.deviceId) || ''; }
+/** The name the user gave this device, used where a file or a message needs to say which
+    machine it came from. Never a machine name read from the system. */
+function deviceLabel() {
+  return (DEVICE && DEVICE.deviceLabel) || DEVICE_ROLES[deviceRole()] || 'device';
+}
+/* Enough of the id to recognise in a list, which is all a person ever needs of it. */
+const shortId = (id) => String(id || '').slice(0, 8);
+
+/* ---------- who may issue what ----------
+   The policy lives in settings.numbering, not in code, so that letting the phone write
+   invoices later is a decision rather than a code change. Only CREATION is restricted:
+   the invoice template, its rendering and its printing stay on every device, because an
+   invoice already in the data must still open and print wherever it is opened.
+
+   With one exception, below. */
+
+/* The floor the data cannot lift. settings.numbering.types.*.issuedBy may NARROW who
+   issues a type, and a restored, hand-edited or half-written file may not WIDEN it past
+   this: SER/ is the GST series, and a second device issuing into it is the one mistake
+   here that cannot be undone afterwards. Handing invoices to the phone is therefore a
+   code change on purpose — which is what a GST series is worth. */
+const ISSUE_FLOOR = { invoice: ['pc'] };
+
+function issuersOf(key) {
+  const t = DB.settings.numbering && DB.settings.numbering.types &&
+            DB.settings.numbering.types[key];
+  const listed = t && Array.isArray(t.issuedBy) ? t.issuedBy : ['pc', 'phone'];
+  const floor = ISSUE_FLOOR[key];
+  return floor ? listed.filter((r) => floor.indexOf(r) >= 0) : listed;
+}
+
+function canIssue(key) { return issuersOf(key).indexOf(deviceRole()) >= 0; }
+function canIssueLayout(id) { return !TEMPLATES[id] || canIssue(TEMPLATES[id].key); }
+function issuableLayouts() { return LAYOUT_IDS.filter(canIssueLayout); }
+
+/** The message shown when this device is asked for a document it does not make. */
+function cannotIssueText(key) {
+  const label = (TEMPLATES[LAYOUT_IDS.filter((id) => TEMPLATES[id].key === key)[0]] || {}).label || key;
+  const others = issuersOf(key).map((r) => DEVICE_ROLES[r] || r).join(' or ') || 'another device';
+  return label + 's are made on the ' + others + '. This ' +
+         (DEVICE_ROLES[deviceRole()] || 'device') + ' can still open, print and copy the ones you have.';
+}
+
+/* ---------- numbering strategies ----------
+   The choice, with what each alternative would have cost written beside it. 'device-prefix'
+   is the one in force, decided on 2026-08-17: it is the only option that needs no signal,
+   no coordination and no handover, and the only one that cannot fail. The others are kept
+   rather than deleted, because a decision with its alternatives beside it can be revisited,
+   and one on its own looks inevitable.
+
+   Which is in force is numberingStrategy(), which reads the code. It is COPIED into
+   settings.numbering.strategy for a new database and is never read back from there. */
+const NUMBERING_STRATEGIES = [
+  { id: 'single-device',
+    label: 'One device issues, the others do not',
+    how: 'One installation owns a counter; the other simply does not create that kind of ' +
+         'document. Still exactly what invoices do: one counter, one issuer, no possible ' +
+         'clash, which is why the phone has no GST invoice.',
+    cost: 'The phone cannot invoice from site. Nothing else.' },
+  { id: 'device-prefix',
+    label: 'A marker in the number itself',
+    inForce: true,
+    how: 'Each installation puts its own mark in the number — QTN/007/26-27 on the PC, ' +
+         'QTN-M/007/26-27 on the phone. Two counters that cannot meet. Invoices are left ' +
+         'out: SER/ is the PC\'s alone, so it has nothing to be kept apart from.',
+    cost: 'The customer sees the marker on the phone\'s quotations, challans and proformas. ' +
+          'The mark is permanent: it cannot be taken out of numbers already issued.' },
+  { id: 'block-allocation',
+    label: 'Each device gets a block of numbers',
+    how: 'The PC keeps 1-500, the phone is handed 501-600 to use offline. Numbers look ' +
+         'exactly as they do now.',
+    cost: 'Blocks run out and have to be handed over again, and a block used up while ' +
+          'the phone is away from the PC leaves it unable to issue anything.' },
+  { id: 'central-allocation',
+    label: 'Numbers are asked for, not generated',
+    how: 'One place hands out the next number when a document is committed.',
+    cost: 'Needs to be online at the moment of issue — which is exactly when the phone ' +
+          'is on a site with no signal.' },
+  { id: 'draft-then-number',
+    label: 'The phone drafts, the PC issues',
+    how: 'A document made on the phone carries no legal number until it reaches the PC, ' +
+         'which numbers it from the single counter.',
+    cost: 'A document cannot be handed to the customer from site with its final number ' +
+          'on it.' }
+];
+
+/**
+ * An honest answer to "could two installations produce the same number?".
+ *
+ * The distinction that matters, and the reason this returns two separate answers:
+ *
+ *   safeToday      each installation keeps its own database and nothing merges them,
+ *                  so nothing another device does can collide with what this one issues
+ *   safeWhenShared once the two databases are one — the sync phase — a counter that
+ *                  both devices advance independently WILL repeat itself
+ *
+ * Both are answered from the CODE, never from settings.numbering: a stale or edited
+ * description in the data must not be able to report a number as safe when it is not, nor
+ * keep warning about a clash that the marker has already made impossible.
+ */
+function numberingSafety(key) {
+  const issuers = issuersOf(key);
+  const seen = knownDevices();
+  const scoped = deviceScopedType(key);
+  const bothCouldIssue = issuers.length > 1 && !scoped;
+  const who = issuers.map((r) => DEVICE_ROLES[r] || r);
+  const pfx = (seriesFor(key) || {}).prefix || '';
+
+  return {
+    key: key,
+    strategy: numberingStrategy(),
+    issuedBy: issuers.slice(),
+    deviceScoped: scoped,
+    devicesSeen: seen.length,
+    /* A marked series is safe however many devices there are — that is what it is for. */
+    safeToday: scoped || seen.length <= 1,
+    safeWhenShared: !bothCouldIssue,
+    /* The marker tells the two KINDS of installation apart, not two installations of the
+       same kind: a second PC would write the same empty marker as the first. That is not
+       the arrangement here — one PC, one phone — and the report says which it is relying
+       on rather than claiming more than the marker can carry. */
+    assumes: scoped
+      ? 'One installation of each kind: the PC writes no marker, the phone writes "' +
+        DEVICE_MARKERS.phone + '". Two devices of the same kind would write the same ' +
+        'marker, so a second PC would need one of its own.'
+      : '',
+    reason: scoped
+      ? 'Both the ' + who.join(' and ') + ' may issue this, and each puts its own marker ' +
+        'in the number — ' + pfx + DEVICE_MARKERS.pc + '/001 on the PC, ' +
+        pfx + DEVICE_MARKERS.phone + '/001 on the phone — so the two counters run apart ' +
+        'and cannot produce the same number.'
+      : !bothCouldIssue
+        ? 'Only the ' + who.join(' and ') + ' issues this, so one counter is enough.'
+        : 'Both the PC and the phone may issue this, and under ' + numberingStrategy() +
+          ' they share one counter. Kept apart they are fine; merged, the same number ' +
+          'can appear twice. A numbering policy has to be chosen before the two ' +
+          'databases are joined.'
+  };
+}
+
+/** The template label a series belongs to, for a sentence about numbering. */
+function seriesLabel(key) {
+  const id = LAYOUT_IDS.filter((i) => TEMPLATES[i].key === key)[0];
+  return (TEMPLATES[id] || {}).label || key;
+}
+
+/** Every installation this database has evidence of: this one, whatever issued the
+    documents in it, and whatever a restored backup came from. */
+function knownDevices() {
+  const seen = {};
+  const add = (id, label, how) => {
+    if (!id) return;
+    if (!seen[id]) seen[id] = { deviceId: id, deviceLabel: label || '', how: how, documents: 0 };
+    else if (!seen[id].deviceLabel && label) seen[id].deviceLabel = label;
+  };
+  if (DEVICE) add(DEVICE.deviceId, DEVICE.deviceLabel, 'this device');
+  if (DEVICE && DEVICE.dataOrigin) {
+    add(DEVICE.dataOrigin.deviceId, DEVICE.dataOrigin.deviceLabel, 'restored from a backup');
+  }
+  DB.quotes.forEach((q) => {
+    /* Imported history has no device and never will: those documents were typed in Word
+       years before any of this existed. */
+    if (q.imported || !q.deviceId) return;
+    add(q.deviceId, '', 'issued documents here');
+    seen[q.deviceId].documents++;
+  });
+  return Object.keys(seen).map((k) => seen[k]);
+}
+
+/**
+ * Documents made by this app that carry the same number but came from different
+ * installations. Empty today — there is only one installation — and the check exists so
+ * that the first time it is not empty, the app can say so.
+ *
+ * Imported history is left out deliberately. Fourteen archive numbers are shared between
+ * an invoice and a challan; those are a record of what SSV actually issued, they are not
+ * this app's doing, and Phase 2 settled that they are never to be renumbered.
+ */
+function numberCollisions() {
+  const by = {};
+  DB.quotes.forEach((q) => {
+    if (q.imported) return;
+    const n = String(q.number || '').toUpperCase();
+    if (!n) return;
+    (by[n] = by[n] || []).push(q);
+  });
+  return Object.keys(by).filter((n) => {
+    const devices = {};
+    by[n].forEach((q) => { devices[q.deviceId || ''] = true; });
+    return by[n].length > 1 && Object.keys(devices).length > 1;
+  }).map((n) => ({
+    number: n,
+    documents: by[n].map((q) => ({ id: q.id, deviceId: q.deviceId || '', date: q.date }))
+  }));
+}
+
+/** Called after a backup is restored: keep our own identity, and record whose data this
+    is. Two physical devices must never end up sharing one id, which is exactly what
+    copying the identity out of the backup would cause. */
+function noteRestoredData(origin, exportedAt) {
+  if (!DEVICE) return;
+  const same = origin && origin.deviceId && origin.deviceId === DEVICE.deviceId;
+  DEVICE.dataOrigin = same ? null : {
+    deviceId: (origin && origin.deviceId) || '',
+    deviceLabel: (origin && origin.deviceLabel) || '',
+    deviceRole: (origin && origin.deviceRole) || '',
+    exportedAt: exportedAt || '',
+    restoredAt: new Date().toISOString()
+  };
+  saveDevice();
+}
+
+/* One-off fixes to data that is already stored. Each runs at most once, recorded in
+   DB.migrations, so re-opening the app does not keep re-applying them.
+
+   These change stored records, which is exactly what the rest of the app avoids doing —
+   so each one is here, together, and each one only ever ADDS a field that was previously
+   absent. Nothing here overwrites a value the user typed. */
+function runMigrations() {
+  const m = DB.migrations;
+  let changed = false;
+
+  /* The item-table heading on layout C moved from a global setting to the document, so
+     that correcting the spelling for new quotations does not silently reword every
+     quotation already issued. Documents written before the split are stamped with the
+     spelling they were actually printed with. */
+  if (!m.descHeadingOnDocument) {
+    const OLD = 'DISCRIPTION OF WORK';
+    const stamp = (q, isDoc) => {
+      if (q && !q.descHeading) { q.descHeading = OLD; changed = true; if (isDoc) touchDoc(q.id); }
+    };
+    DB.quotes.forEach((q) => stamp(q, true));
+    stamp(DB.working, false);
+    if (DB.working) touchWorking();
+    m.descHeadingOnDocument = true;
+    changed = true;
+  }
+
+  /* Documents brought in by an earlier run of the import were all filed as drafts,
+     because 'issued' did not exist yet. Only invoices and challans are restamped, and
+     only where the status is still the default — a status the user has since changed is
+     their decision, not a gap to fill. */
+  if (!m.issuedStatusForImported) {
+    DB.quotes.forEach((q) => {
+      if (!q.imported || q.status !== 'draft') return;
+      const key = template(q).key;
+      if (key === 'invoice' || key === 'delivery_challan') {
+        q.status = 'issued'; changed = true; touchDoc(q.id);
+      }
+    });
+    m.issuedStatusForImported = true;
+    changed = true;
+  }
+
+  if (changed) { touchMeta('appMigrations'); save(); }
+}
+
+function save() {
+  cloudBackupSoon();    /* a cloud copy shortly after, even where nothing is stored locally */
+  /* Asked of the store, not of the last thing that happened to it. Stopping for the rest
+     of the session because one write failed was the harm the banner was warning about:
+     it turned a hiccup into the permanent loss it was predicting. A store that never
+     opened is still not written to. */
+  if (!SSVStore.available()) return;
+  flushDirty();
+}
+const saveSoon = debounce(save, 350);
+
+/* ---------------------------------------------------------
+   2b. What changed since the last write
+
+   The old save() rewrote the whole database — measured at 1.07 MB and 4.3 ms — because
+   localStorage had no way to express "this product's price changed". IndexedDB does, so
+   each mutation now names what it touched and a save writes only that.
+
+   Marking is deliberately explicit rather than clever. A proxy or a deep-compare would
+   catch changes automatically and would also be the kind of machinery that fails
+   silently on the one record that matters; a missed touch() here is a bug that a test
+   catches, and there is a test for every mutation path in the app.
+   --------------------------------------------------------- */
+const DIRTY = {
+  documents: new Set(),
+  products: new Set(),
+  customers: new Set(),
+  meta: new Set(),          /* keys in the meta store: working, importLog, appMigrations */
+  settings: false,
+  remove: []                /* {store, id} — deletion is still physical; see below */
+};
+
+/* Marking a record as changed also records WHEN it changed.
+   storage.js stamps updatedAt only when it is missing, so without this a product or a
+   customer kept the timestamp it was created with for ever, however many times it was
+   edited. That was harmless while one device existed; the moment two devices have to work
+   out whose version of a record is the later one, a frozen timestamp is a wrong answer
+   rather than a missing one. Documents already did this through refresh(). */
+const stampNow = (list, id) => {
+  const rec = DB && DB[list] && DB[list].find((x) => x.id === id);
+  if (rec) rec.updatedAt = new Date().toISOString();
+};
+
+const touchDoc      = (id) => { if (id) DIRTY.documents.add(id); };
+const touchProduct  = (id) => { if (id) { DIRTY.products.add(id); stampNow('items', id); } };
+const touchCustomer = (id) => { if (id) { DIRTY.customers.add(id); stampNow('customers', id); } };
+const touchSettings = () => { DIRTY.settings = true; };
+const touchMeta     = (key) => { DIRTY.meta.add(key); };
+const touchWorking  = () => { DIRTY.meta.add('working'); };
+
+/* Deletion still physically removes the record, exactly as before — this phase changes
+   storage, not behaviour. The store already carries a `deleted` flag on every record so
+   that a later sync phase can switch to tombstones without another migration. */
+function removeRec(store, id) {
+  DIRTY.remove.push({ store: store, id: id });
+  if (store === 'documents') DIRTY.documents.delete(id);
+  if (store === 'products') DIRTY.products.delete(id);
+  if (store === 'customers') DIRTY.customers.delete(id);
+}
+
+function dirtyCount() {
+  return DIRTY.documents.size + DIRTY.products.size + DIRTY.customers.size +
+         DIRTY.meta.size + DIRTY.remove.length + (DIRTY.settings ? 1 : 0);
+}
+
+/* Records the write actually needs, resolved from the ids at flush time so that several
+   edits to one product between saves cost one write, not several. */
+function buildPlan() {
+  const byId = (arr, id) => arr.find((x) => x.id === id);
+  const plan = { documents: [], products: [], customers: [], meta: [], remove: DIRTY.remove.slice() };
+
+  DIRTY.documents.forEach((id) => { const r = byId(DB.quotes, id); if (r) plan.documents.push(r); });
+  DIRTY.products.forEach((id) => { const r = byId(DB.items, id); if (r) plan.products.push(r); });
+  DIRTY.customers.forEach((id) => { const r = byId(DB.customers, id); if (r) plan.customers.push(r); });
+  DIRTY.meta.forEach((key) => {
+    const value = key === 'working' ? DB.working
+                : key === 'importLog' ? DB.importLog
+                : key === 'appMigrations' ? DB.migrations
+                : key === 'bills' ? DB.bills
+                : null;
+    plan.meta.push({ key: key, value: value });
+  });
+  if (DIRTY.settings) plan.settings = DB.settings;
+  return plan;
+}
+
+function clearDirty() {
+  DIRTY.documents.clear(); DIRTY.products.clear(); DIRTY.customers.clear();
+  DIRTY.meta.clear();
+  DIRTY.settings = false;
+  DIRTY.remove = [];
+}
+
+/* One write in flight at a time. A second save while the first is still going marks the
+   work as pending rather than racing it, so two overlapping flushes can never write the
+   same record in the wrong order. */
+let flushing = false, flushAgain = false;
+
+function flushDirty() {
+  if (!SSVStore.available() || !dirtyCount()) return Promise.resolve();
+  if (flushing) { flushAgain = true; return Promise.resolve(); }
+  const plan = buildPlan();
+  const marks = markedNow();          /* what this plan covers, in case it has to go back */
+  clearDirty();
+  flushing = true;
+  return SSVStore.write(plan)
+    .then(() => { noteStorageWorking(); })
+    .catch(() => {
+      /* One failed write is not proof that the store is gone. A database closed by a
+         browser reclaiming memory, or a transaction that lost a race with another copy
+         of the app, both come back on the next attempt — so try once more before telling
+         the user that nothing is being kept, and put the work back on the list either
+         way. Without that, a single hiccup dropped the changes AND stopped every save
+         for the rest of the session, which is the one failure the message is warning
+         about causing. */
+      remark(marks);
+      return new Promise((r) => setTimeout(r, 250))
+        .then(() => SSVStore.write(buildPlan()))
+        .then(() => { clearDirty(); noteStorageWorking(); })
+        .catch(() => {
+          if (warnNoStorage()) toast('This browser is not saving — take a backup', true);
+        });
+    })
+    .then(() => {
+      flushing = false;
+      if (flushAgain) { flushAgain = false; return flushDirty(); }
+    });
+}
+
+/** A copy of what is currently marked as changed. */
+function markedNow() {
+  return {
+    documents: Array.from(DIRTY.documents), products: Array.from(DIRTY.products),
+    customers: Array.from(DIRTY.customers), meta: Array.from(DIRTY.meta),
+    settings: DIRTY.settings, remove: DIRTY.remove.slice()
+  };
+}
+
+/** Put it back, without losing anything marked since. */
+function remark(m) {
+  m.documents.forEach((id) => DIRTY.documents.add(id));
+  m.products.forEach((id) => DIRTY.products.add(id));
+  m.customers.forEach((id) => DIRTY.customers.add(id));
+  m.meta.forEach((k) => DIRTY.meta.add(k));
+  if (m.settings) DIRTY.settings = true;
+  m.remove.forEach((r) => {
+    if (!DIRTY.remove.some((x) => x.store === r.store && x.id === r.id)) DIRTY.remove.push(r);
+  });
+}
+
+/** Everything, in one transaction. For restore, undo and import, where a partial result
+    would be worse than none at all. */
+function saveAll() {
+  clearDirty();
+  cloudBackupSoon();
+  if (!SSVStore.available()) return Promise.resolve();
+  return SSVStore.replaceAll(DB)
+    .then(() => { noteStorageWorking(); })
+    .catch(() => {
+      if (warnNoStorage()) toast('This browser is not saving — take a backup', true);
+    });
+}
+
+/* ---------------------------------------------------------
+   3. Number formatting  (Indian grouping: 2,67,728.21)
+   --------------------------------------------------------- */
+function groupDigits(intStr) {
+  if (DB.settings.grouping === 'international') {
+    return intStr.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+  // Indian: last three digits, then pairs.
+  if (intStr.length <= 3) return intStr;
+  const last3 = intStr.slice(-3);
+  const rest = intStr.slice(0, -3);
+  return rest.replace(/\B(?=(\d{2})+(?!\d))/g, ',') + ',' + last3;
+}
+
+/** Grouped number with up to `maxDp` decimals, trailing zeros removed. */
+function fmtNum(v, maxDp) {
+  const dp = maxDp == null ? 2 : maxDp;
+  const n = Number(v) || 0;
+  const neg = n < 0;
+  let s = Math.abs(n).toFixed(dp);
+  if (dp > 0) s = s.replace(/\.?0+$/, '');
+  const parts = s.split('.');
+  return (neg ? '-' : '') + groupDigits(parts[0]) + (parts[1] ? '.' + parts[1] : '');
+}
+
+const fmtAmount = (v) => fmtNum(v, 2);          // amounts on the page: no symbol
+const fmtPrice  = (v) => fmtNum(v, 4);          // unit prices may need 4 dp (35.4914)
+const money     = (v) => DB.settings.currency + fmtNum(v, 2);   // on screen only
+
+/** Quantities keep both decimals when they have any: 171.50, but 3 stays 3. */
+function fmtQty(v) {
+  const n = Number(v) || 0;
+  if (Number.isInteger(n)) return groupDigits(String(Math.abs(n))) === '' ? '0' : (n < 0 ? '-' : '') + groupDigits(String(Math.abs(n)));
+  const s = Math.abs(n).toFixed(2).split('.');
+  return (n < 0 ? '-' : '') + groupDigits(s[0]) + '.' + s[1];
+}
+
+/* ---------------------------------------------------------
+   4. Amount in words — Indian system (lakh / crore)
+   --------------------------------------------------------- */
+const ONES = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+  'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+
+function under100(n) {
+  if (n < 20) return ONES[n];
+  return TENS[Math.floor(n / 10)] + (n % 10 ? ' ' + ONES[n % 10] : '');
+}
+
+function indianWords(n) {
+  n = Math.floor(Math.abs(n));
+  if (n === 0) return 'zero';
+  const out = [];
+  const crore = Math.floor(n / 10000000); n %= 10000000;
+  const lakh  = Math.floor(n / 100000);   n %= 100000;
+  const thou  = Math.floor(n / 1000);     n %= 1000;
+  const hund  = Math.floor(n / 100);      n %= 100;
+
+  if (crore) out.push(indianWords(crore) + (crore > 1 ? ' crores' : ' crore'));
+  if (lakh)  out.push(under100(lakh) + (lakh > 1 ? ' lakhs' : ' lakh'));
+  if (thou)  out.push(under100(thou) + ' thousand');
+  if (hund)  out.push(ONES[hund] + ' hundred');
+  if (n)     out.push(under100(n));
+  return out.join(' ');
+}
+
+/** "THREE LAKHS FIFTEEN THOUSAND NINE HUNDRED NINETEEN RUPEES ONLY/-" */
+function amountInWords(v) {
+  const s = DB.settings;
+  const whole = Math.floor(Math.abs(v));
+  const paise = Math.round((Math.abs(v) - whole) * 100);
+  let out = indianWords(whole) + ' ' + (s.wordsCurrency || '');
+  if (paise) out += ' and ' + under100(paise) + ' paise';
+  out += ' ' + (s.wordsSuffix || '');
+  return out.replace(/\s+/g, ' ').trim().toUpperCase();
+}
+
+/* ---------------------------------------------------------
+   5. Totals — the single source of truth for every figure
+   --------------------------------------------------------- */
+/* A rate expression such as "01 x 1,800 x 40" is how the historical letterhead
+   quotations price a line: count x rate x length. It is a value in its own right — the
+   customer reads the working, not just the answer — so it is stored verbatim and the
+   amount is derived from it. Returns null when the text holds no usable numbers, so a
+   half-typed expression does not silently zero the line.  */
+function parseRateExpr(expr) {
+  const s = String(expr == null ? '' : expr).trim();
+  if (!s) return null;
+  const parts = s.split(/[x×*]/i)
+    .map((p) => p.replace(/[^\d.]/g, ''))     // "1,800" -> "1800", "(4)" -> "4"
+    .filter((p) => p !== '')
+    .map(Number)
+    .filter((n) => isFinite(n));
+  if (!parts.length) return null;
+  return round2(parts.reduce((a, b) => a * b, 1));
+}
+
+function lineAmount(l) {
+  if (l.sectionHeading) return 0;             // a heading row carries no money
+  /* An imported row whose printed amount does not equal quantity x rate. The archive has
+     rows reading "2 x 209 = 4,418". That figure is on the copy the customer holds and in
+     the GST return, so it is what gets reprinted; the discrepancy is recorded as a
+     validation warning instead of being quietly corrected. */
+  if (l.amountOverride != null && l.amountOverride !== '') return round2(num(l.amountOverride));
+  const byExpr = parseRateExpr(l.rateExpr);
+  if (byExpr != null) return byExpr;
+  return round2(num(l.qty) * num(l.unitPrice) * (1 - num(l.discountPct) / 100));
+}
+
+/** What a line WOULD come to from its own quantity and rate, ignoring any override.
+    Used to describe an arithmetic warning, never to change the printed figure. */
+function lineAmountComputed(l) {
+  if (l.sectionHeading) return 0;
+  const byExpr = parseRateExpr(l.rateExpr);
+  if (byExpr != null) return byExpr;
+  return round2(num(l.qty) * num(l.unitPrice) * (1 - num(l.discountPct) / 100));
+}
+
+function computeTotals(q) {
+  let netTotal = 0, taxableNet = 0, qtyTotal = 0, count = 0;
+
+  q.lines.forEach((l) => {
+    if (!printableLine(l) || l.sectionHeading) return;
+    const a = lineAmount(l);
+    netTotal += a;
+    if (l.taxable !== false) taxableNet += a;
+    qtyTotal += num(l.qty);
+    count++;
+  });
+  netTotal = round2(netTotal);
+  taxableNet = round2(taxableNet);
+
+  let discount = 0;
+  if (q.discountMode === 'pct')    discount = round2(netTotal * num(q.discountValue) / 100);
+  if (q.discountMode === 'amount') discount = round2(num(q.discountValue));
+  if (discount > netTotal) discount = netTotal;
+
+  const afterDiscount = round2(netTotal - discount);
+
+  // A document-level discount is spread across lines, so tax stays correct
+  // when some lines are taxable and others are not.
+  const share = netTotal > 0 ? taxableNet / netTotal : 0;
+  const taxBase = round2(taxableNet - discount * share);
+
+  // Each tax row is rounded to 2 dp so the printed rows add up to the total.
+  // A delivery challan moves goods rather than charging for them, so its template
+  // declares no tax rows at all and none are computed — the figures are not hidden
+  // at render time, they do not exist.
+  const taxRows = (template(q).tax === false ? [] : [q.tax1, q.tax2])
+    .filter((t) => t && t.on && num(t.rate) !== 0)
+    .map((t) => ({ label: t.label || 'Tax', rate: num(t.rate), amount: round2(taxBase * num(t.rate) / 100) }));
+
+  const taxSum = round2(taxRows.reduce((a, t) => a + t.amount, 0));
+  const totalIncl = round2(afterDiscount + taxSum);
+  const grand = q.roundGrandTotal ? Math.round(totalIncl) : totalIncl;
+
+  const computed = { netTotal, discount, afterDiscount, taxBase, taxRows, taxSum,
+                     totalIncl, grand, qtyTotal, count };
+
+  /* An imported document carries the figures it was ISSUED with. Most of the archive
+     files gave up only part of their item table to the reader, so recomputing from the
+     rows that could be read would quietly restate a ₹5,05,512 invoice as ₹72,000. Where
+     the document or the sales register recorded a total, that total is the answer, and
+     what the rows add up to is kept beside it for the reconciliation report. */
+  if (q.frozenTotals) {
+    const f = q.frozenTotals;
+    /* a form that has no tax rows has none however the figures got here */
+    const rows = template(q).tax === false || !Array.isArray(f.taxRows) ? [] : f.taxRows;
+    const net = f.netTotal == null ? computed.netTotal : round2(f.netTotal);
+    const sum = round2(rows.reduce((a, t) => a + num(t.amount), 0));
+    return {
+      netTotal: net, discount: 0, afterDiscount: net, taxBase: net,
+      taxRows: rows, taxSum: sum,
+      totalIncl: f.grand == null ? round2(net + sum) : round2(f.grand),
+      grand: f.grand == null ? round2(net + sum) : round2(f.grand),
+      qtyTotal: computed.qtyTotal, count: computed.count,
+      frozen: true, computed: computed
+    };
+  }
+  return computed;
+}
+
+/** Blank rows are kept in the editor but left off the printed page. A row carrying
+    only an HSN code, with no description and nothing to charge, is not a line item.
+    A rate expression counts as something to charge: on layout C it is the price. */
+function printableLine(l) {
+  return String(l.description || '').trim() !== '' ||
+         num(l.unitPrice) !== 0 ||
+         parseRateExpr(l.rateExpr) != null;
+}
+
+/* ---------------------------------------------------------
+   5b. Document templates
+
+   Four layouts were found in the SSV archive and they are genuinely different printed
+   forms, not one form with the heading swapped. This registry is the single place that
+   knows the differences; everything else — the editor, the totals, the preview, the
+   print path — asks the template rather than testing the document title.
+
+   Each entry declares:
+     id         stored on the document as `layout`; never changes once written
+     key/label  what the user picks
+     title      default heading printed on the page
+     render     builds the page for this layout
+     tax        false = this form has no tax rows at all
+     fields     which editor groups apply; drives applyTemplateFields()
+
+   Adding a fifth layout means adding one entry and one render function.
+   --------------------------------------------------------- */
+const TEMPLATES = {
+  A: {
+    id: 'A', key: 'invoice', label: 'GST Invoice', title: 'INVOICE',
+    blurb: 'Bordered grid with billing/shipping, HSN/SAC, CGST/SGST and amount in words.',
+    tax: true,
+    fields: { grid: true, shipping: true, hsn: true, qtyUnit: true, tax: true,
+              vehicle: true, sideNote: true, bank: true, words: true,
+              validUntil: true, project: false, transfer: false, sections: false, rateExpr: false },
+    render: renderLayoutA
+  },
+  B: {
+    id: 'B', key: 'delivery_challan', label: 'Delivery Challan', title: 'DELIVERY CHALLAN',
+    blurb: 'Same grid, no tax at all, with a TRANSFER box. For moving goods, not charging.',
+    tax: false,
+    fields: { grid: true, shipping: true, hsn: true, qtyUnit: true, tax: false,
+              vehicle: true, sideNote: true, bank: false, words: true,
+              validUntil: false, project: false, transfer: true, sections: false, rateExpr: false },
+    render: renderLayoutB
+  },
+  C: {
+    id: 'C', key: 'quotation', label: 'Letterhead Quotation', title: 'QUOTATION',
+    blurb: 'Letter style with a TO: block and a WORK / UNIT RATE table. Supports section headings and rate expressions like 01 x 1,800 x 40.',
+    tax: true,
+    fields: { grid: false, shipping: false, hsn: false, qtyUnit: false, tax: true,
+              vehicle: false, sideNote: false, bank: true, words: false,
+              validUntil: true, project: true, transfer: false, sections: true, rateExpr: true },
+    render: renderLayoutC
+  },
+  C2: {
+    id: 'C2', key: 'proforma_invoice', label: 'Proforma Invoice', title: 'PROFORMA INVOICE',
+    blurb: 'Letterhead with a short summary table — GROSS NET, GST extra, TOTAL — plus a scope note and bank details.',
+    tax: true,
+    fields: { grid: false, shipping: false, hsn: true, qtyUnit: false, tax: true,
+              vehicle: false, sideNote: false, bank: true, words: false,
+              validUntil: true, project: true, transfer: false, sections: false, rateExpr: false },
+    render: renderLayoutC2
+  }
+};
+const LAYOUT_IDS = ['A', 'B', 'C', 'C2'];
+
+/** The template for a document. Anything stored before templates existed, or carrying an
+    id from a future version, falls back to A — the layout the app has always printed. */
+function template(q) {
+  return TEMPLATES[(q && q.layout) || 'A'] || TEMPLATES.A;
+}
+
+/* ---------------------------------------------------------
+   6. Document model
+   --------------------------------------------------------- */
+/** The counter for one document type. Falls back to the single legacy counter, so data
+    saved before the series existed still numbers exactly as it did. */
+function seriesFor(key) {
+  const s = DB.settings;
+  const S = s.series && s.series[key || 'invoice'];
+  return S || { prefix: s.prefix, nextSeq: s.nextSeq, pad: s.pad };
+}
+
+const SERIES_KEYS = ['invoice', 'delivery_challan', 'quotation', 'proforma_invoice'];
+
+/* ---------- the device marker ----------
+ * Two devices that each keep their own counter hand out the same number: the PC and the
+ * phone both start a financial year at QTN/001, and nothing either of them can see says
+ * otherwise. A marker in the number is the only fix that works with no signal, needs no
+ * coordination, and cannot fail — QTN/001 and QTN-M/001 are simply different numbers.
+ *
+ * In force since 2026-08-17, on the three types both devices may issue. Two things about
+ * where the decision lives:
+ *
+ *   it is CODE, not a setting  Settings travel inside a backup, so a marker switched on in
+ *                              the data would arrive on the phone still describing the PC —
+ *                              and could be switched off from a screen, or by a bad file,
+ *                              after numbers had been issued under it. Nothing in the
+ *                              database is read here, so nothing in a file can change it.
+ *   the PC's marker is EMPTY   Switching this on changes no number the PC has issued or
+ *                              would issue next, byte for byte.
+ *
+ * INVOICES ARE NOT LISTED, deliberately. SER/ is the GST series, the phone does not issue
+ * it, and a marker on a GST invoice is not something to add for a clash that cannot happen.
+ *
+ * No existing document is touched. A marker can only appear in a number the app is asked
+ * for after this, and reseedSeries only ever pushes a counter forward.
+ */
+const DEVICE_SCOPED_TYPES = { delivery_challan: true, quotation: true, proforma_invoice: true };
+const DEVICE_MARKERS = { pc: '', phone: '-M' };
+
+/** Whether this type's new numbers carry a device marker. Reads no data, on purpose. */
+function deviceScopedType(key) { return DEVICE_SCOPED_TYPES[key] === true; }
+
+/** The strategy actually in force, by id from NUMBERING_STRATEGIES. A property of the
+    build; settings.numbering.strategy is a copy of it and is never read back. */
+function numberingStrategy() {
+  return Object.keys(DEVICE_SCOPED_TYPES).some(deviceScopedType) ? 'device-prefix' : 'single-device';
+}
+
+/** This device's marker for a type: '' on the PC, '-M' on the phone, and '' for anything
+    not device-scoped. buildRole() rather than deviceRole(), so it depends on the file that
+    is running and on nothing that could have been stored, copied or restored. */
+function deviceMarker(key) {
+  if (!deviceScopedType(key)) return '';
+  return DEVICE_MARKERS[buildRole()] || '';
+}
+
+function formatNumber(dateISO, S, seq, marker) {
+  const d = String(dateISO || todayISO()).split('-');
+  return String(DB.settings.numberFormat || '{prefix}/{seq}/{fy}')
+    .replace(/{prefix}/g, (S.prefix || '') + (marker || ''))
+    .replace(/{fy}/g, finYear(dateISO))
+    .replace(/{yyyy}/g, d[0] || '')
+    .replace(/{yy}/g, (d[0] || '').slice(-2))
+    .replace(/{mm}/g, d[1] || '')
+    /* the digit width is one setting for all four series */
+    .replace(/{seq}/g, String(seq).padStart(Math.max(1, num(S.pad) || num(DB.settings.pad) || 1), '0'));
+}
+
+/** True when some saved document already carries this number. Imported historical
+    documents count: their numbers are fixed facts a new document must not reuse. */
+function numberTaken(n, exceptId) {
+  const k = String(n || '').toUpperCase();
+  return DB.quotes.some((q) => q.id !== exceptId && String(q.number || '').toUpperCase() === k);
+}
+
+/** The next free number in a type's series, and the sequence it used. Skipping numbers
+    that are already taken is what stops the archive's collisions from recurring. */
+function nextNumberInfo(dateISO, key) {
+  const S = seriesFor(key);
+  const mark = deviceMarker(key);
+  let seq = Math.max(1, num(S.nextSeq) || 1);
+  let out = formatNumber(dateISO, S, seq, mark);
+  for (let guard = 0; numberTaken(out) && guard < 9999; guard++) {
+    seq++;
+    out = formatNumber(dateISO, S, seq, mark);
+  }
+  return { number: out, seq: seq };
+}
+
+function nextNumber(dateISO, key) {
+  return nextNumberInfo(dateISO, key).number;
+}
+
+/** The series a document draws on — its template's key, never its title. */
+function seriesKeyOf(q) {
+  return template(q).key;
+}
+
+function blankParty() {
+  return { name: '', address: '', pin: '', state: '', phone: '', gstin: '', contact: '', email: '' };
+}
+
+/* A saved customer is a party plus the things only history can tell us: the other
+   spellings of the name that have been used, when they last bought, and which archive
+   files the record came from. */
+function blankCustomer() {
+  return Object.assign({ id: uid() }, blankParty(), {
+    aliases: [], lastUsed: '', sources: [],
+    imported: false, importStatus: '', importIssues: []
+  });
+}
+
+/* A price-list item plus its rate history. latestRate is what the archive last charged;
+   unitPrice stays the figure the user controls, and the import never overwrites one
+   that has been set by hand. */
+function blankItem(over) {
+  return Object.assign({
+    id: uid(), hsn: '', description: '', unit: 'Kgs', unitPrice: 0, taxable: true,
+    aliases: [], latestRate: null, latestRateDate: '', rateHistory: [], useCount: 0,
+    imported: false, sourceFile: '', importStatus: ''
+  }, over || {});
+}
+
+function blankLine(over) {
+  return Object.assign({
+    id: uid(), hsn: '', description: '', qty: 1, unit: '', unitPrice: 0,
+    discountPct: 0, taxable: true,
+    /* Layout C additions. rateExpr holds the working ("01 x 1,800 x 40") and wins over
+       qty x unitPrice when set; sectionHeading turns the row into a band across the
+       table ("NON-IBR FLANGES") that carries no figures. */
+    rateExpr: '', sectionHeading: false,
+    /* Set only on imported rows whose printed amount disagrees with quantity x rate.
+       null on everything typed in the app. See lineAmount(). */
+    amountOverride: null,
+    /* Which price-list product this row came from, when it came from one. Carries the
+       rate history button and tells learnFromDocument() what to credit. */
+    productId: ''
+  }, over || {});
+}
+
+/** A heading row: description only, printed as a band across the item table. */
+function sectionLine(text) {
+  return blankLine({ sectionHeading: true, description: text || '', qty: 0, unitPrice: 0, taxable: false });
+}
+
+function newQuote(layout) {
+  const s = DB.settings;
+  const date = todayISO();
+  let tpl = TEMPLATES[layout] || TEMPLATES[s.defaultLayout] || TEMPLATES.A;
+  /* The default form is a GST invoice, which the phone does not issue — so a phone
+     opened for the first time would otherwise start on a document it cannot save.
+     An explicitly requested layout is not silently swapped here; startNewQuote() says
+     so out loud first. */
+  if (!layout && !canIssue(tpl.key)) {
+    tpl = TEMPLATES[issuableLayouts()[0]] || tpl;
+  }
+  return {
+    id: uid(),
+    layout: tpl.id,
+    /* An explicitly chosen template names the document after itself. Called with no
+       layout — the boot path, and every existing call site — the old behaviour is kept
+       exactly: the heading comes from Settings > Default document type. */
+    docType: layout ? tpl.title : (s.docTitle || tpl.title),
+    projectTitle: '',        // layout C: "6-TONE BOILER ERECTION"
+    transfer: '',            // layout B: the TRANSFER box
+    scopeNote: '',           // layout C2: the NOTE / scope list
+    /* The item-table heading on layout C, kept on the document so that changing the
+       wording for new quotations leaves issued ones alone. */
+    descHeading: s.descHeadingC || 'DESCRIPTION OF WORK',
+    number: nextNumber(date, tpl.key),
+    date: date,
+    validUntil: todayISO(num(s.validDays) || 15),
+    category: '',
+    reference: '',
+    status: 'draft',
+    /* Which installation issued this document. Filled in by commitQuote() when the
+       number is actually taken, not now — a draft has not been issued by anybody. It is
+       empty here, and stays empty on everything already stored, so that opening an old
+       or imported document never stamps this device's id onto history. */
+    deviceId: '',
+    customerId: '',
+    customer: blankParty(),
+    shipSame: true,
+    shipping: blankParty(),
+    lines: [blankLine()],
+    discountMode: 'none',
+    discountValue: 0,
+    tax1: Object.assign({}, s.tax1),
+    tax2: Object.assign({}, s.tax2),
+    roundGrandTotal: s.roundGrandTotal !== false,
+    sideNote: '',
+    vehicle: '',
+    qtyTotalText: '',
+    notes: '',
+    terms: '',
+    committed: false,
+
+    /* ---- provenance, set by the archive import and otherwise left alone ----
+       A document created in the app has imported === false and no source. */
+    imported: false,
+    sourceFile: '', sourcePath: '', sourceCluster: '',
+    importedAt: '', importStatus: '',        // verified | high_confidence | needs_review | conflict | unreadable
+    validationStatus: 'ok',                  // ok | warning
+    validationIssues: [],
+    /* Figures as issued. Non-null only on imported records; see computeTotals(). */
+    frozenTotals: null,
+    register: null,                          // the sales-register row this was matched to
+
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+}
+
+/** The document currently open in the editor. */
+let Q;
+
+/* ---------------------------------------------------------
+   7. View switching
+   --------------------------------------------------------- */
+const VIEWS = ['home', 'editor', 'history', 'bills', 'money', 'items', 'customers', 'import', 'settings'];
+
+function showView(name) {
+  VIEWS.forEach((v) => { const el = $('view-' + v); if (el) el.hidden = (v !== name); });
+  /* The editor and the archive import are reached from elsewhere, so neither has a slot in
+     the navigation bar to light up. Marking the nearest primary destination instead would be
+     a lie about where you are, so nothing is marked. */
+  $$('#tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+  /* A list only renders what is on screen now (see SHOWN), so moving to a screen starts its
+     count again rather than leaving a previous scroll's worth of rows behind. */
+  if (name === 'history')   { resetShown('history');   renderHistory(); }
+  if (name === 'items')     { resetShown('items');     renderItemFacets(); renderItems(); }
+  if (name === 'customers') { resetShown('customers'); renderCustomers(); }
+  if (name === 'import')    renderImport();
+  if (name === 'settings')  renderStorageInfo();
+  if (name === 'bills')     renderBills();
+  if (name === 'money')     renderMoney();
+  if (name === 'home')      renderHome();
+  /* The preview cannot be measured while the editor is hidden: its width is 0, and a fit
+     computed then lands on the 35% floor rather than on a real fit. So the fit waits for
+     the first time the editor is genuinely on screen. After that a zoom chosen by hand
+     with the +/- buttons is left alone. */
+  if (name === 'editor' && !zoomFitted) fitZoom();
+  /* Screens scroll independently; arriving at one should not inherit where the last one
+     happened to be. On the phone the whole page scrolls, so this is the page. */
+  const scroller = $('view-' + name);
+  if (scroller && scroller.scrollTop) scroller.scrollTop = 0;
+  if (window.scrollY) window.scrollTo(0, 0);
+}
+
+/* ---------------------------------------------------------
+   Home
+
+   The screen the app opens on. Its job is one question — what do I want to do — answered
+   by the forms this device may issue, and then the least context that makes the answer
+   easier: a document still being written, the last few that were saved, and how much there
+   is altogether. Anything more belongs on the screen that is about it.
+
+   Everything here reads what is already in memory and writes nothing. The forms come from
+   the same template registry and the same issuableLayouts() the chooser uses, so a form
+   this device cannot issue is never offered, and a template added later appears here
+   without this function being touched.
+
+   Nothing is recomputed while typing: the search hands its text to the screen that already
+   knows how to search it, and the whole screen is drawn once, on arrival. */
+
+const HOME_RECENT = 5;
+
+/** "18 Aug 2026". Used only in Home's compact rows, where dd/mm/yyyy sits beside a
+    document number and an amount and reads as one more group of digits. The printed
+    document and every other screen keep fmtDate(). */
+function homeDate(iso) {
+  const p = String(iso || '').split('-');
+  const m = MONTHS[parseInt(p[1], 10) - 1];
+  if (p.length !== 3 || !m) return fmtDate(iso);
+  return String(parseInt(p[2], 10)) + ' ' + m + ' ' + p[0];
+}
+
+/** "18 Aug 2026 at 13:24", from a stored timestamp. */
+function homeWhen(stampISO) {
+  const t = String(stampISO || '');
+  const d = homeDate(t.slice(0, 10));
+  const hm = /T(\d\d:\d\d)/.exec(t);
+  return d ? (hm ? d + ' at ' + hm[1] : d) : '';
+}
+
+/** The document being written, when there is one worth offering to go back to. A brand-new
+    blank draft is not one — it would offer to continue nothing. */
+function draftInProgress() {
+  if (!Q || Q.committed) return null;
+  const named = !!(Q.customer && String(Q.customer.name || '').trim());
+  const written = (Q.lines || []).some((l) =>
+    String(l.description || '').trim() || Number(l.unitPrice) || String(l.rateExpr || '').trim());
+  return (named || written) ? Q : null;
+}
+
+function renderHome() {
+  renderHomeActions();
+  renderHomeDraft();
+  renderHomeRecent();
+  renderHomeSummary();
+}
+
+/* ---------- the primary actions ----------
+   One row per form, in the order of the registry, the whole set always shown. */
+function renderHomeActions() {
+  const box = $('homeActions');
+  if (!box) return;
+  box.innerHTML = LAYOUT_IDS.map((id) => {
+    const t = TEMPLATES[id];
+    if (canIssueLayout(id)) {
+      return '<button type="button" class="btn btn-lg btn-home" data-newlayout="' + esc(id) + '">' +
+        '<span class="btn-home-plus" aria-hidden="true">+</span>' +
+        '<span class="btn-home-text"><b>' + esc(t.label) + '</b>' +
+        /* The number this form would be given if it were saved today. nextNumber() is the
+           same call the editor's own field makes and it consumes nothing — the counter
+           moves only when a document is committed. It is the one fact worth carrying
+           here: it says which series is about to be used before anything is typed. */
+        '<small>Next: ' + esc(nextNumber(todayISO(), t.key)) + '</small>' +
+        '</span></button>';
+    }
+    /* A form this device cannot issue is not a disabled button: a disabled button still
+       looks like something to press, and being told "no" after pressing is worse than not
+       being offered. It is a plain line saying which device makes it, and the device name
+       comes from the same place the editor's strip reads it, so the two cannot disagree. */
+    const where = issuersOf(t.key).map((r) => DEVICE_ROLES[r] || r).join(' or ') || 'PC';
+    return '<div class="home-locked">' +
+      '<span class="btn-home-text"><b>' + esc(t.label) + '</b>' +
+      '<small>Create on the ' + esc(where) + '</small></span></div>';
+  }).join('');
+}
+
+/* ---------- an unsaved document ----------
+   A draft is never lost by arriving here: it is still in the store and still in Q. This
+   only makes it visible, because a screen offering four new documents could otherwise look
+   as though the last thing worked on had gone. */
+function renderHomeDraft() {
+  const card = $('homeDraft');
+  if (!card) return;
+  const d = draftInProgress();
+  card.hidden = !d;
+  if (!d) { card.innerHTML = ''; return; }
+
+  const bits = [];
+  const name = String((d.customer && d.customer.name) || '').trim();
+  if (d.number) bits.push(d.number);
+  if (name) bits.push(name);
+  const when = homeWhen(d.updatedAt);
+  if (when) bits.push('last edited ' + when);
+
+  card.innerHTML =
+    '<div class="card-head"><h2>Continue draft</h2></div>' +
+    '<div class="home-draft-row">' +
+      '<span class="btn-home-text"><b>' + esc(template(d).label) + '</b>' +
+      '<small>' + esc(bits.join('  ·  ')) + '</small></span>' +
+      '<button type="button" class="btn btn-primary btn-lg" id="btnHomeContinue">Continue</button>' +
+    '</div>';
+}
+
+/* ---------- the last few documents ----------
+   Five rows, and only five: the sort compares 200 documents but the arithmetic runs on the
+   five that are shown, not on all of them. */
+function renderHomeRecent() {
+  const box = $('homeRecent');
+  if (!box) return;
+  const recent = DB.quotes.slice()
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)) ||
+                    String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+    .slice(0, HOME_RECENT);
+
+  if (!recent.length) {
+    box.innerHTML = '<p class="hint">Nothing saved yet — the documents you make appear here.</p>';
+    return;
+  }
+
+  box.innerHTML = recent.map((q) => {
+    /* An amount only where there is one: a zero would read as a figure rather than as
+       nothing to show. */
+    const grand = computeTotals(q).grand;
+    const type = q.docType || template(q).title;
+    return '<button type="button" class="home-doc" data-open="' + esc(q.id) + '">' +
+      '<span class="home-doc-top">' +
+        '<b class="home-doc-no">' + esc(q.number || '—') + '</b>' +
+        (grand ? '<span class="home-doc-amt">' + esc(money(grand)) + '</span>' : '') +
+      '</span>' +
+      '<span class="home-doc-bot">' +
+        '<span class="home-doc-cust">' + esc(String((q.customer && q.customer.name) || '—')) + '</span>' +
+        '<span class="home-doc-when">' + esc(type) + '  ·  ' + esc(homeDate(q.date)) + '</span>' +
+      '</span></button>';
+  }).join('');
+}
+
+/* ---------- the dashboard  (2026-11-14, LedgerSight overview look) ----------
+   KPI tiles, monthly billing, documents by type and top customers. Money counts SAVED
+   documents only (committed): a draft is not a figure anybody has issued. Every amount is
+   computeTotals(q).grand — the same number the document itself prints — so the dashboard
+   can never disagree with a printed page. Drawn in plain HTML/SVG: no chart library. */
+const DASH_TYPE_COLOURS = { invoice: '#172B4D', quotation: '#356AE6', delivery_challan: '#8FB3F5', proforma_invoice: '#16A36A' };
+const GO_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>';
+
+function dashFyStart(iso) {             /* the 1st of April that starts the financial year of iso */
+  const y = +iso.slice(0, 4), m = +iso.slice(5, 7);
+  return (m >= 4 ? y : y - 1) + '-04-01';
+}
+function dashMonthKey(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+/** Indian short form for big figures: 48,500 · 2.68 L · 1.24 Cr */
+function dashCompact(v) {
+  const a = Math.abs(v);
+  const trim = (x) => x.toFixed(2).replace(/\.?0+$/, '');   /* 75.00 -> 75, 2.50 -> 2.5, 1.20 -> 1.2 */
+  if (a >= 1e7) return { n: trim(v / 1e7), u: 'Cr' };
+  if (a >= 1e5) return { n: trim(v / 1e5), u: 'L' };
+  return { n: groupDigits(String(Math.round(v))), u: '' };
+}
+const dashMoney = (v) => { const c = dashCompact(v); return DB.settings.currency + c.n + (c.u ? ' ' + c.u : ''); };
+
+/** One pass over the documents: what every part of the dashboard needs. */
+function dashFigures() {
+  const today = todayISO(), month = today.slice(0, 7), fy = dashFyStart(today);
+  const d = new Date(+today.slice(0, 4), +today.slice(5, 7) - 1, 1);
+  const lastMonth = dashMonthKey(new Date(d.getFullYear(), d.getMonth() - 1, 1));
+  const months = [];
+  for (let i = 11; i >= 0; i--) months.push(dashMonthKey(new Date(d.getFullYear(), d.getMonth() - i, 1)));
+  const byMonth = {}; months.forEach((m) => { byMonth[m] = { inv: 0, qtn: 0 }; });
+  const F = { today, month, fy, months, byMonth, invMonth: 0, invLast: 0, invFy: 0, invFyN: 0,
+              qtnMonthN: 0, qtnMonth: 0, types: {}, cust: {} };
+  const custById = {}, custByGst = {};
+  (DB.customers || []).forEach((c) => {
+    if (!c || !c.name) return;
+    custById[c.id] = c;
+    const g = String(c.gstin || '').replace(/\s+/g, '').toUpperCase();
+    if (g && !custByGst[g]) custByGst[g] = c;
+  });
+  (DB.quotes || []).forEach((q) => {
+    if (!q || !q.committed || !q.date) return;
+    const key = template(q).key, date = String(q.date), m = date.slice(0, 7);
+    const grand = num(computeTotals(q).grand) || 0;
+    if (date >= fy) F.types[key] = (F.types[key] || 0) + 1;
+    if (key === 'invoice') {
+      if (m === month) F.invMonth += grand;
+      if (m === lastMonth) F.invLast += grand;
+      if (date >= fy) {
+        F.invFy += grand; F.invFyN++;
+        /* One customer, however the name was typed on each invoice: grouped by the saved
+           customer record, else by GSTIN, else by name. Shown under the saved record's
+           name, else the shortest spelling seen (archive invoices sometimes carry extra
+           words captured from the old sheet). */
+        const p = q.customer || {}, name = String(p.name || '').trim();
+        const gst = String(p.gstin || '').replace(/\s+/g, '').toUpperCase();
+        const rec = (q.customerId && custById[q.customerId]) || (gst && custByGst[gst]) || null;
+        const k = rec ? 'id:' + rec.id : gst ? 'gst:' + gst : name ? 'n:' + name.toLowerCase().replace(/\s+/g, ' ') : '';
+        if (k) {
+          const c = F.cust[k] || (F.cust[k] = { name: rec ? rec.name : name, total: 0, n: 0, fixed: !!rec });
+          if (!c.fixed && name && name.length < c.name.length) c.name = name;
+          c.total += grand; c.n++;
+        }
+      }
+      if (byMonth[m]) byMonth[m].inv += grand;
+    } else if (key === 'quotation') {
+      if (m === month) { F.qtnMonthN++; F.qtnMonth += grand; }
+      if (byMonth[m]) byMonth[m].qtn += grand;
+    }
+  });
+  return F;
+}
+
+function kpiTile(o) {
+  const c = o.compact ? dashCompact(o.value) : null;
+  const v = c ? '<small>' + esc(DB.settings.currency) + '</small>' + esc(c.n) + (c.u ? '<small> ' + c.u + '</small>' : '')
+              : esc(o.value);
+  return '<div class="kw' + (o.hero ? ' kw-hero' : '') + '">' +
+    '<div class="kw-top"><span class="kw-k">' + esc(o.label) + '</span>' +
+    '<button type="button" class="kw-go" data-go="' + esc(o.go) + '"' + (o.type ? ' data-type="' + esc(o.type) + '"' : '') +
+    ' title="' + esc(o.goLabel) + '" aria-label="' + esc(o.goLabel) + '">' + GO_SVG + '</button></div>' +
+    '<div class="kw-mid"><div class="kw-v">' + v + '</div></div>' +
+    '<div class="kw-s">' + o.sub + '</div></div>';
+}
+
+/* ---------- KPI tiles ---------- */
+function renderHomeSummary() {
+  const box = $('homeKpis');
+  if (!box) return;
+  const F = dashFigures();
+  const fyLabel = F.fy.slice(2, 4) + '-' + String(+F.fy.slice(2, 4) + 1).padStart(2, '0');
+  let trend;
+  if (F.invLast > 0) {
+    const pct = Math.round(((F.invMonth - F.invLast) / F.invLast) * 100);
+    trend = '<span class="kw-trend"><span class="kt-n">' + (pct >= 0 ? '+' : '') + pct + '%</span>vs last month</span>';
+  } else trend = F.invMonth > 0 ? 'Nothing invoiced last month' : 'No invoices saved this month yet';
+  box.innerHTML =
+    kpiTile({ hero: true, label: 'Invoiced this month', value: F.invMonth, compact: true, sub: trend,
+              go: 'history', type: 'invoice', goLabel: 'Open invoices' }) +
+    kpiTile({ label: 'Quotations this month', value: F.qtnMonthN,
+              sub: '<span class="kw-trend"><span class="kt-n">' + esc(dashMoney(F.qtnMonth)) + '</span>quoted</span>',
+              go: 'history', type: 'quotation', goLabel: 'Open quotations' }) +
+    kpiTile({ label: 'Invoiced in FY ' + fyLabel, value: F.invFy, compact: true,
+              sub: '<span class="kw-trend"><span class="kt-n">' + F.invFyN + '</span>invoice' + (F.invFyN === 1 ? '' : 's') + ' since 1 April</span>',
+              go: 'history', type: 'invoice', goLabel: 'Open invoices' }) +
+    kpiTile({ label: 'Customers', value: DB.customers.length,
+              sub: '<span class="kw-trend"><span class="kt-n">' + DB.items.length + '</span>products in the price list</span>',
+              go: 'customers', goLabel: 'Open customers' });
+  renderHomeCharts(F, fyLabel);
+  renderDueBanner('homeDue', true);
+}
+
+/* ---------- monthly billing: capsule bars ---------- */
+function renderHomeCharts(F, fyLabel) {
+  const sub = $('dashSub');
+  if (sub) sub.textContent = 'Financial year ' + fyLabel + '  ·  ' +
+    new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' });
+
+  const box = $('chartMonthly');
+  if (box) {
+    const vals = F.months.map((m) => F.byMonth[m]);
+    const max = Math.max(0, ...vals.map((v) => Math.max(v.inv, v.qtn)));
+    /* a round top for the scale: 1, 2 or 5 times a power of ten */
+    let top = 0;
+    if (max > 0) { const p = Math.pow(10, Math.floor(Math.log10(max))); top = [1, 2, 2.5, 5, 10].map((k) => k * p).find((t) => t >= max); }
+    const grid = [1, 0.75, 0.5, 0.25, 0].map((f) =>
+      '<div class="cap-grid" style="bottom:' + (f * 100) + '%"><span>' + (top ? esc(dashMoney(top * f)) : '') + '</span></div>').join('');
+    const cols = F.months.map((m, i) => {
+      const v = F.byMonth[m];
+      const label = new Date(+m.slice(0, 4), +m.slice(5, 7) - 1, 1).toLocaleDateString('en-IN', { month: 'short' });
+      const h = (x) => (top ? Math.max(x > 0 ? 3 : 0, (x / top) * 100) : 0);
+      const tip = label + ' ' + m.slice(0, 4) + ' — Invoiced ' + money(v.inv) + ' · Quoted ' + money(v.qtn);
+      return '<div class="cap-col' + (m === F.month ? ' now' : '') + '" title="' + esc(tip) + '" style="--i:' + i + '">' +
+        '<div class="cap-bars">' +
+          '<span class="cap cap-inv" style="height:' + h(v.inv) + '%"></span>' +
+          '<span class="cap cap-qtn" style="height:' + h(v.qtn) + '%"></span>' +
+        '</div><div class="cap-x">' + esc(label) + '</div>' +
+        '<div class="cap-tip"><b>' + esc(label + ' ' + m.slice(0, 4)) + '</b><span><i class="lg-inv"></i>' + esc(money(v.inv)) +
+        '</span><span><i class="lg-qtn"></i>' + esc(money(v.qtn)) + '</span></div></div>';
+    }).join('');
+    box.innerHTML = '<div class="cap-plot">' + grid + '<div class="cap-cols">' + cols + '</div></div>' +
+      (max ? '' : '<p class="cap-empty">The chart fills in as invoices and quotations are saved.</p>');
+    const total12 = vals.reduce((a, v) => a + v.inv, 0);
+    const s2 = $('chartMonthlySub');
+    if (s2) s2.textContent = 'Last 12 months  ·  ' + dashMoney(total12) + ' invoiced';
+  }
+
+  /* ---------- documents by type: a donut ---------- */
+  const tbox = $('chartTypes');
+  if (tbox) {
+    const keys = LAYOUT_IDS.map((id) => TEMPLATES[id]);
+    const total = keys.reduce((a, t) => a + (F.types[t.key] || 0), 0);
+    const R = 52, C = 2 * Math.PI * R;
+    let off = 0;
+    const arcs = total ? keys.map((t) => {
+      const n = F.types[t.key] || 0; if (!n) return '';
+      const len = (n / total) * C, gap = keys.filter((k) => F.types[k.key]).length > 1 ? 3 : 0;
+      const a = '<circle class="dn-arc" r="' + R + '" cx="70" cy="70" fill="none" stroke="' + DASH_TYPE_COLOURS[t.key] +
+        '" stroke-width="16" stroke-linecap="round" stroke-dasharray="' + Math.max(0.1, len - gap).toFixed(2) + ' ' + C.toFixed(2) +
+        '" stroke-dashoffset="' + (-off).toFixed(2) + '"><title>' + esc(t.label) + ': ' + n + '</title></circle>';
+      off += len; return a;
+    }).join('') : '';
+    tbox.innerHTML =
+      '<svg class="donut" viewBox="0 0 140 140" role="img" aria-label="Documents this financial year: ' + total + '">' +
+        '<circle r="' + R + '" cx="70" cy="70" fill="none" stroke="var(--ls-inset)" stroke-width="16"/>' +
+        '<g transform="rotate(-90 70 70)">' + arcs + '</g>' +
+        '<text x="70" y="68" text-anchor="middle" class="dn-n">' + total + '</text>' +
+        '<text x="70" y="88" text-anchor="middle" class="dn-l">documents</text></svg>' +
+      '<ul class="dn-legend">' + keys.map((t) =>
+        '<li><i style="background:' + DASH_TYPE_COLOURS[t.key] + '"></i><span>' + esc(t.label) + '</span><b>' +
+        (F.types[t.key] || 0) + '</b></li>').join('') + '</ul>';
+  }
+
+  /* ---------- top customers: icon-tile list ---------- */
+  const cbox = $('homeTopCust');
+  if (cbox) {
+    const top = Object.values(F.cust).sort((a, b) => b.total - a.total).slice(0, 5);
+    if (!top.length) { cbox.innerHTML = '<p class="hint">Customers you invoice this year will be ranked here.</p>'; return; }
+    const best = top[0].total || 1;
+    cbox.innerHTML = '<ul class="tc-list">' + top.map((c) =>
+      '<li class="tc-row"><span class="tc-ico" aria-hidden="true">' + esc(c.name.charAt(0).toUpperCase()) + '</span>' +
+      '<div class="tc-body"><div class="tc-h"><b title="' + esc(c.name) + '">' + esc(c.name) + '</b><span class="tc-amt">' +
+      esc(dashMoney(c.total)) + '</span></div>' +
+      '<div class="tc-bar"><span style="width:' + Math.max(4, (c.total / best) * 100).toFixed(1) + '%"></span></div>' +
+      '<div class="tc-sub">' + c.n + ' invoice' + (c.n === 1 ? '' : 's') + '</div></div></li>').join('') + '</ul>';
+  }
+}
+
+/* ---------------------------------------------------------
+   The editor's own header
+
+   It says what is being worked on, which the four-button strip it replaced never did. */
+function renderEditorHead() {
+  const h = $('editorTitle');
+  const s = $('editorSubtitle');
+  if (!h || !Q) return;
+  const t = template(Q);
+  h.textContent = t.label;
+  const bits = [];
+  if (Q.number) bits.push(Q.number);
+  if (Q.customer && Q.customer.name) bits.push(Q.customer.name);
+  bits.push(Q.committed ? 'saved' : 'draft');
+  s.textContent = bits.join('  ·  ');
+}
+
+/* ---------------------------------------------------------
+   How much of a long list is in the document
+
+   The price list is 447 rows, history is 199 and each row carries between one and six
+   controls. Rendering all of them put slightly over four thousand controls into the page,
+   which costs a phone real time on every keystroke of a filter — and none of it is on
+   screen. So each list keeps a count of how many rows it has put out, renders that many,
+   and offers a button for more. Filtering or arriving at the screen starts it over.
+
+   This is not virtualisation and deliberately not: no absolute positioning, no scroll
+   maths, no library, nothing that can put a row in the wrong place. Rows already rendered
+   stay rendered, which keeps Ctrl+F, the browser's own find, and keyboard order intact. */
+/* A page is as many rows as that list can afford. A document row carries four controls
+   (its number, its menu, and the two things in the menu), a price-list row six inputs, so
+   the same number of rows costs a different amount of document on each screen. Thirty
+   documents is already several phone screens of scrolling. */
+const PAGE_ROWS = { history: 30, items: 30, customers: 60 };
+const pageRows = (list) => PAGE_ROWS[list] || 60;
+const SHOWN = { history: pageRows('history'), items: pageRows('items'),
+                customers: pageRows('customers') };
+function resetShown(list) { SHOWN[list] = pageRows(list); }
+function showMore(list, render) { SHOWN[list] += pageRows(list); render(); }
+
+/** The "and the rest" control that closes a shortened list. */
+function moreRow(list, total, shown, colspan) {
+  const left = total - shown;
+  if (left <= 0) return '';
+  const label = 'Show ' + Math.min(pageRows(list), left) + ' more  ·  ' + left + ' not shown';
+  const btn = '<button class="btn btn-more" data-more="' + esc(list) + '">' + esc(label) + '</button>';
+  return colspan
+    ? '<tr class="more-row"><td colspan="' + colspan + '">' + btn + '</td></tr>'
+    : '<div class="more-row">' + btn + '</div>';
+}
+
+/* ---------------------------------------------------------
+   8. Editor  <->  model binding
+   --------------------------------------------------------- */
+const FIELD_MAP = {
+  q_docType: 'docType', q_number: 'number', q_date: 'date', q_validUntil: 'validUntil',
+  q_category: 'category', q_status: 'status', q_reference: 'reference',
+  q_sideNote: 'sideNote', q_vehicle: 'vehicle', q_qtyTotal: 'qtyTotalText',
+  q_notes: 'notes', q_terms: 'terms',
+  q_projectTitle: 'projectTitle', q_transfer: 'transfer', q_scopeNote: 'scopeNote'
+};
+const PARTY_FIELDS = ['name', 'address', 'pin', 'state', 'phone', 'gstin', 'contact', 'email'];
+const BILL_IDS = { c_name: 'name', c_address: 'address', c_pin: 'pin', c_state: 'state',
+                   c_phone: 'phone', c_gstin: 'gstin', c_contact: 'contact', c_email: 'email' };
+const SHIP_IDS = { sh_name: 'name', sh_address: 'address', sh_pin: 'pin', sh_state: 'state',
+                   sh_phone: 'phone', sh_gstin: 'gstin' };
+
+/* ---------- template chooser and per-layout fields ----------
+   Any element carrying data-layouts="A B" is shown only for those layouts. Keeping the
+   rule in the markup means adding a field to one template is an HTML change, not a
+   new branch in JavaScript. */
+function applyTemplateFields() {
+  const id = template(Q).id;
+  $$('[data-layouts]').forEach((el) => {
+    const on = el.dataset.layouts.split(/\s+/).includes(id);
+    el.hidden = !on;
+    /* a hidden table column must also lose its cells; renderLines() reads this */
+    el.classList.toggle('layout-off', !on);
+  });
+  renderLayoutStrip();
+}
+
+/** The four-way template chooser at the top of the editor. Once a document is saved its
+    form is fixed, so the strip shows that rather than pretending it can still change. */
+function renderLayoutStrip() {
+  const strip = $('layoutStrip');
+  if (!strip) return;
+  const cur = template(Q).id;
+  const locked = !!Q.committed;
+  strip.classList.toggle('locked', locked);
+  /* A form this device does not issue is not offered — except when it is the form the
+     open document is already on, because an invoice restored or imported here must
+     still show what it is. */
+  const shown = LAYOUT_IDS.filter((id) => canIssueLayout(id) || id === cur);
+  strip.innerHTML = shown.map((id) => {
+    const t = TEMPLATES[id];
+    const active = id === cur;
+    return '<button type="button" class="layout-opt' + (active ? ' active' : '') +
+      (locked && !active ? ' dim' : '') + '" data-layout="' + id + '" title="' +
+      esc(locked && !active ? 'Saved documents keep their form — this makes a copy as a ' +
+          t.label : t.blurb) + '">' +
+      '<b>' + esc(t.label) + '</b><small>' + esc(t.blurb) + '</small></button>';
+  }).join('') + (locked
+    ? '<p class="layout-lock-note">Saved as a <b>' + esc(TEMPLATES[cur].label) +
+      '</b>. Its form is fixed — pick another to make a <b>copy</b> in that form.</p>'
+    : '') + (shown.length < LAYOUT_IDS.length
+    ? '<p class="layout-lock-note">' + esc(LAYOUT_IDS.filter((id) => !canIssueLayout(id))
+        .map((id) => TEMPLATES[id].label).join(', ')) +
+      ' — made on the ' + esc(LAYOUT_IDS.filter((id) => !canIssueLayout(id))
+        .map((id) => issuersOf(TEMPLATES[id].key).map((r) => DEVICE_ROLES[r] || r).join('/'))[0] || 'PC') +
+      ', not on this ' + esc(DEVICE_ROLES[deviceRole()] || 'device') + '.</p>'
+    : '');
+}
+
+/** Switch the open document to another template. Data is kept; only the form changes.
+
+    A committed document does not switch. Its number has been issued, it may have been
+    printed and sent, and the four forms are different documents in law as well as on
+    paper — a delivery challan is not an invoice with the tax removed. Changing one
+    afterwards would mean the customer's copy and this one no longer agree, so the only
+    route is an explicit copy, which gets its own number from its own series. */
+function setLayout(id, opts) {
+  if (!TEMPLATES[id] || id === Q.layout) return;
+  if (!canIssueLayout(id)) { toast(cannotIssueText(TEMPLATES[id].key), true); return; }
+  if (Q.committed) { copyAsLayout(id); return; }
+
+  const oldKey = template(Q).key;
+  Q.layout = id;
+  /* Rename the heading only while it still matches the template it came from, so a
+     hand-edited heading such as "PROFORMA INVOICE — REVISED" survives the switch. */
+  const wasDefault = LAYOUT_IDS.some((k) => TEMPLATES[k].title === Q.docType);
+  if (wasDefault || !Q.docType) Q.docType = TEMPLATES[id].title;
+  $('q_docType').value = Q.docType;
+
+  /* A draft holding an unused number from the old type's series takes the new type's
+     next number instead — otherwise a quotation would go out numbered SER/017/26-27 and
+     collide with the invoice that number belongs to. A number typed by hand is left. */
+  if (Q.number === nextNumber(Q.date, oldKey)) {
+    Q.number = nextNumber(Q.date, TEMPLATES[id].key);
+    $('q_number').value = Q.number;
+  }
+
+  applyTemplateFields();
+  renderLines();
+  refresh();
+  if (!opts || !opts.silent) toast(TEMPLATES[id].label + ' layout');
+}
+
+/** The explicit copy that a locked document offers instead of switching form. */
+function copyAsLayout(id) {
+  const t = TEMPLATES[id];
+  if (!confirm(Q.number + ' is saved, so its form cannot change.\n\n' +
+               'Make a copy of it as a ' + t.label + '? The copy gets today\'s date and ' +
+               'its own number; this document is left exactly as it is.')) return;
+  duplicateQuote(Q.id, id);
+}
+
+function fillEditor() {
+  Object.keys(FIELD_MAP).forEach((id) => { $(id).value = Q[FIELD_MAP[id]] == null ? '' : Q[FIELD_MAP[id]]; });
+  Object.keys(BILL_IDS).forEach((id) => { $(id).value = Q.customer[BILL_IDS[id]] || ''; });
+  Object.keys(SHIP_IDS).forEach((id) => { $(id).value = Q.shipping[SHIP_IDS[id]] || ''; });
+
+  $('q_customerPicker').value = Q.customerId || '';
+  $('sh_same').checked = !!Q.shipSame;
+  $('t_discountMode').value  = Q.discountMode || 'none';
+  $('t_discountValue').value = Q.discountValue || 0;
+  $('t_tax1On').checked = !!Q.tax1.on;
+  $('t_tax1Label').value = Q.tax1.label || '';
+  $('t_tax1Rate').value = Q.tax1.rate;
+  $('t_tax2On').checked = !!Q.tax2.on;
+  $('t_tax2Label').value = Q.tax2.label || '';
+  $('t_tax2Rate').value = Q.tax2.rate;
+  $('t_roundTotal').checked = !!Q.roundGrandTotal;
+
+  applyShipSame();
+  applyTemplateFields();
+  renderDocSource();
+  renderLines();
+  refresh();
+}
+
+/* ---------- what the number under the field means ----------
+   The workflow is unchanged and this only describes it. A draft has always SHOWN the
+   number it would get without taking it: the counter moves in commitQuote(), on the
+   first save, and nowhere else — so a draft abandoned half-written leaves no gap in the
+   invoice book. Until now nothing said so, and a number sitting in the field looks
+   exactly like one that has been issued. */
+function renderNumberNote() {
+  const el = $('numberNote');
+  if (!el) return;
+  const n = String(Q.number || '').trim();
+  if (!n) { el.hidden = true; return; }
+  el.hidden = false;
+  if (!Q.committed) {
+    el.className = 'hint number-note draft';
+    el.innerHTML = 'Not issued yet — <b>' + esc(n) + '</b> is taken when you save. ' +
+                   'Leaving this document unsaved uses up nothing.';
+    return;
+  }
+  el.className = 'hint number-note';
+  const from = Q.deviceId && DEVICE && Q.deviceId !== DEVICE.deviceId
+    ? ' Issued on another device (' + esc(shortId(Q.deviceId)) + ').' : '';
+  el.innerHTML = 'Issued as <b>' + esc(n) + '</b>.' + from;
+}
+
+/* Shown above the editor for a document that came out of the archive: which file it was
+   read from, how confidently, and everything about it that did not add up. Without this
+   an imported invoice looks exactly like one typed here, and its figures would be read
+   as if they had been checked. */
+function renderDocSource() {
+  const box = $('docSource');
+  if (!box) return;
+  if (!Q.imported) { box.hidden = true; box.innerHTML = ''; return; }
+
+  const H = ['<div class="ds-head"><b>Imported from the archive</b>' +
+             '<span class="tag ' + esc(Q.importStatus === 'verified' ? 'ok' : 'review') + '">' +
+             esc(String(Q.importStatus || '').replace(/_/g, ' ')) + '</span></div>'];
+  H.push('<div class="ds-src">' + esc(Q.sourcePath || Q.sourceFile) + '</div>');
+  if (Q.frozenTotals) {
+    H.push('<div class="ds-note">Totals are the ones this document was issued with (' +
+           esc(Q.frozenTotals.source || 'from the document') +
+           '), not a recalculation of the rows below.</div>');
+  }
+  if ((Q.validationIssues || []).length) {
+    H.push('<ul class="ds-issues">' + Q.validationIssues.map((i) =>
+      '<li>' + esc(i.message || i.code) + '</li>').join('') + '</ul>');
+  }
+  box.innerHTML = H.join('');
+  box.hidden = false;
+}
+
+function applyShipSame() {
+  const on = !!Q.shipSame;
+  $('shipFields').style.opacity = on ? '.45' : '1';
+  Object.keys(SHIP_IDS).forEach((id) => { $(id).disabled = on; });
+}
+
+/** What actually gets printed in the shipping box. */
+function shipParty() {
+  return Q.shipSame ? Q.customer : Q.shipping;
+}
+
+function bindEditor() {
+  Object.keys(FIELD_MAP).forEach((id) => {
+    $(id).addEventListener('input', () => { Q[FIELD_MAP[id]] = $(id).value; refresh(); });
+    $(id).addEventListener('change', () => { Q[FIELD_MAP[id]] = $(id).value; refresh(); });
+  });
+  Object.keys(BILL_IDS).forEach((id) => {
+    $(id).addEventListener('input', () => { Q.customer[BILL_IDS[id]] = $(id).value; refresh(); });
+  });
+  Object.keys(SHIP_IDS).forEach((id) => {
+    $(id).addEventListener('input', () => { Q.shipping[SHIP_IDS[id]] = $(id).value; refresh(); });
+  });
+
+  $('sh_same').addEventListener('change', (e) => {
+    Q.shipSame = e.target.checked;
+    // Copy the billing address across, so unticking gives a starting point.
+    if (!Q.shipSame && !Q.shipping.name) {
+      PARTY_FIELDS.forEach((f) => { Q.shipping[f] = Q.customer[f] || ''; });
+      Object.keys(SHIP_IDS).forEach((id) => { $(id).value = Q.shipping[SHIP_IDS[id]] || ''; });
+    }
+    applyShipSame();
+    refresh();
+  });
+
+  // Changing the date can change the financial year in the number.
+  $('q_date').addEventListener('change', () => {
+    if (!Q.committed) { Q.number = nextNumber(Q.date, seriesKeyOf(Q)); $('q_number').value = Q.number; }
+    if (Q.date) {
+      const d = new Date(Q.date + 'T00:00:00');
+      d.setDate(d.getDate() + (num(DB.settings.validDays) || 15));
+      Q.validUntil = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      $('q_validUntil').value = Q.validUntil;
+    }
+    refresh();
+  });
+
+  $('q_customerPicker').addEventListener('change', (e) => {
+    const c = DB.customers.find((x) => x.id === e.target.value);
+    Q.customerId = e.target.value;
+    if (c) {
+      PARTY_FIELDS.forEach((f) => { Q.customer[f] = c[f] || ''; });
+      Object.keys(BILL_IDS).forEach((id) => { $(id).value = Q.customer[BILL_IDS[id]] || ''; });
+    }
+    refresh();
+  });
+
+  $('t_discountMode').addEventListener('change', (e) => { Q.discountMode = e.target.value; refresh(); });
+  $('t_discountValue').addEventListener('input', (e) => { Q.discountValue = num(e.target.value); refresh(); });
+  $('t_roundTotal').addEventListener('change', (e) => { Q.roundGrandTotal = e.target.checked; refresh(); });
+
+  [['t_tax1On', 'tax1', 'on'], ['t_tax1Label', 'tax1', 'label'], ['t_tax1Rate', 'tax1', 'rate'],
+   ['t_tax2On', 'tax2', 'on'], ['t_tax2Label', 'tax2', 'label'], ['t_tax2Rate', 'tax2', 'rate']]
+  .forEach(([id, slot, key]) => {
+    const el = $(id);
+    el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => {
+      Q[slot][key] = el.type === 'checkbox' ? el.checked : (key === 'rate' ? num(el.value) : el.value);
+      refresh();
+    });
+  });
+
+  const PRESETS = {
+    cgst_sgst: [{ on: true, label: 'CGST', rate: 9 }, { on: true, label: 'SGST', rate: 9 }],
+    igst:      [{ on: true, label: 'IGST', rate: 18 }, { on: false, label: 'SGST', rate: 9 }],
+    cgst_igst: [{ on: true, label: 'CGST', rate: 9 }, { on: true, label: 'IGST', rate: 9 }],
+    none:      [{ on: false, label: 'CGST', rate: 9 }, { on: false, label: 'SGST', rate: 9 }]
+  };
+  $('t_taxPreset').addEventListener('change', (e) => {
+    const p = PRESETS[e.target.value];
+    e.target.value = '';
+    if (!p) return;
+    Q.tax1 = Object.assign({}, p[0]);
+    Q.tax2 = Object.assign({}, p[1]);
+    $('t_tax1On').checked = Q.tax1.on; $('t_tax1Label').value = Q.tax1.label; $('t_tax1Rate').value = Q.tax1.rate;
+    $('t_tax2On').checked = Q.tax2.on; $('t_tax2Label').value = Q.tax2.label; $('t_tax2Rate').value = Q.tax2.rate;
+    refresh();
+  });
+
+  $('btnResetTerms').addEventListener('click', () => {
+    Q.terms = DB.settings.terms || '';
+    $('q_terms').value = Q.terms;
+    refresh();
+    toast('Default terms loaded');
+  });
+
+  $('btnSaveCustomer').addEventListener('click', saveCurrentCustomer);
+  $('btnAddLine').addEventListener('click', () => { Q.lines.push(blankLine()); renderLines(); refresh(); });
+
+  $('btnClearEmpty').addEventListener('click', () => {
+    const before = Q.lines.length;
+    Q.lines = Q.lines.filter(printableLine);
+    if (!Q.lines.length) Q.lines = [blankLine()];
+    renderLines();
+    refresh();
+    const gone = before - Q.lines.length;
+    toast(gone > 0 ? 'Removed ' + gone + ' blank row' + (gone > 1 ? 's' : '') : 'No blank rows to remove');
+  });
+
+  $('itemPicker').addEventListener('change', (e) => {
+    const it = DB.items.find((x) => x.id === e.target.value);
+    e.target.value = '';
+    if (it) { addItemLine(it); }
+  });
+}
+
+function addItemLine(it) {
+  const l = blankLine();
+  applyProductToLine(l, it);
+  Q.lines.push(l);
+  renderLines();
+  refresh();
+}
+
+function saveCurrentCustomer() {
+  if (!Q.customer.name.trim()) { toast('Enter a customer name first', true); return; }
+  let existing = DB.customers.find((x) => x.id === Q.customerId);
+  if (existing) {
+    PARTY_FIELDS.forEach((f) => { existing[f] = Q.customer[f] || ''; });
+    toast('Customer updated');
+  } else {
+    existing = blankCustomer();
+    PARTY_FIELDS.forEach((f) => { existing[f] = Q.customer[f] || ''; });
+    DB.customers.push(existing);
+    Q.customerId = existing.id;
+    toast('Customer saved');
+  }
+  touchCustomer(existing.id);
+  acInvalidate();
+  save();
+  refreshPickers();
+  $('q_customerPicker').value = Q.customerId;
+}
+
+/* ---------------------------------------------------------
+   9. Line items table
+   --------------------------------------------------------- */
+function renderLines() {
+  const body = $('linesBody');
+  body.innerHTML = '';
+
+  if (!Q.lines.length) {
+    body.innerHTML = '<tr class="empty-lines"><td colspan="10">No lines yet — add one from the price list, or a blank line.</td></tr>';
+    return;
+  }
+
+  Q.lines.forEach((l) => {
+    const tr = document.createElement('tr');
+    tr.dataset.id = l.id;
+    /* data-label is what the phone layout prints beside each field: under 700px the
+       nine columns are too wide for the screen, so ui.css turns every row into a card
+       and each cell shows its own label from this attribute. On a desktop the labels
+       are ignored — the column headings do that job.
+
+       data-layouts mirrors the column headings, so a column hidden for this template
+       has its cells hidden too and the row stays aligned with the header. */
+    if (l.sectionHeading) {
+      /* a heading row spans the table: no HSN, quantity, price or tax to fill in */
+      tr.className = 'section-row';
+      tr.innerHTML =
+        '<td class="drag-handle" draggable="true" title="Drag to reorder">⠿</td>' +
+        '<td colspan="8" data-label="Section heading"><div class="desc-cell">' +
+          '<input type="text" class="section-input" data-f="description" ' +
+          'placeholder="Section heading, e.g. NON-IBR FLANGES" value="' + esc(l.description) + '">' +
+        '</div></td>' +
+        '<td class="col-x"><button class="icon-btn" data-del title="Remove heading">×</button></td>';
+      body.appendChild(tr);
+      return;
+    }
+    tr.innerHTML =
+      '<td class="drag-handle" draggable="true" title="Drag to reorder">⠿</td>' +
+      '<td data-label="Description"><div class="desc-cell">' +
+        '<textarea rows="1" data-f="description" placeholder="Description of work">' + esc(l.description) + '</textarea>' +
+      '</div></td>' +
+      '<td class="col-hsn" data-layouts="A B C2" data-label="HSN/SAC"><input type="text" data-f="hsn" value="' + esc(l.hsn) + '" placeholder="720852"></td>' +
+      '<td class="col-n" data-layouts="A B" data-label="Quantity"><input type="number" step="any" data-f="qty" value="' + esc(l.qty) + '"></td>' +
+      '<td class="col-u" data-layouts="A B" data-label="Unit"><input type="text" data-f="unit" value="' + esc(l.unit) + '" placeholder="Kgs"></td>' +
+      /* The past-rates button appears only where there is a past to show: a row linked
+         to a product that has been charged at more than one price. */
+      '<td class="col-n" data-layouts="A B C C2" data-label="Unit price"><div class="price-cell">' +
+        '<input type="number" step="any" data-f="unitPrice" value="' + esc(l.unitPrice) + '">' +
+        (rateHistCount(l) > 1
+          ? '<button type="button" class="rate-hist" data-ratehist title="' +
+            rateHistCount(l) + ' past rates">⌄</button>' : '') +
+      '</div></td>' +
+      '<td class="col-rx" data-layouts="C" data-label="Rate expression"><input type="text" data-f="rateExpr" value="' + esc(l.rateExpr || '') + '" placeholder="01 x 1,800 x 40"></td>' +
+      '<td class="col-n" data-layouts="A B" data-label="Disc %"><input type="number" step="any" data-f="discountPct" value="' + esc(l.discountPct) + '"></td>' +
+      '<td class="col-t" data-layouts="A B C C2" data-label="Tax"><input type="checkbox" data-f="taxable"' + (l.taxable !== false ? ' checked' : '') + '></td>' +
+      '<td class="amount" data-amount data-label="Amount">' + money(lineAmount(l)) + '</td>' +
+      '<td class="col-x"><button class="icon-btn" data-del title="Remove line">×</button></td>';
+    body.appendChild(tr);
+    autoGrow(tr.querySelector('textarea'));
+    attachLineTypeahead(tr, l);
+  });
+  applyTemplateFields();
+}
+
+/** How many distinct past rates a row's product has. 0 when the row is not linked. */
+function rateHistCount(l) {
+  if (!l.productId) return 0;
+  const it = DB.items.find((x) => x.id === l.productId);
+  return it ? rateHistoryOf(it).length : 0;
+}
+
+function autoGrow(ta) {
+  if (!ta) return;
+  ta.style.height = 'auto';
+  ta.style.height = Math.max(32, ta.scrollHeight) + 'px';
+}
+
+function lineFor(el) {
+  const tr = el.closest('tr');
+  return { tr: tr, line: Q.lines.find((x) => x.id === tr.dataset.id) };
+}
+
+function bindTemplates() {
+  $('layoutStrip').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-layout]');
+    if (b) setLayout(b.dataset.layout);
+  });
+
+  $('btnAddSection').addEventListener('click', () => {
+    Q.lines.push(sectionLine(''));
+    renderLines();
+    refresh();
+    const rows = $$('#linesBody tr');
+    const last = rows[rows.length - 1] && rows[rows.length - 1].querySelector('.section-input');
+    if (last) last.focus();
+  });
+
+  /* The chooser shown by New — the same four templates, with their descriptions. */
+  $('newDocClose').addEventListener('click', () => { $('newDocDialog').hidden = true; });
+  $('newDocDialog').addEventListener('click', (e) => {
+    if (e.target.id === 'newDocDialog') { $('newDocDialog').hidden = true; return; }
+    const b = e.target.closest('[data-layout]');
+    if (!b) return;
+    $('newDocDialog').hidden = true;
+    startNewQuote(b.dataset.layout);
+  });
+}
+
+function bindLines() {
+  const body = $('linesBody');
+
+  // Typing updates the model in place — never re-render, so focus is kept.
+  body.addEventListener('input', (e) => {
+    const f = e.target.dataset.f;
+    if (!f) return;
+    const { tr, line } = lineFor(e.target);
+    if (!line) return;
+
+    if (f === 'taxable') line.taxable = e.target.checked;
+    else if (f === 'qty' || f === 'unitPrice' || f === 'discountPct') line[f] = num(e.target.value);
+    else line[f] = e.target.value;
+
+    /* Editing the description away from the product it came from breaks the link. It has
+       to: "HR PLATE" typed on to "HR PLATE 5MM" is a different plate, and leaving the
+       link would file that thickness as another spelling of the first. Same normaliser
+       as everywhere else, so case and punctuation alone do not break it. */
+    if (f === 'description' && line.productId) {
+      const it = DB.items.find((x) => x.id === line.productId);
+      if (!it || itemKey({ description: it.description }) !== itemKey({ description: line.description })) {
+        line.productId = '';
+      }
+    }
+
+    if (e.target.tagName === 'TEXTAREA') autoGrow(e.target);
+    /* a section-heading row has no amount cell */
+    const amtCell = tr.querySelector('[data-amount]');
+    if (amtCell) amtCell.textContent = money(lineAmount(line));
+    refresh(true);
+  });
+  body.addEventListener('change', (e) => {
+    if (e.target.dataset.f === 'taxable') {
+      const { line } = lineFor(e.target);
+      if (line) { line.taxable = e.target.checked; refresh(true); }
+    }
+  });
+
+  body.addEventListener('click', (e) => {
+    if (e.target.matches('[data-ratehist]')) {
+      const { line } = lineFor(e.target);
+      if (line) openRateHistory(e.target, line);
+      return;
+    }
+    if (!e.target.matches('[data-del]')) return;
+    const { tr } = lineFor(e.target);
+    Q.lines = Q.lines.filter((x) => x.id !== tr.dataset.id);
+    renderLines();
+    refresh();
+  });
+
+  // Enter in a description starts the next line; Shift+Enter makes a second line.
+  body.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && e.target.dataset.f === 'description') {
+      e.preventDefault();
+      const { tr } = lineFor(e.target);
+      const idx = Q.lines.findIndex((x) => x.id === tr.dataset.id);
+      Q.lines.splice(idx + 1, 0, blankLine());
+      renderLines();
+      refresh();
+      const rows = $$('#linesBody tr');
+      const next = rows[idx + 1] && rows[idx + 1].querySelector('textarea');
+      if (next) next.focus();
+    }
+  });
+
+  /* drag to reorder */
+  let dragId = null;
+  body.addEventListener('dragstart', (e) => {
+    if (!e.target.classList.contains('drag-handle')) return;
+    dragId = e.target.closest('tr').dataset.id;
+    e.target.closest('tr').classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', dragId);
+  });
+  body.addEventListener('dragover', (e) => {
+    if (!dragId) return;
+    e.preventDefault();
+    const tr = e.target.closest('tr');
+    $$('#linesBody tr').forEach((r) => r.classList.toggle('drag-over', r === tr && r.dataset.id !== dragId));
+  });
+  body.addEventListener('drop', (e) => {
+    if (!dragId) return;
+    e.preventDefault();
+    const tr = e.target.closest('tr');
+    if (tr && tr.dataset.id !== dragId) {
+      const from = Q.lines.findIndex((x) => x.id === dragId);
+      const to   = Q.lines.findIndex((x) => x.id === tr.dataset.id);
+      Q.lines.splice(to, 0, Q.lines.splice(from, 1)[0]);
+    }
+    dragId = null;
+    renderLines();
+    refresh();
+  });
+  body.addEventListener('dragend', () => {
+    dragId = null;
+    $$('#linesBody tr').forEach((r) => r.classList.remove('dragging', 'drag-over'));
+  });
+}
+
+/* ---------------------------------------------------------
+   10. Refresh: totals panel + document preview + autosave
+   --------------------------------------------------------- */
+const renderDocSoon = debounce(() => renderDocument(), 70);
+
+function refresh(skipLineAmounts) {
+  Q.updatedAt = new Date().toISOString();
+
+  const t = computeTotals(Q);
+  const rows = ['<div class="tp-row"><span>Net total</span><b>' + esc(money(t.netTotal)) + '</b></div>'];
+  if (t.discount) rows.push(tpRow('Discount', '−' + money(t.discount)));
+  t.taxRows.forEach((x) => rows.push(tpRow(x.label + ' @ ' + fmtNum(x.rate, 2) + '%', money(x.amount))));
+  if (t.taxRows.length) rows.push(tpRow('Total incl. taxes', money(t.totalIncl)));
+  $('totalsPreview').innerHTML = rows.join('') +
+    '<div class="tp-row grand"><span>Grand total</span><span>' + esc(money(t.grand)) + '</span></div>';
+
+  const pill = $('quoteStatusPill');
+  const st = Q.status || 'draft';
+  pill.textContent = st.charAt(0).toUpperCase() + st.slice(1);
+  pill.className = 'pill ' + st;
+  renderNumberNote();
+  renderEditorHead();
+  updateEditorExtras();
+
+  if (!skipLineAmounts) {
+    $$('#linesBody tr').forEach((tr) => {
+      const l = Q.lines.find((x) => x.id === tr.dataset.id);
+      const cell = tr.querySelector('[data-amount]');
+      if (l && cell) cell.textContent = money(lineAmount(l));
+    });
+  }
+
+  DB.working = Q;
+  touchWorking();
+  saveSoon();
+  renderDocSoon();
+}
+
+function tpRow(k, v) {
+  return '<div class="tp-row"><span>' + esc(k) + '</span><b>' + esc(v) + '</b></div>';
+}
+
+/* ---------------------------------------------------------
+   11. THE PRINTED PAGE
+       Edit this together with document.css to change the format.
+   --------------------------------------------------------- */
+function partyBlock(label, p) {
+  const H = ['<div class="d-addr-label">' + esc(label) + '</div>'];
+  H.push('<div class="d-addr-name">' + esc(p.name || '') + '</div>');
+  const lines = [];
+  if (p.address) lines.push(p.address);
+  if (p.contact) lines.push('Contact : ' + p.contact);
+  if (p.pin)   lines.push('Pin : ' + p.pin);
+  if (p.state) lines.push('State : ' + p.state);
+  if (p.phone) lines.push('Cell : ' + p.phone);
+  if (p.email) lines.push(p.email);
+  H.push('<div class="d-addr-lines">' + esc(lines.join('\n')) +
+         (p.gstin ? '<span class="gst">GSTIN:' + esc(p.gstin) + '</span>' : '') + '</div>');
+  return H.join('');
+}
+
+/* The letterhead, shared by every layout. `opts.proprietor` adds the line the
+   letterhead quotations carry and the grid invoice does not. */
+function docHead(H, opts) {
+  const s = DB.settings, co = s.company;
+  H.push('<div class="d-head">');
+  if (s.logoDataUrl) {
+    // Height, not width: the letterhead has a height budget, and setting only one
+    // dimension lets the browser keep the aspect ratio instead of squashing the logo.
+    H.push('<div class="d-head-logo"><img src="' + s.logoDataUrl +
+           '" alt="" style="height:' + Math.min(num(s.logoHeightMm) || 18, MAX_LOGO_MM) + 'mm"></div>');
+  }
+  H.push('<div class="d-head-mid"><div class="d-brand">');
+  String(s.brandLines || co.name).split('\n').filter((x) => x.trim() !== '').forEach((ln, i) => {
+    H.push('<div class="' + (i === 0 ? 'd-brand-1' : i === 1 ? 'd-brand-2' : 'd-brand-n') + '">' + esc(ln) + '</div>');
+  });
+  H.push('</div>');
+  if (co.address)       H.push('<div class="d-hline">' + esc(co.address) + '</div>');
+  if (co.branchAddress) H.push('<div class="d-hline">' + esc(co.branchAddress) + '</div>');
+  if (co.email)         H.push('<div class="d-hline">' + esc(co.email) + '</div>');
+  if (co.gst)           H.push('<div class="d-hline tight">GST NO: ' + esc(co.gst) + '</div>');
+  if (opts && opts.proprietor && s.proprietor) {
+    H.push('<div class="d-hline tight">' + esc(s.proprietor) + '</div>');
+  }
+  if (co.phone)         H.push('<div class="d-hline tight">' + esc(co.phone) + '</div>');
+  if (opts && opts.iec && co.iec) {
+    H.push('<div class="d-hline tight">IEC No : ' + esc(co.iec) + '</div>');
+  }
+  H.push('</div></div>');
+}
+
+/* The closing signature block, shared by every layout. */
+function docSign(H, roleOverride) {
+  const s = DB.settings;
+  if (s.eoe) H.push('<div class="d-eoe">' + esc(s.eoe) + '</div>');
+  if (!s.showSign) return;
+  H.push('<div class="d-sign"><div class="d-sign-box">');
+  if (s.signFor) H.push('<div class="d-sign-for">' + esc(s.signFor) + '</div>');
+  H.push(s.signatureDataUrl
+    ? '<div class="d-sign-img"><img src="' + s.signatureDataUrl +
+      '" alt="" style="width:' + (num(s.signWidthMm) || 46) + 'mm"></div>'
+    : '<div class="d-sign-gap"></div>');   // blank space to sign by hand
+  if (roleOverride) {
+    H.push('<div class="d-sign-name">' + esc(roleOverride) + '</div>');
+  } else {
+    if (s.signName) H.push('<div class="d-sign-name">' + esc(s.signName) + '</div>');
+    if (s.signRole) H.push('<div class="d-sign-role">' + esc(s.signRole) + '</div>');
+  }
+  H.push('</div></div>');
+}
+
+/** Line items that actually print, headings included. */
+function shownLines() {
+  return Q.lines.filter((l) => l.sectionHeading ? String(l.description || '').trim() !== '' : printableLine(l));
+}
+
+/* Renders the document for whichever template it uses, then paints the sheet. Each
+   layout builds its own markup; nothing here inspects the document title. */
+function renderDocument() {
+  const s = DB.settings;
+  const H = [];
+  template(Q).render(H);
+
+  const sheet = $('sheet');
+  sheet.style.setProperty('--brand', s.colors.brand);
+  sheet.style.setProperty('--accent', s.colors.accent);
+  sheet.style.setProperty('--title', s.colors.title);
+  sheet.style.setProperty('--fs', (num(s.docFontPt) || 10) + 'pt');
+  /* the layout id is on the sheet so document.css can style per template */
+  sheet.setAttribute('data-layout', template(Q).id);
+  sheet.innerHTML = H.join('');
+  updatePageGuides();
+}
+
+/* ===================== LAYOUTS A and B — the grid form =====================
+   Both archive layouts are built on the same bordered grid: billing/shipping/meta, FROM
+   box, HSN item table, totals stack, words, closing blocks. They differ in which parts
+   exist, which is what `opt` selects:
+
+     A  invoice          tax rows, VALID UNTIL, bank details
+     B  delivery challan no tax rows at all, a TRANSFER box, no bank details
+
+   Layout B is not "an invoice with the tax hidden": computeTotals() produces no tax rows
+   for it (template.tax === false), so there is nothing to hide and nothing that could
+   leak into the grand total. */
+function renderGridForm(H, opt) {
+  const s = DB.settings, co = s.company, t = computeTotals(Q);
+
+  const anyDisc = Q.lines.some((l) => printableLine(l) && num(l.discountPct) !== 0);
+  const NCOLS = anyDisc ? 7 : 6;
+  const RIGHT = anyDisc ? 3 : 2;          // unit price + [disc] + amount
+
+  docHead(H);
+  H.push('<div class="d-title">' + esc(Q.docType || s.docTitle) + '</div>');
+
+  /* ---- billing / shipping / meta ---- */
+  H.push('<table class="d-grid"><colgroup>' +
+         '<col style="width:6mm"><col style="width:32%"><col style="width:32%"><col>' +
+         '</colgroup><tbody>');
+
+  H.push('<tr><td class="d-spacer"></td>');
+  H.push('<td>' + partyBlock('Billing Address:', Q.customer) + '</td>');
+  H.push('<td>' + partyBlock('Shipping Address:', shipParty()) + '</td>');
+
+  H.push('<td class="pad0"><table class="d-meta"><tbody>');
+  H.push('<tr><td class="k">DATE: ' + esc(fmtDate(Q.date)) + '</td></tr>');
+  if (Q.category) H.push('<tr><td class="k">' + esc(Q.category) + '</td></tr>');
+  /* The challan's TRANSFER box sits above the number, as in the archive documents. */
+  if (opt.transfer && String(Q.transfer || '').trim()) {
+    H.push('<tr><td class="k">' + esc(Q.transfer) + '</td></tr>');
+  }
+  H.push('<tr><td><div class="v">' + esc((Q.docType || 'DOCUMENT') + ' NO') + '</div>' +
+         '<div class="v">' + esc(Q.number) + '</div></td></tr>');
+  if (opt.validUntil && Q.validUntil) {
+    H.push('<tr><td><div class="v">VALID UNTIL</div><div class="v">' + esc(fmtDate(Q.validUntil)) + '</div></td></tr>');
+  }
+  if (Q.reference) {
+    H.push('<tr><td><div class="v">REFERENCE</div><div class="v">' + esc(Q.reference) + '</div></td></tr>');
+  }
+  if (co.iec) {
+    H.push('<tr><td><div class="k">IEC No.</div><div class="v">' + esc(co.iec) + '</div></td></tr>');
+  }
+  H.push('</tbody></table></td></tr>');
+
+  /* ---- FROM box ---- */
+  const contact = [];
+  if (co.contactPerson) contact.push('Contact person; ' + co.contactPerson);
+  if (co.contactMobile) contact.push('Mobile; ' + co.contactMobile);
+  if (co.contactEmail)  contact.push('email;' + co.contactEmail);
+
+  H.push('<tr><td class="d-spacer"></td>');
+  H.push('<td><div class="d-from-label">FROM:</div>' +
+         '<div class="d-from-body">' + esc([co.fromName, co.fromAddress].filter(Boolean).join('\n')) + '</div></td>');
+  H.push('<td colspan="2"><div class="d-contact">' + esc(contact.join('\n')).replace(/\n/g, '<br>') + '</div></td>');
+  H.push('</tr></tbody></table>');
+
+  /* ---- items ---- */
+  // Same colgroup for the item table and the totals table below it, so their column
+  // edges line up exactly (table-layout:fixed gives the flexible Description column
+  // the same remaining width in both).
+  const COLS = '<colgroup><col class="w-sl"><col><col class="w-hsn"><col class="w-qty">' +
+               '<col class="w-price">' + (anyDisc ? '<col class="w-disc">' : '') +
+               '<col class="w-amt"></colgroup>';
+
+  H.push('<table class="d-items">' + COLS);
+  H.push('<thead><tr>');
+  H.push('<th>Sl.No.</th><th class="desc">Description of  work</th><th>HSN/SAC</th><th>Quantity</th>');
+  H.push('<th>Unit price<br>(' + esc(s.currencyCode) + ')</th>');
+  if (anyDisc) H.push('<th>Disc.</th>');
+  H.push('<th>Amount<br>(' + esc(s.currencyCode) + ')</th>');
+  H.push('</tr></thead><tbody>');
+
+  const shown = shownLines();
+  if (!shown.length) {
+    H.push('<tr><td colspan="' + NCOLS + '" class="blank" style="text-align:center">' +
+           'Add items to see them here</td></tr>');
+  }
+  let sl = 0;
+  shown.forEach((l) => {
+    if (l.sectionHeading) {
+      H.push('<tr class="d-section"><td colspan="' + NCOLS + '">' + esc(l.description) + '</td></tr>');
+      return;
+    }
+    const i = sl++;
+    const d = String(l.description || '');
+    H.push('<tr>');
+    H.push('<td class="sl">' + (i + 1) + '</td>');
+    H.push('<td class="desc' + (d.length > 42 || d.indexOf('\n') >= 0 ? ' long' : '') + '">' + esc(d) + '</td>');
+    H.push('<td class="num">' + esc(l.hsn || '') + '</td>');
+    H.push('<td class="qty">' + esc(fmtQty(l.qty) + (l.unit ? ' ' + l.unit : '')) + '</td>');
+    H.push('<td class="num">' + esc(fmtPrice(l.unitPrice)) + '</td>');
+    if (anyDisc) H.push('<td class="num">' + (num(l.discountPct) ? esc(fmtNum(l.discountPct, 2)) + '%' : '') + '</td>');
+    H.push('<td class="num">' + esc(fmtAmount(lineAmount(l))) + '</td>');
+    H.push('</tr>');
+  });
+
+  H.push('</tbody></table>');
+
+  /* ---- totals and closing information, in their OWN table ----
+     This is deliberately a separate table from the line items. thead repeats on
+     every page a table spans, so while the totals lived in the item table, a totals
+     block pushed onto page 2 dragged an empty "Sl.No. | Description of work | …"
+     header with it. With no thead of its own there is nothing to repeat, and the
+     item table's header still repeats whenever real line items continue onto a
+     later page. Same class and colgroup, so the columns and borders are unchanged. */
+  H.push('<table class="d-items d-tail">' + COLS + '<tbody>');
+
+  const totalRows = 1 + t.taxRows.length + (t.discount ? 1 : 0) + (t.taxRows.length ? 1 : 0);
+  const sideNote = [
+    Q.sideNote ? esc(Q.sideNote) : '',
+    Q.vehicle ? '<span class="veh">VEHICLE NUMBER<br>' + esc(Q.vehicle) + '</span>' : ''
+  ].join('');
+
+  /* An imported document whose item rows could not be read still knows its total, from
+     the sales register. Printing "00" items and "0" quantity beside a ₹16 lakh net
+     would read as a claim that there were none; blank reads as what it is — not
+     recorded. Documents typed here always have their rows, so this never applies. */
+  const rowsUnknown = t.frozen && t.count === 0;
+
+  H.push('<tr>');
+  H.push('<td colspan="2" rowspan="' + totalRows + '" class="d-sidenote">' + sideNote + '</td>');
+  H.push('<td class="d-net"><div class="wrap"><div class="k">NET<br>TOTAL</div>' +
+         '<div class="n">' + (rowsUnknown ? '' : String(t.count).padStart(2, '0')) + '</div></div></td>');
+  const qtyCell = String(Q.qtyTotalText || '').trim() ||
+                  (rowsUnknown ? '' : fmtQty(t.qtyTotal) + (unitOf() ? ' ' + unitOf() : ''));
+  H.push('<td class="qty">' + esc(qtyCell) + '</td>');
+  H.push('<td colspan="' + RIGHT + '" class="d-taxamt">' + esc(fmtAmount(t.netTotal)) + '</td>');
+  H.push('</tr>');
+
+  if (t.discount) {
+    const dl = Q.discountMode === 'pct' ? 'Less discount (' + fmtNum(Q.discountValue, 2) + '%)' : 'Less discount';
+    H.push('<tr><td colspan="2" class="d-taxrow">' + esc(dl) + '</td>' +
+           '<td colspan="' + RIGHT + '" class="d-taxamt">−' + esc(fmtAmount(t.discount)) + '</td></tr>');
+  }
+  t.taxRows.forEach((x) => {
+    H.push('<tr><td colspan="2" class="d-taxrow">' + esc(x.label) + '@ ' +
+           esc(String(num(x.rate)).padStart(2, '0')) + '%</td>' +
+           '<td colspan="' + RIGHT + '" class="d-taxamt">' + esc(fmtAmount(x.amount)) + '</td></tr>');
+  });
+  if (t.taxRows.length) {
+    H.push('<tr><td colspan="2" class="d-taxrow">Total incl. Taxes</td>' +
+           '<td colspan="' + RIGHT + '" class="d-taxamt">' + esc(fmtAmount(t.totalIncl)) + '</td></tr>');
+  }
+
+  /* ---- words + grand total ---- */
+  H.push('<tr><td></td><td>');
+  if (s.showAmountWords) {
+    H.push('<div class="d-words-label">Amount of chargeable (in words)</div>' +
+           '<div class="d-words">' + esc(amountInWords(t.grand)) + '</div>');
+  }
+  H.push('</td>');
+  H.push('<td colspan="2" class="d-grandlabel mid">Grand Total</td>');
+  H.push('<td colspan="' + RIGHT + '" class="d-grandamt mid">' + esc(fmtAmount(t.grand)) + '</td></tr>');
+
+  /* ---- notes / terms / bank ---- */
+  if (Q.notes) {
+    H.push('<tr><td></td><td colspan="' + (NCOLS - 1) + '">' +
+           '<div class="d-block-label">Notes:</div><div class="d-block-body">' + esc(Q.notes) + '</div></td></tr>');
+  }
+  if (Q.terms) {
+    H.push('<tr><td></td><td colspan="' + (NCOLS - 1) + '">' +
+           '<div class="d-block-label">Terms &amp; Conditions:</div><div class="d-block-body">' + esc(Q.terms) + '</div></td></tr>');
+  }
+  /* A delivery challan is not a demand for payment, so it carries no bank block. */
+  if (s.showBank && opt.bank) {
+    H.push('<tr><td></td><td colspan="' + (NCOLS - 1) + '">' +
+           '<div class="d-block-label">Payment details:</div>' + bankLines() + '</td></tr>');
+  }
+  H.push('</tbody></table>');
+
+  docSign(H);
+}
+
+function renderLayoutA(H) {
+  renderGridForm(H, { transfer: false, validUntil: true, bank: true });
+}
+
+/* ===================== LAYOUT B — delivery challan ===================== */
+function renderLayoutB(H) {
+  renderGridForm(H, { transfer: true, validUntil: false, bank: false });
+}
+
+/* ===================== LAYOUT C — letterhead quotation =====================
+   Deliberately not the grid form. A letter: addressee block, title, date, project
+   title, then a four-column table
+
+       S.NO | DISCRIPTION OF WORK | UNIT RATE (RS) | TOTAL AMOUNT (RS)
+
+   The archive spells it "DISCRIPTION", and that spelling is reproduced because these go
+   back to the same customers who have the older ones on file. It is a setting
+   (settings.descHeadingC) so it can be corrected without touching code.
+
+   Two things the grid form cannot do:
+     - section headings banding the table (NON-IBR FLANGES, IBR BEND, IBR VALVE)
+     - a UNIT RATE cell holding working rather than a number: "01 x 1,800 x 40"  */
+function renderLayoutC(H) {
+  const s = DB.settings, t = computeTotals(Q);
+
+  docHead(H, { proprietor: true });
+
+  /* ---- TO: block, then title / date on the right ---- */
+  /* the title, centred across the page, above the TO: block */
+  H.push('<div class="d-ctitle">' + esc(Q.docType || 'QUOTATION') + '</div>');
+  H.push('<table class="d-cletter"><tbody><tr>');
+  H.push('<td class="d-cto">');
+  H.push('<div class="d-cto-label">TO:</div>');
+  const c = Q.customer;
+  H.push('<div class="d-cto-name">' + esc(c.name || '') + '</div>');
+  const addr = [];
+  if (c.gstin)   addr.push('GST IN.No.: ' + c.gstin);
+  if (c.address) addr.push(c.address);
+  if (c.pin)     addr.push('Pin Code : ' + c.pin);
+  if (c.state)   addr.push(c.state + ', India');
+  if (c.phone)   addr.push('Cell : ' + c.phone);
+  if (c.email)   addr.push(c.email);
+  H.push('<div class="d-cto-lines">' + esc(addr.join('\n')) + '</div>');
+  if (s.stateCodeLine) H.push('<div class="d-cto-code">' + esc(s.stateCodeLine) + '</div>');
+  H.push('</td>');
+
+  H.push('<td class="d-cmeta">');
+  H.push('<div class="d-cdate">Date: ' + esc(fmtDate(Q.date)) + '</div>');
+  if (Q.number)     H.push('<div class="d-cdate">No: ' + esc(Q.number) + '</div>');
+  if (Q.validUntil) H.push('<div class="d-cdate">Valid until: ' + esc(fmtDate(Q.validUntil)) + '</div>');
+  H.push('</td></tr></tbody></table>');
+
+  /* ---- project title, the band above the table ---- */
+  if (String(Q.projectTitle || '').trim()) {
+    H.push('<div class="d-cproject">' + esc(Q.projectTitle) + '</div>');
+  }
+
+  /* ---- item table ---- */
+  const COLS = '<colgroup><col class="w-csl"><col><col class="w-crate"><col class="w-camt"></colgroup>';
+  H.push('<table class="d-items d-citems">' + COLS);
+  H.push('<thead><tr>');
+  /* the heading this document was issued with, not whatever the setting says today */
+  H.push('<th>S.NO</th><th class="desc">' +
+         esc(Q.descHeading || s.descHeadingC || 'DESCRIPTION OF WORK') + '</th>');
+  H.push('<th>UNIT RATE<br>(' + esc(s.currencyCode) + ')</th>');
+  H.push('<th>TOTAL AMOUNT<br>(' + esc(s.currencyCode) + ')</th>');
+  H.push('</tr></thead><tbody>');
+
+  const shown = shownLines();
+  if (!shown.length) {
+    H.push('<tr><td colspan="4" class="blank" style="text-align:center">Add items to see them here</td></tr>');
+  }
+  let sl = 0;
+  shown.forEach((l) => {
+    if (l.sectionHeading) {
+      H.push('<tr class="d-section"><td colspan="4">' + esc(l.description) + '</td></tr>');
+      return;
+    }
+    /* the expression prints exactly as typed; only the amount is calculated from it */
+    const rateCell = String(l.rateExpr || '').trim() || fmtPrice(l.unitPrice);
+    const d = String(l.description || '');
+    H.push('<tr>');
+    H.push('<td class="sl">' + String(++sl).padStart(2, '0') + '</td>');
+    H.push('<td class="desc' + (d.length > 42 || d.indexOf('\n') >= 0 ? ' long' : '') + '">' + esc(d) + '</td>');
+    H.push('<td class="num rateexpr">' + esc(rateCell) + '</td>');
+    H.push('<td class="num">' + esc(fmtAmount(lineAmount(l))) + '</td>');
+    H.push('</tr>');
+  });
+  H.push('</tbody></table>');
+
+  /* ---- totals, in their own table so no header repeats onto a later page ---- */
+  H.push('<table class="d-items d-citems d-tail">' + COLS + '<tbody>');
+  const totRow = (label, value, cls) =>
+    H.push('<tr><td></td><td class="d-ctot-label ' + (cls || '') + '">' + esc(label) + '</td>' +
+           '<td></td><td class="num d-ctot-amt ' + (cls || '') + '">' + esc(value) + '</td></tr>');
+
+  totRow('TOTAL', fmtAmount(t.netTotal));
+  if (t.discount) totRow('Less discount', '−' + fmtAmount(t.discount));
+  t.taxRows.forEach((x) => totRow(x.label + ' @ ' + fmtNum(x.rate, 2) + '%', fmtAmount(x.amount)));
+  if (t.taxRows.length || t.discount) totRow('GRAND TOTAL', fmtAmount(t.grand), 'grand');
+
+  if (s.showAmountWords) {
+    H.push('<tr><td></td><td colspan="3">' +
+           '<div class="d-words-label">Amount of chargeable (in words)</div>' +
+           '<div class="d-words">' + esc(amountInWords(t.grand)) + '</div></td></tr>');
+  }
+  if (Q.notes) {
+    H.push('<tr><td></td><td colspan="3"><div class="d-block-label">Notes:</div>' +
+           '<div class="d-block-body">' + esc(Q.notes) + '</div></td></tr>');
+  }
+  if (Q.terms) {
+    H.push('<tr><td></td><td colspan="3"><div class="d-block-label">Terms &amp; Conditions:</div>' +
+           '<div class="d-block-body">' + esc(Q.terms) + '</div></td></tr>');
+  }
+  if (s.showBank) {
+    H.push('<tr><td></td><td colspan="3"><div class="d-block-label">Payment details:</div>' +
+           bankLines() + '</td></tr>');
+  }
+  H.push('</tbody></table>');
+
+  docSign(H);
+}
+
+/* ===================== LAYOUT C2 — proforma invoice =====================
+   Letterhead as C, but the table is a SUMMARY, not an item list: a handful of priced
+   lines, then GROSS NET / GST n% EXTRA / TOTAL AMOUNT as further numbered rows, exactly
+   as the archive proformas print them. Tax is quoted as "extra", i.e. added on top and
+   shown as its own numbered row rather than as a tax block. */
+function renderLayoutC2(H) {
+  const s = DB.settings, t = computeTotals(Q);
+
+  docHead(H, { proprietor: true, iec: true });
+
+  /* the title, centred across the page, above the TO: block */
+  H.push('<div class="d-ctitle">' + esc(Q.docType || 'PROFORMA INVOICE') + '</div>');
+  H.push('<table class="d-cletter"><tbody><tr>');
+  H.push('<td class="d-cto">');
+  H.push('<div class="d-cto-label">TO:</div>');
+  const c = Q.customer;
+  H.push('<div class="d-cto-name">' + esc(c.name || '') + '</div>');
+  const addr = [];
+  if (c.gstin)   addr.push('GST IN.: ' + c.gstin);
+  if (c.address) addr.push(c.address);
+  if (c.pin)     addr.push('Pin Code : ' + c.pin);
+  if (c.state)   addr.push(c.state + ', India');
+  if (c.email)   addr.push('E MAIL.: ' + c.email);
+  if (c.phone)   addr.push('Ph .: ' + c.phone);
+  H.push('<div class="d-cto-lines">' + esc(addr.join('\n')) + '</div>');
+  H.push('</td>');
+  H.push('<td class="d-cmeta">');
+  H.push('<div class="d-cdate">Date: ' + esc(fmtDate(Q.date)) + '</div>');
+  if (Q.number) H.push('<div class="d-cdate">No: ' + esc(Q.number) + '</div>');
+  H.push('</td></tr></tbody></table>');
+
+  const COLS = '<colgroup><col class="w-csl"><col><col class="w-chsn"><col class="w-camt"></colgroup>';
+  H.push('<table class="d-items d-citems d-c2items">' + COLS);
+  H.push('<thead><tr><th>S.NO</th>');
+  H.push('<th class="desc">' + esc(Q.projectTitle || 'DESCRIPTION') + '</th>');
+  H.push('<th>HSN CODE</th><th>AMOUNT(' + esc(s.currencyCode) + ')</th></tr></thead><tbody>');
+
+  const shown = shownLines();
+  let sl = 0;
+  if (!shown.length) {
+    H.push('<tr><td colspan="4" class="blank" style="text-align:center">Add items to see them here</td></tr>');
+  }
+  shown.forEach((l) => {
+    if (l.sectionHeading) {
+      H.push('<tr class="d-section"><td colspan="4">' + esc(l.description) + '</td></tr>');
+      return;
+    }
+    H.push('<tr>');
+    H.push('<td class="sl">' + (++sl) + '.</td>');
+    H.push('<td class="desc long">' + esc(String(l.description || '')) + '</td>');
+    H.push('<td class="num">' + esc(l.hsn || '') + '</td>');
+    H.push('<td class="num">' + esc(fmtAmount(lineAmount(l))) + '</td>');
+    H.push('</tr>');
+  });
+
+  /* the summary rows continue the same numbering, as in the archive documents */
+  const sumRow = (label, value, cls) =>
+    H.push('<tr class="d-c2sum ' + (cls || '') + '"><td class="sl">' + (++sl) + '.</td>' +
+           '<td class="desc">' + esc(label) + '</td><td></td>' +
+           '<td class="num">' + esc(value) + '</td></tr>');
+
+  sumRow('GROSS NET', fmtAmount(t.afterDiscount));
+  t.taxRows.forEach((x) => sumRow(x.label + ' ' + fmtNum(x.rate, 2) + '% EXTRA', fmtAmount(x.amount)));
+  sumRow('TOTAL AMOUNT', fmtAmount(t.grand), 'grand');
+  H.push('</tbody></table>');
+
+  H.push('<table class="d-items d-citems d-tail">' + COLS + '<tbody>');
+  if (Q.scopeNote) {
+    H.push('<tr><td colspan="4"><div class="d-block-label">NOTE:</div>' +
+           '<div class="d-block-body">' + esc(Q.scopeNote) + '</div></td></tr>');
+  }
+  if (Q.terms) {
+    H.push('<tr><td colspan="4"><div class="d-block-label">Terms &amp; Conditions:</div>' +
+           '<div class="d-block-body">' + esc(Q.terms) + '</div></td></tr>');
+  }
+  if (s.showBank) {
+    H.push('<tr><td colspan="4"><div class="d-block-label">BANK ACCOUNT DETAILS ;</div>' +
+           bankLines() + '</td></tr>');
+  }
+  H.push('</tbody></table>');
+
+  /* proformas are signed by the director, not "Proprietor" */
+  docSign(H, s.signRoleC2);
+}
+
+/** The bank block, shared by the layouts that carry one. */
+function bankLines() {
+  const b = DB.settings.bank;
+  return [b.name, b.accName && 'A/C HOLDER: ' + b.accName, b.accNo && 'A/C.No: ' + b.accNo,
+          b.ifsc && 'IFSC: ' + b.ifsc, b.extra]
+    .filter(Boolean).map((x) => '<div class="d-bank-line">' + esc(x) + '</div>').join('');
+}
+
+/* ---------------------------------------------------------
+   11b. Page-break guides
+   A long document flows onto more sheets when printed, but the preview
+   is one continuous page, so without these it looks like everything is
+   being squeezed onto a single sheet.
+   --------------------------------------------------------- */
+let MM_PX = 0;
+function mmToPx() {
+  if (MM_PX) return MM_PX;
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:absolute;visibility:hidden;height:100mm;top:-500mm';
+  document.body.appendChild(probe);
+  MM_PX = (probe.offsetHeight / 100) || (96 / 25.4);   // jsdom has no layout
+  probe.remove();
+  return MM_PX;
+}
+
+function updatePageGuides() {
+  const holder = $('paperShadow'), sheet = $('sheet');
+  if (!holder || !sheet) return;
+
+  $$('.page-guide', holder).forEach((g) => g.remove());
+
+  const pageH = 297 * mmToPx();
+  const h = sheet.offsetHeight || 0;
+  const pages = Math.max(1, Math.ceil((h - 2) / pageH));
+
+  for (let i = 1; i < pages; i++) {
+    const g = document.createElement('div');
+    g.className = 'page-guide';
+    g.style.top = (i * pageH) + 'px';
+    g.innerHTML = '<span>page ' + (i + 1) + ' starts here</span>';
+    holder.appendChild(g);
+  }
+
+  const label = $('pageCount');
+  if (label) label.textContent = pages === 1 ? '1 page' : pages + ' pages';
+}
+
+/** Unit shown against the net total — the first one used on the document. */
+function unitOf() {
+  const l = Q.lines.filter(printableLine).find((x) => String(x.unit || '').trim() !== '');
+  return l ? l.unit : '';
+}
+
+/* ---------------------------------------------------------
+   12. Save / open / duplicate
+   --------------------------------------------------------- */
+function commitQuote(silent) {
+  if (!Q.customer.name.trim()) { toast('Enter a customer name before saving', true); return false; }
+
+  /* A type this installation does not issue. The chooser and the layout strip already
+     keep it out of reach, so reaching here means a draft written before the policy
+     existed, or one carried in on a backup. Saving an EXISTING document is never
+     blocked — only issuing a new one. */
+  const isNew = DB.quotes.findIndex((x) => x.id === Q.id) < 0;
+  if (isNew && !Q.imported && !canIssue(seriesKeyOf(Q))) {
+    toast(cannotIssueText(seriesKeyOf(Q)), true);
+    return false;
+  }
+
+  /* Imported history is a record of what happened, not a fresh transaction — it must
+     not restate the price list with figures from 2024. */
+  if (!Q.imported) learnFromDocument(Q);
+
+  const idx = DB.quotes.findIndex((x) => x.id === Q.id);
+  const clone = JSON.parse(JSON.stringify(Q));
+  clone.committed = true;
+  clone.updatedAt = new Date().toISOString();
+
+  if (idx >= 0) {
+    if (Array.isArray(DB.quotes[idx].payments)) clone.payments = DB.quotes[idx].payments;
+    DB.quotes[idx] = clone;
+  } else {
+    /* A number already carried by another saved document — an imported historical one,
+       most likely — must not be issued again. */
+    const key = seriesKeyOf(Q);
+    /* Worked out BEFORE the document joins the list, or it would find itself holding
+       the number and report the one after it as free. */
+    const info = nextNumberInfo(Q.date, key);
+    if (numberTaken(Q.number, Q.id)) {
+      toast(Q.number + ' is already used; saved as ' + info.number, true);
+      Q.number = clone.number = info.number;
+      $('q_number').value = info.number;
+    }
+    /* Stamped at the moment the number is taken, and only on documents this app issues.
+       Imported history keeps its empty deviceId: those documents were typed in Word
+       long before any installation existed, and inventing an origin for them would be
+       the same mistake as inventing a rate. */
+    if (!clone.imported) { clone.deviceId = deviceId(); Q.deviceId = clone.deviceId; }
+    DB.quotes.push(clone);
+    // Use up the number only the first time this document is saved, and only in the
+    // series this document's own template draws on.
+    if (Q.number === info.number) seriesFor(key).nextSeq = info.seq + 1;
+  }
+  Q.committed = true;
+  DB.working = Q;
+  touchDoc(clone.id);
+  touchWorking();
+  touchSettings();        /* the series counter moves when a number is used up */
+  save();
+  /* the form is fixed from this moment, and the number has just been taken, so both
+     have to say so now rather than at whatever later point something redraws them */
+  renderLayoutStrip();
+  renderNumberNote();
+  updateEditorExtras();
+  if (!silent) toast(Q.docType + ' ' + Q.number + ' saved');
+  return true;
+}
+
+function openQuote(id) {
+  const q = DB.quotes.find((x) => x.id === id);
+  if (!q) return;
+  Q = mergeDefaults(JSON.parse(JSON.stringify(q)), newQuote());
+  fillEditor();
+  showView('editor');
+  toast('Opened ' + Q.number);
+}
+
+/** Copy a saved document into a new draft. `asLayout` makes the copy on a different
+    form — the only way a committed document's type can change, and it changes the copy,
+    never the original. */
+function duplicateQuote(id, asLayout) {
+  const q = DB.quotes.find((x) => x.id === id);
+  if (!q) return;
+  /* A copy is a new document and needs a number, so the same rule applies: this device
+     may copy an invoice it holds, but not into a new invoice of its own. */
+  const target = TEMPLATES[asLayout] ? asLayout : template(q).id;
+  if (!canIssueLayout(target)) { toast(cannotIssueText(TEMPLATES[target].key), true); return; }
+  Q = mergeDefaults(JSON.parse(JSON.stringify(q)), newQuote());
+  Q.id = uid();
+  if (TEMPLATES[asLayout]) {
+    Q.layout = asLayout;
+    Q.docType = TEMPLATES[asLayout].title;
+  }
+  Q.date = todayISO();
+  Q.number = nextNumber(Q.date, seriesKeyOf(Q));
+  Q.validUntil = todayISO(num(DB.settings.validDays) || 15);
+  Q.status = 'draft';
+  Q.committed = false;
+  Q.payments = [];
+  Q.fromDoc = '';
+
+  /* The copy is a new document of SSV's own making. Everything that said where the old
+     one came from, and everything frozen because it was history, is dropped — otherwise
+     a copy of an imported invoice would still print the archived total however its
+     lines were edited. */
+  Q.imported = false;
+  Q.sourceFile = ''; Q.sourcePath = ''; Q.sourceCluster = '';
+  Q.importedAt = ''; Q.importStatus = '';
+  Q.validationStatus = 'ok'; Q.validationIssues = [];
+  Q.frozenTotals = null; Q.register = null;
+  Q.descHeading = DB.settings.descHeadingC || 'DESCRIPTION OF WORK';
+  /* The copy has not been issued yet, so it belongs to nobody until it is saved — least
+     of all to the installation that issued the original. */
+  Q.deviceId = '';
+
+  Q.lines.forEach((l) => { l.id = uid(); l.amountOverride = null; });
+  fillEditor();
+  showView('editor');
+  toast('Copy created as ' + Q.number + (TEMPLATES[asLayout] ? ' — ' + TEMPLATES[asLayout].label : ''));
+}
+
+function startNewQuote(layout) {
+  /* Asked for a form this installation does not issue: say so plainly and start the
+     first one it does, rather than opening an editor whose Save will refuse. */
+  if (layout && !canIssueLayout(layout)) {
+    toast(cannotIssueText(TEMPLATES[layout].key), true);
+    layout = issuableLayouts()[0];
+  }
+  Q = newQuote(layout);
+  fillEditor();
+  showView('editor');
+}
+
+/* ---------------------------------------------------------
+   13. History
+   --------------------------------------------------------- */
+/** Does this document need a human to look at it? True for anything the import could
+    not read confidently, and for anything whose own figures do not agree. */
+function needsReview(q) {
+  return q.importStatus === 'needs_review' || q.importStatus === 'conflict' ||
+         q.importStatus === 'unreadable' || q.validationStatus === 'warning';
+}
+
+/* ---------------------------------------------------------
+   Documents
+
+   The list of everything saved. It has to answer, at a glance: what have I got, for whom,
+   of what kind, how much, when, and is there anything about it I should look at. It is a
+   table on a wide screen and the same rows as cards on a phone — one <tr> per document
+   either way, so nothing about "a row is a document" changes with the width.
+
+   Everything here reads DB.quotes and writes nothing except through the two actions that
+   already existed: copy, which makes a new draft, and delete, which asks first. */
+
+/** What each form is called in this list. Short, in words, never an abbreviation, and not
+    the shouted DOCTYPE that goes on the printed page. */
+const TYPE_LABEL = {
+  invoice: 'Invoice',
+  delivery_challan: 'Delivery Challan',
+  quotation: 'Quotation',
+  proforma_invoice: 'Proforma Invoice'
+};
+const STATUS_LABEL = {
+  draft: 'Draft', issued: 'Issued', sent: 'Sent',
+  accepted: 'Accepted', rejected: 'Rejected', expired: 'Expired'
+};
+const SOURCE_LABEL = { imported: 'Imported', created: 'Created here', review: 'Needs review' };
+/* The chips, and the only place the list of types offered is written down. The value of each
+   is the template key, which is what #histType holds and what the renderer filters on. */
+const HIST_TYPES = [
+  { v: '', label: 'All' },
+  { v: 'invoice', label: 'Invoices' },
+  { v: 'quotation', label: 'Quotations' },
+  { v: 'delivery_challan', label: 'Challans' },
+  { v: 'proforma_invoice', label: 'Proforma' }
+];
+
+/** A document's grand total, from the same computeTotals() the printed page uses. */
+const docGrand = (q) => computeTotals(q).grand;
+
+/* ---------- what a search looks through ----------
+   One string per document, built once and kept until that document changes. Held in a
+   WeakMap rather than on the record itself: a field added to the record would be written to
+   the store and end up in backups, and this is a cache, not data.
+
+   It covers the number, the customer's name, phone and GSTIN, the type in the words this
+   screen uses, the work type, the reference, the archive file a document came from, and the
+   descriptions of its lines — all of it already in the record. */
+const SEARCH_BLOB = new WeakMap();
+function docSearchBlob(q) {
+  const hit = SEARCH_BLOB.get(q);
+  if (hit && hit.stamp === q.updatedAt) return hit.text;
+  const c = q.customer || {};
+  const text = [
+    q.number, q.docType, TYPE_LABEL[template(q).key], template(q).label,
+    c.name, c.phone, c.gstin, c.contact, c.email,
+    q.category, q.reference, q.projectTitle, q.sourceFile, q.sourcePath,
+    (q.lines || []).map((l) => l.description).join(' ')
+  ].filter(Boolean).join(' ').toLowerCase();
+  SEARCH_BLOB.set(q, { stamp: q.updatedAt, text: text });
+  return text;
+}
+
+/** Which documents the controls currently ask for, in the order they ask for. */
+function histMatches() {
+  const term = ($('histSearch').value || '').toLowerCase().trim();
+  const st = $('histStatus') ? $('histStatus').value : '';
+  const ty = $('histType') ? $('histType').value : '';
+  const src = $('histSource') ? $('histSource').value : '';
+
+  const list = DB.quotes
+    .filter((q) => !st || q.status === st)
+    .filter((q) => !ty || template(q).key === ty)
+    .filter((q) => src === 'imported' ? !!q.imported
+                 : src === 'created'  ? !q.imported
+                 : src === 'review'   ? needsReview(q)
+                 : true)
+    .filter((q) => !term || docSearchBlob(q).includes(term))
+    .slice();
+
+  const byDate = (x, y) => String(y.date).localeCompare(String(x.date)) ||
+                           String(y.createdAt || '').localeCompare(String(x.createdAt || ''));
+  const mode = ($('histSort') && $('histSort').value) || 'updated';
+  if (mode === 'newest') return list.sort(byDate);
+  if (mode === 'oldest') return list.sort((x, y) => -byDate(x, y));
+  if (mode === 'amount') {
+    /* the totals once each, not once per comparison */
+    const amt = new Map();
+    list.forEach((q) => amt.set(q, docGrand(q)));
+    return list.sort((x, y) => amt.get(y) - amt.get(x) || byDate(x, y));
+  }
+  /* the default: what was worked on last. Every document carries its own updatedAt — the
+     archive's 199 hold 131 different ones — so this is a real order, not one block. */
+  return list.sort((x, y) => String(y.updatedAt || '').localeCompare(String(x.updatedAt || '')) ||
+                             byDate(x, y));
+}
+
+function renderHistTypeChips() {
+  const box = $('histTypeChips');
+  if (!box) return;
+  const now = $('histType') ? $('histType').value : '';
+  const panel = $('histMoreFilters');
+  const open = !!(panel && !panel.hidden);
+  /* The disclosure is drawn as the last item of this strip rather than being a control of
+     its own below it: on a phone the five type names already take two rows, and a row for
+     one button was 52px of the document list. It is re-drawn with the chips, which is also
+     what keeps aria-expanded true to the panel — the state is read from the panel itself
+     rather than remembered in a second place. */
+  box.innerHTML = HIST_TYPES.map((t) =>
+    '<button type="button" class="chip' + (t.v === now ? ' on' : '') + '"' +
+    ' data-histtype="' + esc(t.v) + '" aria-pressed="' + (t.v === now ? 'true' : 'false') + '">' +
+    esc(t.label) + '</button>').join('') +
+    '<button type="button" class="chip chip-more" id="btnHistMore"' +
+      ' aria-controls="histMoreFilters" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+      'More filters<span aria-hidden="true">' + (open ? '\u25b4' : '\u25be') + '</span></button>';
+}
+
+/* ---------- what is narrowing the list ----------
+   Each thing that is on, as a chip that takes only itself off, and one button that takes
+   everything off. Nothing is hidden in a closed menu, so a list that looks short is never
+   short for a reason a person cannot see. */
+function renderHistActive() {
+  const box = $('histActive');
+  if (!box) return;
+  const term = ($('histSearch').value || '').trim();
+  const ty = $('histType') ? $('histType').value : '';
+  const st = $('histStatus') ? $('histStatus').value : '';
+  const src = $('histSource') ? $('histSource').value : '';
+  const bits = [];
+  if (term) bits.push({ what: 'search', text: '\u201c' + term + '\u201d' });
+  if (ty) bits.push({ what: 'type', text: (HIST_TYPES.find((t) => t.v === ty) || {}).label || ty });
+  if (st) bits.push({ what: 'status', text: STATUS_LABEL[st] || st });
+  if (src) bits.push({ what: 'source', text: SOURCE_LABEL[src] || src });
+
+  box.innerHTML = !bits.length ? '' :
+    bits.map((x) => '<button type="button" class="chip chip-clear" data-clear="' + x.what + '"' +
+      ' aria-label="Remove filter: ' + esc(x.text) + '">' + esc(x.text) +
+      '<span aria-hidden="true">\u00d7</span></button>').join('') +
+    '<button type="button" class="btn btn-small" id="btnHistClear">Clear filters</button>';
+}
+
+function histAnyFilter() {
+  return !!(($('histSearch').value || '').trim() ||
+            ($('histType') && $('histType').value) ||
+            ($('histStatus') && $('histStatus').value) ||
+            ($('histSource') && $('histSource').value));
+}
+
+function renderHistory() {
+  renderHistTypeChips();
+  renderHistActive();
+
+  const list = histMatches();
+  const all = DB.quotes.length;
+  const review = DB.quotes.filter(needsReview).length;
+  const value = list.reduce((t, q) => t + docGrand(q), 0);
+
+  /* One line, not five tiles: how many of how many, what they add up to, and — only when
+     there is something to look at — a way straight to it. */
+  const counted = list.length === all
+    ? all + (all === 1 ? ' document' : ' documents')
+    : list.length + ' of ' + all + ' documents';
+  const parts = ['<span>' + esc(counted) + '</span>'];
+  /* whole rupees here: this is a total to take in at a glance, not a figure anybody
+     reconciles, and the paise on twenty-three crore is noise. */
+  if (value) parts.push('<span>' + esc(DB.settings.currency + fmtNum(value, 0)) + '</span>');
+  if (review && $('histSource').value !== 'review') {
+    parts.push('<button type="button" class="link-btn" id="btnHistReview">' +
+      review + ' need' + (review === 1 ? 's' : '') + ' review</button>');
+  }
+  $('histStats').innerHTML = parts.join('<i aria-hidden="true">\u00b7</i>');
+
+  const body = $('histBody');
+  if (!list.length) {
+    /* Two different empty screens, because they need two different answers. */
+    body.innerHTML = '<tr class="empty-row"><td colspan="7">' + (histAnyFilter()
+      ? '<div class="empty"><b>No matching documents</b>' +
+        '<small>Nothing here matches what is being asked for.</small>' +
+        '<button type="button" class="btn" id="btnHistEmptyClear">Clear filters</button></div>'
+      : '<div class="empty"><b>No documents yet</b>' +
+        '<small>Every quotation, challan and invoice you make appears here.</small>' +
+        '<button type="button" class="btn btn-primary" id="btnHistEmptyNew">Create document</button></div>') +
+      '</td></tr>';
+    return;
+  }
+
+  const page = list.slice(0, SHOWN.history);
+  body.innerHTML = page.map((q) => {
+    const num = String(q.number || '').trim();
+    const cust = String((q.customer && q.customer.name) || '').trim();
+    const t = template(q);
+
+    /* A number is never invented. A historical document whose number could not be read says
+       so in words, and shows the archive file it came from — the only other thing that
+       identifies it. */
+    const doc = num
+      ? '<button class="doc-open" data-open="' + q.id + '">' + esc(num) + '</button>'
+      : '<button class="doc-open no-number" data-open="' + q.id + '">No document number</button>' +
+        (q.sourceFile ? '<small class="doc-file" title="' + esc(q.sourceFile) + '">' +
+           esc(q.sourceFile) + '</small>' : '');
+
+    /* Status in words, and a caveat where there is one. "Imported" says it came from the old
+       files; "Needs review" and "Conflict" say its own figures or its number did not stand
+       up when it was read, so a total is never shown without the doubt that goes with it. */
+    const marks =
+      '<span class="pill ' + esc(q.status) + '">' +
+        esc(STATUS_LABEL[q.status] || q.status || 'Saved') + '</span>' +
+      (q.imported ? '<span class="tag imported" title="From the archive: ' +
+        esc(q.sourcePath || q.sourceFile || 'an old SSV file') + '">Imported</span>' : '') +
+      (needsReview(q) ? '<span class="tag review" title="' +
+        esc((q.validationIssues || []).map((i) => i.message).join('\n') ||
+            'Read from the archive without full confidence') + '">' +
+        (q.importStatus === 'conflict' ? 'Conflict' : 'Needs review') + '</span>' : '');
+
+    const grand = docGrand(q);
+    const menuLabel = 'More actions for ' + (num || cust || 'this document');
+
+    return '<tr data-open="' + q.id + '" class="doc-row' +
+             (needsReview(q) ? ' row-review' : '') + '">' +
+      '<td data-c="doc">' + doc + '</td>' +
+      '<td data-c="cust">' + (cust ? esc(cust) : '<span class="muted">No customer name</span>') + '</td>' +
+      '<td data-c="type">' + esc(TYPE_LABEL[t.key] || t.label) + '</td>' +
+      '<td data-c="date">' + esc(homeDate(q.date)) + '</td>' +
+      '<td data-c="amt" class="col-n">' + (grand ? esc(money(grand)) : '') + '</td>' +
+      '<td data-c="marks">' + marks + '</td>' +
+      '<td data-c="act" class="col-a">' +
+        '<button class="icon-btn row-menu-btn" data-menu="' + q.id + '"' +
+          ' aria-haspopup="true" aria-expanded="false" aria-label="' + esc(menuLabel) + '">' +
+          '\u22ef</button>' +
+        '<div class="row-menu" hidden>' +
+          (q.committed && t.key === 'invoice' ? '<button type="button" data-pay="' + q.id + '">Payments\u2026</button>' : '') +
+          (q.committed && (t.key === 'quotation' || t.key === 'proforma_invoice') ? '<button type="button" data-mkinv="' + q.id + '">Make GST invoice</button>' : '') +
+          (q.committed ? '<button type="button" data-wa="' + q.id + '">Send on WhatsApp</button>' : '') +
+          '<button type="button" data-dup="' + q.id + '">Copy to a new document</button>' +
+          '<button type="button" class="danger" data-delq="' + q.id + '">Delete\u2026</button>' +
+        '</div>' +
+      '</td></tr>';
+  }).join('') + moreRow('history', list.length, page.length, 7);
+}
+
+function stat(k, v) {
+  return '<div class="stat"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div></div>';
+}
+
+/* ---------- one row's other actions ----------
+   A menu rather than three buttons on every row: tapping a row opens the document, which is
+   what a person wants nearly every time, and the rest is one press away. The menu lives
+   inside its own row so that what a row can do is described in one place. */
+function closeRowMenus() {
+  /* Every list, not only Documents: Products has row menus too, and only one of them
+     anywhere should ever be open. */
+  $$('.row-menu').forEach((m) => { m.hidden = true; });
+  $$('[data-menu]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+}
+function toggleRowMenu(btn) {
+  const menu = btn.parentNode.querySelector('.row-menu');
+  if (!menu) return;
+  const wasOpen = !menu.hidden;
+  closeRowMenus();
+  if (wasOpen) return;
+  menu.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+  /* Open upwards when there is no room below. The phone's keyboard shrinks the visible area
+     rather than the layout, so the visual viewport is what to measure against. */
+  const r = btn.getBoundingClientRect();
+  const vh = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
+  menu.classList.toggle('up', r.bottom + menu.offsetHeight + 16 > vh);
+  const first = menu.querySelector('button');
+  if (first) first.focus();
+}
+
+function bindHistory() {
+  /* Narrowing a list starts its row count over: a search that matches three documents
+     should show three, not the sixty rows the last search had grown to. */
+  const redraw = () => { resetShown('history'); renderHistory(); };
+  $('histSearch').addEventListener('input', redraw);
+  ['histStatus', 'histType', 'histSource'].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener('change', redraw);
+  });
+  /* Re-ordering is not re-filtering: it keeps however much of the list is on screen. */
+  const sort = $('histSort');
+  if (sort) sort.addEventListener('change', () => renderHistory());
+
+  /* A chip is a way of setting #histType, which stays the one place the type filter lives.
+     The disclosure lives in the same strip, so it is handled here too — delegated, because
+     the strip is re-drawn on every redraw. */
+  const chips = $('histTypeChips');
+  if (chips) chips.addEventListener('click', (e) => {
+    if (e.target.closest('#btnHistMore')) {
+      const box = $('histMoreFilters');
+      box.hidden = !box.hidden;
+      renderHistTypeChips();          /* the caret and aria-expanded follow the panel */
+      return;
+    }
+    const b = e.target.closest('[data-histtype]');
+    if (!b) return;
+    $('histType').value = b.dataset.histtype;
+    redraw();
+  });
+
+  const clearOne = (what) => {
+    if (what === 'search') $('histSearch').value = '';
+    if (what === 'type') $('histType').value = '';
+    if (what === 'status') $('histStatus').value = '';
+    if (what === 'source') $('histSource').value = '';
+    redraw();
+  };
+  const clearAll = () => {
+    $('histSearch').value = '';
+    $('histType').value = '';
+    $('histStatus').value = '';
+    $('histSource').value = '';
+    redraw();
+  };
+  const active = $('histActive');
+  if (active) active.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-clear]');
+    if (chip) return clearOne(chip.dataset.clear);
+    if (e.target.closest('#btnHistClear')) clearAll();
+  });
+  /* the summary line's shortcut to whatever needs looking at */
+  $('histStats').addEventListener('click', (e) => {
+    if (!e.target.closest('#btnHistReview')) return;
+    $('histSource').value = 'review';
+    redraw();
+  });
+
+  $('histBody').addEventListener('click', (e) => {
+    /* Anything inside a row that is itself a control is that control's press, never the
+       row's. Only when the press was on no control does it mean "open this document". */
+    const b = e.target.closest('button');
+    if (b) {
+      if (b.dataset.more) return showMore('history', renderHistory);
+      if (b.dataset.menu) return toggleRowMenu(b);
+      if (b.dataset.open) { closeRowMenus(); return openQuote(b.dataset.open); }
+      if (b.dataset.dup) { closeRowMenus(); return duplicateQuote(b.dataset.dup); }
+      if (b.dataset.pay) { closeRowMenus(); return openPayDialog(b.dataset.pay); }
+      if (b.dataset.mkinv) { closeRowMenus(); return makeInvoiceFrom(b.dataset.mkinv); }
+      if (b.dataset.wa) { closeRowMenus(); const wq = DB.quotes.find((x) => x.id === b.dataset.wa); if (wq) waForDoc(wq); return; }
+      if (b.id === 'btnHistEmptyClear') return clearAll();
+      if (b.id === 'btnHistEmptyNew') { closeRowMenus(); return $('btnNewQuote').click(); }
+      if (b.dataset.delq) {
+        closeRowMenus();
+        const q = DB.quotes.find((x) => x.id === b.dataset.delq);
+        if (!q) return;
+        const label = q.number || (q.sourceFile ? 'the document from ' + q.sourceFile
+                                                : 'this document');
+        /* An imported document is real business history. Nothing about what delete does has
+           changed — but a historical record should not go without being told what it is. */
+        const ask = q.imported
+          ? 'Delete ' + label + '?\n\nThis is a historical document read in from the old SSV ' +
+            'files. Removing it here does not touch the original file, but it cannot be ' +
+            'undone in the app.'
+          : 'Delete ' + label + '? This cannot be undone.';
+        if (!confirm(ask)) return;
+        DB.quotes = DB.quotes.filter((x) => x.id !== b.dataset.delq);
+        removeRec('documents', b.dataset.delq);
+        save();
+        renderHistory();
+        toast('Deleted');
+      }
+      return;
+    }
+    const row = e.target.closest('[data-open]');
+    if (row) { closeRowMenus(); openQuote(row.dataset.open); }
+  });
+
+  /* A menu closes the way every other layer in this application closes: a press outside it,
+     or Escape. */
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.row-menu, [data-menu]')) closeRowMenus();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const open = document.querySelector('.row-menu:not([hidden])');
+    if (!open) return;
+    const btn = open.parentNode.querySelector('[data-menu]');
+    closeRowMenus();
+    if (btn) btn.focus();
+  });
+}
+
+/* ---------------------------------------------------------
+   14. Price list
+   --------------------------------------------------------- */
+const ITEM_FILTERS = [{ v: '', label: 'All' }, { v: 'has', label: 'Has rate' },
+                      { v: 'none', label: 'No saved rate' }];
+
+/* A rate, the way a price list writes one: 178, then 57.90, then 35.4914 — decimals only
+   where there are any, but never a lonely single decimal place, which reads as a typo on a
+   price. money() and fmtPrice() both strip trailing zeros, and they are shared with the
+   printed document, so this stays here and changes nothing that goes out on paper. */
+function rateText(v) {
+  const n = Number(v) || 0;
+  const frac = String(Math.abs(n)).split('.')[1] || '';
+  const dp = frac.length === 0 ? 0 : Math.min(4, Math.max(2, frac.length));
+  const p = Math.abs(n).toFixed(dp).split('.');
+  return DB.settings.currency + (n < 0 ? '-' : '') + groupDigits(p[0]) + (p[1] ? '.' + p[1] : '');
+}
+
+/* When this product was last on a document. The archive filled in no lastUsed at all — not
+   one of the 447 has it — but every learned rate carries the date of the document it came
+   from, so that date is the honest answer rather than a blank. */
+function lastUsedOf(it) {
+  const h = rateHistoryOf(it);
+  return String(it.lastUsed || it.latestRateDate || (h.length ? h[0].date : '') || '');
+}
+
+function itemAnyFilter() {
+  return !!(($('itemSearch').value || '').trim() ||
+            ($('itemRate') && $('itemRate').value) ||
+            ($('itemHsn') && $('itemHsn').value) ||
+            ($('itemUnit') && $('itemUnit').value));
+}
+
+/* The strip: the three states worth filtering by, then the way to the rest. Same shape as
+   the Documents strip, for the same reason — five rows of controls above a list on a phone
+   is four rows of products nobody can see. */
+function renderItemChips() {
+  const box = $('itemChips');
+  if (!box) return;
+  const now = $('itemRate') ? $('itemRate').value : '';
+  const panel = $('itemMoreFilters');
+  const open = !!(panel && !panel.hidden);
+  box.innerHTML = ITEM_FILTERS.map((t) =>
+    '<button type="button" class="chip' + (t.v === now ? ' on' : '') + '"' +
+    ' data-itemrate="' + esc(t.v) + '" aria-pressed="' + (t.v === now ? 'true' : 'false') + '">' +
+    esc(t.label) + '</button>').join('') +
+    '<button type="button" class="chip chip-more" id="btnItemMore"' +
+      ' aria-controls="itemMoreFilters" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+      'More filters<span aria-hidden="true">' + (open ? '\u25b4' : '\u25be') + '</span></button>';
+}
+
+function renderItemActive() {
+  const box = $('itemActive');
+  if (!box) return;
+  const term = ($('itemSearch').value || '').trim();
+  const r = $('itemRate') ? $('itemRate').value : '';
+  const h = $('itemHsn') ? $('itemHsn').value : '';
+  const u = $('itemUnit') ? $('itemUnit').value : '';
+  const bits = [];
+  if (term) bits.push({ what: 'search', text: '\u201c' + term + '\u201d' });
+  if (r) bits.push({ what: 'rate', text: (ITEM_FILTERS.find((x) => x.v === r) || {}).label || r });
+  if (h) bits.push({ what: 'hsn', text: h === '(none)' ? 'No HSN' : 'HSN ' + h });
+  if (u) bits.push({ what: 'unit', text: u === '(none)' ? 'No unit recorded' : u });
+  box.innerHTML = !bits.length ? '' :
+    bits.map((x) => '<button type="button" class="chip chip-clear" data-clear="' + x.what + '"' +
+      ' aria-label="Remove filter: ' + esc(x.text) + '">' + esc(x.text) +
+      '<span aria-hidden="true">\u00d7</span></button>').join('') +
+    '<button type="button" class="btn btn-small" id="btnItemClear">Clear filters</button>';
+}
+
+/* Both facet lists are built from the products themselves, so a filter is never offered for
+   something that would come back empty: the archive has 33 HSN codes and no unit at all, and
+   the Unit filter stays out of the way until a unit has been written down. Rebuilt when the
+   list changes — never on a keystroke. */
+function fillFacet(sel, anyLabel, values, noneLabel) {
+  const el = $(sel);
+  if (!el) return 0;
+  const keep = el.value;
+  el.innerHTML = '<option value="">' + esc(anyLabel) + '</option>' +
+    values.map((v) => '<option value="' + esc(v) + '">' + esc(v) + '</option>').join('') +
+    (noneLabel ? '<option value="(none)">' + esc(noneLabel) + '</option>' : '');
+  el.value = [...el.options].some((o) => o.value === keep) ? keep : '';
+  return values.length;
+}
+function renderItemFacets() {
+  const uniq = (f) => [...new Set(DB.items.map((it) => String(it[f] || '').trim()).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b));
+  const hsns = uniq('hsn');
+  const units = uniq('unit');
+  const someBlankHsn = DB.items.some((it) => !String(it.hsn || '').trim());
+  const someBlankUnit = DB.items.some((it) => !String(it.unit || '').trim());
+  fillFacet('itemHsn', 'Any HSN', hsns, someBlankHsn ? 'No HSN' : null);
+  fillFacet('itemUnit', 'Any unit', units, someBlankUnit ? 'No unit recorded' : null);
+  if ($('itemHsnWrap')) $('itemHsnWrap').hidden = !hsns.length;
+  if ($('itemUnitWrap')) $('itemUnitWrap').hidden = !units.length;
+}
+
+/* What the list is, in order.
+
+   The search is the type-ahead's own — acSearch('item', …) — so "1 1/2" and "1 ½" are the
+   same query, "7208" finds an HSN, "plate" finds the second word of HR PLATE, and 1" BEND is
+   never confused with 1 1/2" BEND. There is no second matching algorithm to drift. */
+function itemMatches() {
+  const term = ($('itemSearch').value || '').trim();
+  const rateF = $('itemRate') ? $('itemRate').value : '';
+  const hsnF = $('itemHsn') ? $('itemHsn').value : '';
+  const unitF = $('itemUnit') ? $('itemUnit').value : '';
+  const mode = $('itemSort') ? $('itemSort').value : 'best';
+
+  let list = term ? acSearch('item', term, DB.items.length) : DB.items.slice();
+
+  if (rateF) list = list.filter((it) => (knownRate(it) != null) === (rateF === 'has'));
+  const field = (it, f) => String(it[f] || '').trim();
+  if (hsnF) list = list.filter((it) => hsnF === '(none)' ? !field(it, 'hsn') : field(it, 'hsn') === hsnF);
+  if (unitF) list = list.filter((it) => unitF === '(none)' ? !field(it, 'unit') : field(it, 'unit') === unitF);
+
+  const byName = (x, y) => String(x.description || '').localeCompare(String(y.description || ''));
+  if (mode === 'name') return list.sort(byName);
+  if (mode === 'rate') {
+    const r = new Map();
+    list.forEach((it) => r.set(it, knownRate(it)));
+    return list.sort((x, y) => (r.get(y) == null ? -1 : r.get(y)) - (r.get(x) == null ? -1 : r.get(x)) ||
+                               byName(x, y));
+  }
+  if (mode === 'used') {
+    const w = new Map();
+    list.forEach((it) => w.set(it, lastUsedOf(it)));
+    return list.sort((x, y) => String(w.get(y)).localeCompare(String(w.get(x))) ||
+                               (num(y.useCount) || 0) - (num(x.useCount) || 0) || byName(x, y));
+  }
+  /* 'best'. With something typed that is the search's own ranking, which already weighs how
+     often and how recently a product was used. With nothing typed there is no query to be
+     relevant to, so it is the same thing the type-ahead would offer first: what he reaches
+     for most, then what was priced most recently. */
+  if (term) return list;
+  return list.sort((x, y) => (num(y.useCount) || 0) - (num(x.useCount) || 0) ||
+                             String(lastUsedOf(y)).localeCompare(String(lastUsedOf(x))) ||
+                             byName(x, y));
+}
+
+function renderItems() {
+  renderItemChips();
+  renderItemActive();
+
+  const list = itemMatches();
+  const all = DB.items.length;
+  const priced = DB.items.filter((it) => knownRate(it) != null).length;
+
+  const counted = list.length === all
+    ? all + (all === 1 ? ' product' : ' products')
+    : list.length + ' of ' + all + ' products';
+  const parts = ['<span>' + esc(counted) + '</span>'];
+  if (priced && ($('itemRate').value !== 'has')) {
+    parts.push('<button type="button" class="link-btn" id="btnItemPriced">' +
+      priced + ' with a saved rate</button>');
+  }
+  $('itemStats').innerHTML = parts.join('<i aria-hidden="true">\u00b7</i>');
+
+  const body = $('itemsBody');
+  if (!list.length) {
+    body.innerHTML = '<tr class="empty-row"><td colspan="8">' + (itemAnyFilter()
+      ? '<div class="empty"><b>No matching products</b>' +
+        '<small>Nothing here matches what is being asked for.</small>' +
+        '<button type="button" class="btn" id="btnItemEmptyClear">Clear filters</button></div>'
+      : '<div class="empty"><b>No products yet</b>' +
+        '<small>The work and materials you quote most often belong here — ' +
+        'once they are, a document is a few presses.</small>' +
+        '<button type="button" class="btn btn-primary" id="btnItemEmptyNew">Add product</button></div>') +
+      '</td></tr>';
+    return;
+  }
+
+  const page = list.slice(0, SHOWN.items);
+  body.innerHTML = page.map((it) => {
+    const desc = String(it.description || '').trim();
+    const hsn = String(it.hsn || '').trim();
+    const unit = String(it.unit || '').trim();
+    const rate = knownRate(it);
+    const hist = rateHistoryOf(it);
+    const when = shortMonth(lastUsedOf(it));
+    const menuLabel = 'More for ' + (desc || 'this product');
+
+    /* A rate is never invented and never shown as zero: 250 of the 447 products came out of
+       the archive without one, and that is a fact about the product, not an error. */
+    const marks = rate == null
+      ? '<span class="pill norate">No saved rate</span>'
+      : '<span class="pill hasrate">Has rate</span>' +
+        (hist.length > 1 ? '<span class="tag rates">' + hist.length + ' saved rates</span>' : '');
+
+    return '<tr data-id="' + it.id + '" data-open="' + it.id + '"' +
+      ' class="prod-row' + (rate == null ? ' no-rate' : '') + '">' +
+      '<td data-c="name"><button class="doc-open' + (desc ? '' : ' no-number') + '" data-open="' + it.id + '"' +
+        (desc ? ' title="' + esc(desc) + '"' : '') + '>' +
+        esc(desc || 'No description') + '</button></td>' +
+      '<td data-c="hsn">' + (hsn ? '<span class="cell-k">HSN</span>' + esc(hsn) : '') + '</td>' +
+      '<td data-c="unit">' + esc(unit) + '</td>' +
+      '<td data-c="rate" class="col-n">' + (rate == null ? '' : esc(rateText(rate))) + '</td>' +
+      '<td data-c="when">' + esc(when) + '</td>' +
+      '<td data-c="rates" class="col-n">' + (hist.length > 1 ? hist.length : '') + '</td>' +
+      '<td data-c="marks">' + marks + '</td>' +
+      '<td data-c="act" class="col-a">' +
+        '<button class="icon-btn row-menu-btn" data-menu="' + it.id + '"' +
+          ' aria-haspopup="true" aria-expanded="false" aria-label="' + esc(menuLabel) + '">' +
+          '\u22ef</button>' +
+        '<div class="row-menu" hidden>' +
+          '<button type="button" data-use="' + it.id + '">Add to the document</button>' +
+          '<button type="button" class="danger" data-delitem="' + it.id + '">Delete\u2026</button>' +
+        '</div>' +
+      '</td></tr>';
+  }).join('') + moreRow('items', list.length, page.length, 8);
+}
+
+/* ---------- one product ----------
+   The details are a dialog rather than a second screen: it is opened from a row, it is closed
+   by the same press the rest of the application's dialogs close with, and the Android back
+   button already treats a dialog as a layer. */
+let PROD_ID = null;
+
+function openProduct(id) {
+  const it = DB.items.find((x) => x.id === id);
+  if (!it) return;
+  PROD_ID = id;
+  closeRowMenus();
+  $('prodTitle').textContent = String(it.description || '').trim() || 'Product';
+  $('prodSub').textContent = it.imported
+    ? 'Read in from the old SSV files' + (it.sourceFile ? ' \u2014 ' + it.sourceFile : '')
+    : 'Added here';
+  const box = $('prodFields');
+  box.querySelector('[data-f="description"]').value = it.description || '';
+  box.querySelector('[data-f="hsn"]').value = it.hsn || '';
+  box.querySelector('[data-f="unit"]').value = it.unit || '';
+  box.querySelector('[data-f="unitPrice"]').value = num(it.unitPrice) ? it.unitPrice : '';
+  box.querySelector('[data-f="taxable"]').checked = it.taxable !== false;
+  renderProdRates(it);
+  $('prodDialog').hidden = false;
+  /* the box, not the first field: focusing a text box on a phone throws the keyboard up
+     over the very rates the user opened this to read */
+  const b = $('prodDialog').querySelector('.modal-box');
+  if (b && b.focus) b.focus();
+}
+
+function closeProduct() {
+  $('prodDialog').hidden = true;
+  PROD_ID = null;
+}
+
+/* Every distinct rate this product has gone out at, newest first, with the document it came
+   from. rateHistoryOf() is the same collapsing the type-ahead uses; nothing stored is
+   changed to show it. */
+function renderProdRates(it) {
+  const hist = rateHistoryOf(it);
+  const rate = knownRate(it);
+  const used = num(it.useCount) || 0;
+
+  /* Said plainly, because a price list rate that is quietly ignored is worse than no field:
+     a learned rate wins over the typed one — see knownRate(). Three facts in one line: there
+     is a learned rate, it is the one documents use, and this field is the fallback. */
+  const learned = it.latestRate != null && num(it.latestRate) > 0;
+  const note = $('prodRateNote');
+  if (learned && num(it.unitPrice) && num(it.unitPrice) !== num(it.latestRate)) {
+    note.textContent = 'Documents use the learned rate, ' + rateText(num(it.latestRate)) +
+      (shortMonth(it.latestRateDate) ? ' (' + shortMonth(it.latestRateDate) + ')' : '') +
+      '. This one is the fallback.';
+    note.hidden = false;
+  } else {
+    note.textContent = '';
+    note.hidden = true;
+  }
+
+  const head = '<div class="prod-rates-head">' +
+    '<div><span class="k">Latest rate</span><span class="v">' +
+      (rate == null ? 'No saved rate' : esc(rateText(rate))) + '</span></div>' +
+    '<div><span class="k">Last used</span><span class="v">' +
+      (shortMonth(lastUsedOf(it)) || 'Not recorded') + '</span></div>' +
+    '<div><span class="k">Used</span><span class="v">' +
+      (used ? used + (used === 1 ? ' time' : ' times') : 'Not recorded') + '</span></div>' +
+    '</div>';
+
+  const aliases = (it.aliases || []).filter(Boolean);
+  const alias = aliases.length
+    ? '<p class="prod-alias">Also matched by: ' + esc(aliases.join(', ')) + '</p>' : '';
+
+  const rates = hist.length
+    ? '<h3>Rate history</h3><ul class="rate-list">' + hist.map((h) =>
+        '<li><b>' + esc(rateText(h.rate)) + '</b>' +
+        '<span>' + esc(homeDate(h.date) || 'date unknown') + '</span>' +
+        (h.source ? '<small title="' + esc(h.source) + '">' + esc(h.source) + '</small>' : '') +
+        '</li>').join('') + '</ul>'
+    : '<h3>Rate history</h3><p class="hint">Nothing yet. A rate is remembered when a ' +
+      'document that uses this product is saved.</p>';
+
+  $('prodRates').innerHTML = head + alias + rates;
+}
+
+function bindItems() {
+  const redrawItems = () => { resetShown('items'); renderItems(); };
+
+  $('itemSearch').addEventListener('input', redrawItems);
+
+  const chips = $('itemChips');
+  if (chips) chips.addEventListener('click', (e) => {
+    if (e.target.closest('#btnItemMore')) {
+      const box = $('itemMoreFilters');
+      box.hidden = !box.hidden;
+      renderItemChips();
+      return;
+    }
+    const b = e.target.closest('[data-itemrate]');
+    if (!b) return;
+    $('itemRate').value = b.dataset.itemrate;
+    redrawItems();
+  });
+
+  ['itemSort', 'itemHsn', 'itemUnit'].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener('change', () => { if (id === 'itemSort') renderItems(); else redrawItems(); });
+  });
+
+  const clearItem = (what) => {
+    if (what === 'search') $('itemSearch').value = '';
+    if (what === 'rate') $('itemRate').value = '';
+    if (what === 'hsn') $('itemHsn').value = '';
+    if (what === 'unit') $('itemUnit').value = '';
+    redrawItems();
+  };
+  const active = $('itemActive');
+  if (active) active.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-clear]');
+    if (chip) return clearItem(chip.dataset.clear);
+    if (e.target.closest('#btnItemClear')) {
+      $('itemSearch').value = '';
+      $('itemRate').value = '';
+      $('itemHsn').value = '';
+      $('itemUnit').value = '';
+      redrawItems();
+    }
+  });
+  const stats = $('itemStats');
+  if (stats) stats.addEventListener('click', (e) => {
+    if (!e.target.closest('#btnItemPriced')) return;
+    $('itemRate').value = 'has';
+    redrawItems();
+  });
+
+  /* Adding a product is what it always was — a real record, created and saved at once, so
+     nothing typed into it can be lost — and then its details open on top of the list. */
+  $('btnAddItem').addEventListener('click', () => {
+    const fresh = blankItem();
+    DB.items.unshift(fresh);
+    touchProduct(fresh.id);
+    acInvalidate();
+    save();
+    $('itemSearch').value = '';
+    $('itemRate').value = '';
+    renderItemFacets();
+    redrawItems();
+    refreshPickers();
+    openProduct(fresh.id);
+  });
+
+  const body = $('itemsBody');
+  body.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (b) {
+      if (b.dataset.more) return showMore('items', renderItems);
+      if (b.dataset.menu) return toggleRowMenu(b);
+      if (b.dataset.open) { closeRowMenus(); return openProduct(b.dataset.open); }
+      if (b.id === 'btnItemEmptyClear') {
+        closeRowMenus();
+        $('itemSearch').value = ''; $('itemRate').value = '';
+        $('itemHsn').value = ''; $('itemUnit').value = '';
+        return redrawItems();
+      }
+      if (b.id === 'btnItemEmptyNew') { closeRowMenus(); return $('btnAddItem').click(); }
+      if (b.dataset.use) {
+        closeRowMenus();
+        const it = DB.items.find((x) => x.id === b.dataset.use);
+        if (it) { addItemLine(it); showView('editor'); toast('Added to the document'); }
+        return;
+      }
+      if (b.dataset.delitem) { closeRowMenus(); return deleteProduct(b.dataset.delitem); }
+      return;
+    }
+    const row = e.target.closest('[data-open]');
+    if (row) { closeRowMenus(); openProduct(row.dataset.open); }
+  });
+
+  /* ---- the details dialog ---- */
+  $('prodClose').addEventListener('click', closeProduct);
+  $('prodDialog').addEventListener('click', (e) => {
+    if (e.target === $('prodDialog')) closeProduct();      /* the backdrop */
+  });
+  /* Escape closes it, the way the rest of the application's layers close. On the phone the
+     system back button does the same thing, through the shell's dialog layer. */
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('prodDialog').hidden) closeProduct();
+  });
+
+  /* The record's own fields, saved as they are typed — the same path, in the same order,
+     that the price list has used since Phase 4: the product is stamped, the type-ahead index
+     is dropped, the write is queued and the pickers are refreshed. */
+  const fields = $('prodFields');
+  const writeField = (el) => {
+    const f = el.dataset.f;
+    if (!f || !PROD_ID) return;
+    const it = DB.items.find((x) => x.id === PROD_ID);
+    if (!it) return;
+    it[f] = f === 'unitPrice' ? num(el.value) : (f === 'taxable' ? el.checked : el.value);
+    touchProduct(it.id);
+    acInvalidate();
+    saveSoon();
+    refreshPickers();
+    if (f === 'description') $('prodTitle').textContent = String(it.description || '').trim() || 'Product';
+    if (f === 'unitPrice' || f === 'hsn' || f === 'unit') renderItemFacets();
+    renderProdRates(it);
+    renderItems();
+  };
+  fields.addEventListener('input', (e) => { if (e.target.dataset.f) writeField(e.target); });
+  fields.addEventListener('change', (e) => {
+    if (e.target.dataset.f !== 'taxable') return;
+    writeField(e.target);
+    save();
+  });
+
+  $('prodUse').addEventListener('click', () => {
+    const it = DB.items.find((x) => x.id === PROD_ID);
+    if (!it) return;
+    closeProduct();
+    addItemLine(it);
+    showView('editor');
+    toast('Added to the document');
+  });
+  $('prodDelete').addEventListener('click', () => deleteProduct(PROD_ID));
+}
+
+/* One product, said out loud before it goes. What is lost is what is worth naming: the rates
+   it has been sold at and the fact that it came out of the old files. Nothing is normalised,
+   merged or tidied here — only what was asked for is removed. */
+function deleteProduct(id) {
+  const it = DB.items.find((x) => x.id === id);
+  if (!it) return;
+  const label = String(it.description || '').trim() || 'this product';
+  const hist = rateHistoryOf(it);
+  const bits = [];
+  if (hist.length) bits.push(hist.length + (hist.length === 1 ? ' saved rate' : ' saved rates'));
+  if (num(it.useCount)) bits.push('used ' + num(it.useCount) +
+    (num(it.useCount) === 1 ? ' time' : ' times'));
+  const ask = 'Delete ' + label + '?\n\n' +
+    (bits.length ? 'It has ' + bits.join(' and ') + '. ' : '') +
+    (it.imported
+      ? 'It came in from the old SSV files. Removing it here does not touch the original ' +
+        'file, but it cannot be undone in the app.'
+      : 'This cannot be undone.');
+  if (!confirm(ask)) return;
+  DB.items = DB.items.filter((x) => x.id !== id);
+  removeRec('products', id);
+  acInvalidate();
+  save();
+  if (PROD_ID === id) closeProduct();
+  renderItemFacets();
+  renderItems();
+  refreshPickers();
+  toast('Deleted');
+}
+
+/* ---------------------------------------------------------
+   15. Customers
+   --------------------------------------------------------- */
+function renderCustomers() {
+  const term = ($('custSearch').value || '').toLowerCase().trim();
+  const list = DB.customers.filter((c) => !term ||
+    PARTY_FIELDS.map((f) => c[f]).filter(Boolean).join(' ').toLowerCase().includes(term));
+
+  const grid = $('custGrid');
+  if (!list.length) {
+    grid.innerHTML = '<p class="hint">' +
+      (DB.customers.length ? 'Nothing matches that search.' : 'No customers saved yet.') + '</p>';
+    return;
+  }
+
+  const page = list.slice(0, SHOWN.customers);
+  grid.innerHTML = page.map((c) => {
+    const lines = [c.address, c.pin && 'Pin : ' + c.pin, c.state && 'State : ' + c.state,
+                   c.phone && 'Cell : ' + c.phone, c.gstin && 'GSTIN:' + c.gstin].filter(Boolean).join('\n');
+    const count = DB.quotes.filter((q) => q.customerId === c.id).length;
+    return '<div class="cust-card" data-id="' + c.id + '">' +
+      '<h3>' + esc(c.name || '(no name)') + '</h3>' +
+      '<p>' + esc(lines) + '</p>' +
+      (count ? '<p style="margin-top:6px;color:#8b94a3">' + count + ' document' + (count > 1 ? 's' : '') + '</p>' : '') +
+      '<div class="cust-actions">' +
+        '<button class="btn btn-small btn-primary" data-newfor="' + c.id + '">New document</button>' +
+        '<button class="btn btn-small" data-editc="' + c.id + '">Edit</button>' +
+        '<button class="btn btn-small btn-danger-ghost" data-delc="' + c.id + '">Delete</button>' +
+      '</div></div>';
+  }).join('') + moreRow('customers', list.length, page.length, 0);
+}
+
+const CUST_PROMPTS = [
+  ['name', 'Customer name:'],
+  ['address', 'Address (commas become new lines):'],
+  ['pin', 'Pin:'],
+  ['state', 'State:'],
+  ['phone', 'Cell:'],
+  ['gstin', 'GSTIN:']
+];
+
+function editCustomerDialog(c) {
+  const next = {};
+  for (const [f, label] of CUST_PROMPTS) {
+    const cur = f === 'address' ? String(c.address || '').replace(/\n/g, ', ') : (c[f] || '');
+    const v = prompt(label, cur);
+    if (v === null) return false;
+    next[f] = f === 'address'
+      ? v.split(',').map((x) => x.trim()).filter(Boolean).join('\n')
+      : v.trim();
+  }
+  Object.assign(c, next);
+  touchCustomer(c.id);
+  acInvalidate();
+  save();
+  renderCustomers();
+  refreshPickers();
+  return true;
+}
+
+function bindCustomers() {
+  $('custSearch').addEventListener('input', () => { resetShown('customers'); renderCustomers(); });
+  $('btnAddCustomer').addEventListener('click', () => {
+    const c = blankCustomer();
+    DB.customers.push(c);
+    const kept = editCustomerDialog(c);
+    if (!kept || !c.name) {
+      DB.customers = DB.customers.filter((x) => x.id !== c.id);
+      removeRec('customers', c.id);
+      save();
+      renderCustomers();
+    }
+  });
+  $('custGrid').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.more) return showMore('customers', renderCustomers);
+    const id = b.dataset.editc || b.dataset.delc || b.dataset.newfor;
+    const c = DB.customers.find((x) => x.id === id);
+    if (!c) return;
+
+    if (b.dataset.editc) editCustomerDialog(c);
+    else if (b.dataset.delc) {
+      if (confirm('Delete “' + c.name + '”? Saved documents keep their own copy of the address.')) {
+        DB.customers = DB.customers.filter((x) => x.id !== id);
+        removeRec('customers', id);
+        acInvalidate();
+        save();
+        renderCustomers();
+        refreshPickers();
+      }
+    } else if (b.dataset.newfor) {
+      Q = newQuote();
+      Q.customerId = c.id;
+      PARTY_FIELDS.forEach((f) => { Q.customer[f] = c[f] || ''; });
+      fillEditor();
+      showView('editor');
+    }
+  });
+}
+
+function refreshPickers() {
+  const cp = $('q_customerPicker'), keep = cp.value;
+  cp.innerHTML = '<option value="">— pick a saved customer —</option>' +
+    DB.customers.slice().sort((a, b) => String(a.name).localeCompare(String(b.name)))
+      .map((c) => '<option value="' + c.id + '">' + esc(c.name || '(no name)') + '</option>').join('');
+  cp.value = keep;
+
+  $('itemPicker').innerHTML = '<option value="">— add from price list —</option>' +
+    DB.items.slice().sort((a, b) => String(a.description).localeCompare(String(b.description)))
+      .map((it) => '<option value="' + it.id + '">' +
+        esc((it.description || '(untitled)') + '  ' + DB.settings.currency + fmtPrice(it.unitPrice) +
+            (it.unit ? ' / ' + it.unit : '')) + '</option>').join('');
+}
+
+/* ---------------------------------------------------------
+   16. Settings
+   --------------------------------------------------------- */
+const SET_MAP = {
+  s_brandLines: ['brandLines'],
+  s_coName: ['company', 'name'], s_coAddress: ['company', 'address'],
+  s_coBranch: ['company', 'branchAddress'], s_coEmail: ['company', 'email'],
+  s_coPhone: ['company', 'phone'], s_coGst: ['company', 'gst'], s_coIec: ['company', 'iec'],
+  s_fromName: ['company', 'fromName'], s_fromAddress: ['company', 'fromAddress'],
+  s_contactPerson: ['company', 'contactPerson'], s_contactMobile: ['company', 'contactMobile'],
+  s_contactEmail: ['company', 'contactEmail'],
+
+  s_colBrand: ['colors', 'brand'], s_colAccent: ['colors', 'accent'], s_colTitle: ['colors', 'title'],
+  s_logoHeight: ['logoHeightMm', null, 'num'],
+  s_docFont: ['docFontPt', null, 'num'],
+
+  s_docTitle: ['docTitle'], s_numFormat: ['numberFormat'], s_prefix: ['prefix'],
+  s_nextSeq: ['nextSeq', null, 'num'], s_pad: ['pad', null, 'num'],
+  s_newDocDefault: ['newDocDefault'], s_descHeadingC: ['descHeadingC'],
+
+  s_currency: ['currency'], s_currencyCode: ['currencyCode'], s_grouping: ['grouping'],
+  s_validDays: ['validDays', null, 'num'],
+  s_tax1On: ['tax1', 'on', 'bool'], s_tax1Label: ['tax1', 'label'], s_tax1Rate: ['tax1', 'rate', 'num'],
+  s_tax2On: ['tax2', 'on', 'bool'], s_tax2Label: ['tax2', 'label'], s_tax2Rate: ['tax2', 'rate', 'num'],
+  s_roundTotal: ['roundGrandTotal', null, 'bool'],
+  s_showWords: ['showAmountWords', null, 'bool'],
+  s_wordsCurrency: ['wordsCurrency'], s_wordsSuffix: ['wordsSuffix'],
+
+  s_terms: ['terms'],
+
+  s_showBank: ['showBank', null, 'bool'],
+  s_bankName: ['bank', 'name'], s_bankAccName: ['bank', 'accName'],
+  s_bankAccNo: ['bank', 'accNo'], s_bankIfsc: ['bank', 'ifsc'], s_bankExtra: ['bank', 'extra'],
+
+  s_showSign: ['showSign', null, 'bool'], s_signFor: ['signFor'],
+  s_signName: ['signName'], s_signRole: ['signRole'],
+  s_signWidth: ['signWidthMm', null, 'num'], s_eoe: ['eoe']
+};
+
+const getSet = (p) => (p[1] ? DB.settings[p[0]][p[1]] : DB.settings[p[0]]);
+const setSet = (p, v) => { if (p[1]) DB.settings[p[0]][p[1]] = v; else DB.settings[p[0]] = v; };
+
+function fillSettings() {
+  Object.keys(SET_MAP).forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    const v = getSet(SET_MAP[id]);
+    if (el.type === 'checkbox') el.checked = !!v;
+    else el.value = v == null ? '' : v;
+  });
+  renderImgPreview('logoPreview', DB.settings.logoDataUrl, 'No logo');
+  renderImgPreview('signPreview', DB.settings.signatureDataUrl, 'No signature');
+  fillSeries();
+  renderDeviceCard();
+}
+
+/* ---- one counter per document type ----
+   Nested two deep (settings.series.invoice.prefix), which SET_MAP does not reach, so
+   these few fields are wired by hand rather than by deepening the map for four rows. */
+function seriesInputs(key) {
+  return { prefix: $('s_ser_' + key + '_prefix'), seq: $('s_ser_' + key + '_seq') };
+}
+
+function fillSeries() {
+  SERIES_KEYS.forEach((key) => {
+    const S = seriesFor(key), el = seriesInputs(key);
+    if (el.prefix) el.prefix.value = S.prefix || '';
+    if (el.seq) el.seq.value = S.nextSeq == null ? 1 : S.nextSeq;
+  });
+  const prev = $('seriesPreview');
+  if (prev) {
+    prev.innerHTML = SERIES_KEYS.map((key) =>
+      '<span><b>' + esc(TEMPLATES[LAYOUT_IDS.filter((id) => TEMPLATES[id].key === key)[0]].label) +
+      '</b> ' + esc(nextNumber(todayISO(), key)) + '</span>').join('');
+  }
+}
+
+function bindSeries() {
+  SERIES_KEYS.forEach((key) => {
+    const el = seriesInputs(key);
+    ['prefix', 'seq'].forEach((f) => {
+      if (!el[f]) return;
+      el[f].addEventListener('input', () => {
+        const S = DB.settings.series[key];
+        if (f === 'prefix') S.prefix = el.prefix.value;
+        else S.nextSeq = Math.max(1, num(el.seq.value) || 1);
+        touchSettings();
+        saveSoon();
+        fillSeries();
+      });
+    });
+  });
+}
+
+function bindSettings() {
+  Object.keys(SET_MAP).forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    const path = SET_MAP[id], kind = path[2];
+    el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => {
+      let v = el.type === 'checkbox' ? el.checked : el.value;
+      if (kind === 'num') v = num(v);
+      setSet(path, v);
+      touchSettings();
+      saveSoon();
+      renderDocSoon();
+      if (id === 's_currency' || id === 's_grouping') { refreshPickers(); refresh(); }
+    });
+  });
+
+  bindSeries();
+  bindDevice();
+  /* no logo picker: the logo is fixed and built in (see normaliseDB) */
+  bindImagePicker('btnSignPick', 'signFile', 'btnSignClear', 'signPreview', 'signatureDataUrl', 'No signature');
+
+  $('btnExport').addEventListener('click', exportBackup);
+  bindCloud();
+  $('btnImport').addEventListener('click', pickBackup);
+  $('importFile').addEventListener('change', importBackup);
+  $('btnExportCsv').addEventListener('click', exportCsv);
+  $('btnWipe').addEventListener('click', () => {
+    if (!confirm('Erase ALL data — settings, customers, price list and every document?')) return;
+    if (!confirm('Really erase everything? Take a backup first if you are not sure.')) return;
+    /* The old localStorage database is deliberately LEFT ALONE — it is the rollback for
+       the move to IndexedDB, and removing it is not this button's job. The migrated flag
+       survives too, so the next launch honours the erase instead of restoring everything
+       from the very database this was meant to clear. */
+    SSVStore.clearAll().then(() => location.reload(), () => location.reload());
+  });
+}
+
+/* The name is the only part of the identity a person may change. The id is not editable
+   and the role comes from the build: a phone that could call itself a PC would be a way
+   of turning the invoice restriction off by accident. */
+function bindDevice() {
+  const el = $('s_deviceLabel');
+  if (!el) return;
+  el.addEventListener('input', () => {
+    if (!DEVICE) return;
+    DEVICE.deviceLabel = el.value;
+    saveDeviceSoon();
+    renderDeviceCard();
+  });
+}
+const saveDeviceSoon = debounce(saveDevice, 350);
+
+function bindImagePicker(btnId, fileId, clearId, previewId, key, emptyText) {
+  $(btnId).addEventListener('click', () => $(fileId).click());
+  $(fileId).addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    if (f.size > 1.5 * 1024 * 1024) { toast('Please use an image under 1.5 MB', true); return; }
+    const r = new FileReader();
+    r.onload = () => {
+      DB.settings[key] = r.result;
+      touchSettings();
+      save();
+      renderImgPreview(previewId, r.result, emptyText);
+      renderDocument();
+      toast('Image updated');
+    };
+    r.readAsDataURL(f);
+  });
+  $(clearId).addEventListener('click', () => {
+    DB.settings[key] = '';
+    touchSettings();
+    save();
+    renderImgPreview(previewId, '', emptyText);
+    renderDocument();
+  });
+}
+
+function renderImgPreview(id, dataUrl, emptyText) {
+  $(id).innerHTML = dataUrl ? '<img src="' + dataUrl + '" alt="">' : '<span>' + esc(emptyText) + '</span>';
+}
+
+function renderStorageInfo() {
+  const el = $('storageInfo');
+  if (!el) return;
+  const size = new Blob([JSON.stringify(DB)]).size;
+  const where = SSVStore.describe();
+  el.textContent =
+    DB.quotes.length + ' documents · ' + DB.customers.length + ' customers · ' +
+    DB.items.length + ' price list items · ' + (size / 1024).toFixed(0) + ' KB in ' + where;
+  renderMigrationNote();
+}
+
+/* ---------- the device card ----------
+   Small on purpose. What it has to answer is: which installation is this, what does it
+   make, and is any of that going to cause two documents to share a number. */
+function renderDeviceCard() {
+  const box = $('deviceInfo');
+  if (!box) return;
+  const label = $('s_deviceLabel');
+  if (label && DEVICE && label.value !== DEVICE.deviceLabel) label.value = DEVICE.deviceLabel || '';
+
+  const bits = [
+    '<b>' + esc(DEVICE_ROLES[deviceRole()] || deviceRole()) + '</b>',
+    'id <code>' + esc(deviceId()) + '</code>',
+    DEVICE && DEVICE.createdAt ? 'first used ' + esc(String(DEVICE.createdAt).slice(0, 10)) : ''
+  ].filter(Boolean);
+  box.innerHTML = bits.join(' · ') +
+    (DEVICE_EPHEMERAL
+      ? '<br><b>This id will not survive closing the page</b>, because this browser is ' +
+        'not storing anything. Everything else on this screen already says so.'
+      : '') +
+    (DEVICE && DEVICE.idSource === 'Math.random'
+      ? '<br>Generated without this browser\'s random-number service, which is weaker ' +
+        'than usual — worth knowing if two devices ever appear to share an id.'
+      : '');
+
+  /* What this device issues, and the two-device question answered honestly. */
+  const n = $('deviceNumbering');
+  if (n) {
+    const makes = issuableLayouts().map((id) => TEMPLATES[id].label);
+    const not = LAYOUT_IDS.filter((id) => !canIssueLayout(id)).map((id) => TEMPLATES[id].label);
+    const shared = SERIES_KEYS.map(numberingSafety).filter((s) => !s.safeWhenShared);
+    const marked = SERIES_KEYS.filter(deviceScopedType);
+    const pfx = marked.length ? (seriesFor(marked[0]) || {}).prefix || '' : '';
+    const mk = marked.length ? deviceMarker(marked[0]) : '';
+    n.innerHTML =
+      'Makes: <b>' + esc(makes.join(', ')) + '</b>' +
+      (not.length ? ' · does not make: <b>' + esc(not.join(', ')) + '</b>' : '') +
+      '<br>Numbering: <b>' + esc(numberingStrategy()) + '</b> — ' +
+      (marked.length
+        ? esc(marked.map(seriesLabel).join(', ').toLowerCase()) + ' numbers carry a marker ' +
+          'for the device that issued them, so this device and the other cannot hand out ' +
+          'the same number even with no signal between them. This device writes them ' +
+          (mk ? 'as <b>' + esc(pfx + mk) + '/…</b>'
+              : 'plain (<b>' + esc(pfx) + '/…</b>) and the phone adds <b>' +
+                esc(DEVICE_MARKERS.phone) + '</b>') +
+          '. Invoices stay out of it: <b>' + esc(seriesFor('invoice').prefix) + '/</b> is the ' +
+          esc(issuersOf('invoice').map((r) => DEVICE_ROLES[r] || r).join('/') || DEVICE_ROLES.pc) +
+          '’s alone, on one counter, unchanged.'
+        : 'one counter per document type on one device.') +
+      (shared.length
+        ? '<br>Still to settle: ' + esc(shared.map((s) => seriesLabel(s.key)).join(', ').toLowerCase()) +
+          ' — both devices may issue them and they share one counter, which would repeat ' +
+          'itself once the two databases are joined.'
+        : '');
+  }
+
+  /* Restored data, and the one thing the user needs to know about it. */
+  const o = $('deviceOrigin');
+  if (!o) return;
+  if (!DEVICE || !DEVICE.dataOrigin) { o.hidden = true; return; }
+  const d = DEVICE.dataOrigin;
+  o.hidden = false;
+  o.className = 'migration-note ok';
+  o.innerHTML = 'This data was restored from a backup made on ' +
+    (d.deviceLabel ? '<b>' + esc(d.deviceLabel) + '</b>' : 'another device') +
+    (d.deviceId ? ' (<code>' + esc(shortId(d.deviceId)) + '</code>)' : ' that did not say which') +
+    (d.exportedAt ? ' on ' + esc(d.exportedAt.slice(0, 10)) : '') +
+    '. This device kept its own identity (<code>' + esc(shortId(deviceId())) +
+    '</code>), so the two can still be told apart.' +
+    (canIssue('invoice')
+      ? ' The invoice counter came with the data — check <b>Number series</b> before ' +
+        'issuing, if the other device has issued any since.'
+      : '');
+}
+
+/* The one-way move, reported where the user can see whether it went well. Shown once
+   after it happens, and until it is fixed if it did not. */
+function renderMigrationNote() {
+  const box = $('migrationInfo');
+  if (!box) return;
+  if (MIGRATION_FAILED) {
+    box.hidden = false;
+    box.className = 'migration-note bad';
+    box.innerHTML = '<b>The move to the new storage did not finish.</b> Nothing was lost — ' +
+      'the app is still running on the old database, exactly as before. It stopped at ' +
+      '<b>' + esc(MIGRATION_FAILED.stage) + '</b>: ' +
+      esc(MIGRATION_FAILED.problems.join('; ')) +
+      ' <button class="btn btn-small" id="btnRetryMigration">Try again</button>';
+    const b = $('btnRetryMigration');
+    if (b) b.addEventListener('click', retryMigration);
+  } else if (MIGRATION) {
+    box.hidden = false;
+    box.className = 'migration-note ok';
+    box.textContent = 'Moved to IndexedDB on ' + MIGRATION.at.slice(0, 10) + ': ' +
+      MIGRATION.counts.documents + ' documents, ' + MIGRATION.counts.products +
+      ' products, ' + MIGRATION.counts.customers + ' customers, read back and verified ' +
+      'identical (' + MIGRATION.before.hash + ') in ' + MIGRATION.ms + ' ms. The old ' +
+      'database is still in place and untouched.';
+  } else {
+    box.hidden = true;
+  }
+}
+
+/** Offered after a migration that did not verify. The same code path, from the top. */
+async function retryMigration() {
+  toast('Trying again…');
+  const report = await SSVStore.migrateFromLegacy();
+  if (!report.ok) {
+    MIGRATION_FAILED = report;
+    renderMigrationNote();
+    toast('Still not able to move the data — nothing was changed', true);
+    return;
+  }
+  MIGRATION_FAILED = null;
+  MIGRATION = report;
+  DB = mergeDefaults(await SSVStore.loadAll(), defaultDB());
+  normaliseDB();
+  acInvalidate();
+  await refreshImportBackupFlag();
+  Q = DB.working ? mergeDefaults(DB.working, newQuote()) : newQuote();
+  fillSettings(); refreshPickers(); fillEditor(); renderStorageInfo();
+  toast('Moved to the new storage');
+}
+
+/* ---------------------------------------------------------
+   17. Backup / restore / CSV
+   --------------------------------------------------------- */
+function download(filename, text, mime) {
+  const blob = new Blob([text], { type: (mime || 'application/json') + ';charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+
+/**
+ * What goes in a backup file, and what deliberately does not.
+ *
+ * Out: _meta. It is this installation's own bookkeeping — the pre-migration snapshot,
+ * the pre-import snapshot, the schema record — which describes the STORE rather than
+ * the business, runs to a megabyte or two of it, and would be actively wrong to restore
+ * onto another machine as if it were that machine's history.
+ *
+ * Out: the device identity, which is not in DB at all. See section 2c: a backup that
+ * carried the identity would make the restoring device a second copy of this one.
+ *
+ * In: a small note saying where the file came from, which is what lets the restoring
+ * installation say "this data was made somewhere else" while keeping its own id. The
+ * note is a random identifier and a name the user chose; there is nothing in it about
+ * the machine or the person.
+ *
+ * The business data itself keeps exactly the shape it has always had, so a backup from
+ * before this phase restores unchanged and a backup taken now can be read by anything
+ * that could read the old ones.
+ */
+function backupPayload() {
+  const out = {};
+  Object.keys(DB).forEach((k) => { if (k !== '_meta') out[k] = DB[k]; });
+  out._export = {
+    at: new Date().toISOString(),
+    app: 'SSV quotations',
+    device: DEVICE ? { deviceId: DEVICE.deviceId, deviceLabel: DEVICE.deviceLabel,
+                       deviceRole: DEVICE.deviceRole } : null
+  };
+  return out;
+}
+
+/* ---------- the desktop build ----------
+   Running inside the Windows application, a backup should go where the user puts it,
+   through the Save dialog every other program uses — not into the Downloads folder by
+   way of a blob the browser invents a name for. The shell provides exactly two native
+   things for that, and this is the only part of the app that knows they exist.
+
+   Everything below falls back to the browser behaviour when they are absent, which is
+   what keeps quotation.html and the phone file working untouched. */
+const desktop = () => {
+  const t = typeof window !== 'undefined' && window.__TAURI__;
+  return t && t.core && typeof t.core.invoke === 'function' ? t.core : null;
+};
+
+/* ---------- the Android build ----------
+   The same problem again, with a different answer. A phone has no Downloads folder the
+   user can find and no Save dialog: an <a download> in an Android WebView either does
+   nothing or drops the file somewhere unreachable. What a phone does have is the share
+   sheet, which is how everything else on the device hands a file to Drive, WhatsApp or
+   Files — so the backup is written into the app's own cache, where no storage permission
+   is needed and nothing else can read it, and then offered through that sheet.
+
+   Restore needs nothing here: the file input the browser already uses opens the Android
+   file chooser by itself.
+
+   Absent — in quotation.html, in the phone HTML opened from Files, in the Windows app —
+   this is never reached and nothing changes. */
+const mobile = () => {
+  const c = typeof window !== 'undefined' && window.Capacitor;
+  if (!c || typeof c.isNativePlatform !== 'function' || !c.isNativePlatform()) return null;
+  const p = c.Plugins;
+  return p && p.Filesystem && p.Share ? p : null;
+};
+
+/** Writes the backup where the phone can share it from, then opens the share sheet. */
+function saveBackupOnPhone(P, name, json) {
+  /* CACHE, not the private data directory: the share sheet can only hand out a file the
+     platform's file provider can see, and the cache is the documented place for one.
+     Android clears it when space is needed, which is correct — the copy that matters is
+     the one the user has just filed somewhere themselves. */
+  P.Filesystem.writeFile({ path: name, data: json, directory: 'CACHE', encoding: 'utf8' })
+    .then((res) => P.Share.share({
+      title: 'SSV backup', text: name, url: res.uri, dialogTitle: 'Save the backup'
+    }).then(
+      () => toast('Backup ' + name + ' saved'),
+      /* the sheet being dismissed is not a failure, and the file is still written */
+      () => toast('Backup ready as ' + name)
+    ))
+    .catch((e) => toast('Could not make the backup: ' + ((e && e.message) || e), true));
+}
+
+/** @param name optional file name — the merge uses it to mark its pre-merge backup. */
+function exportBackup(name) {
+  name = typeof name === 'string' && name ? name : 'ssv-backup-' + todayISO() + '.json';
+  const json = JSON.stringify(backupPayload(), null, 2);
+  const phone = mobile();
+  if (phone) { saveBackupOnPhone(phone, name, json); return; }
+  const app = desktop();
+  if (!app) {
+    download(name, json);
+    toast('Backup downloaded');
+    return;
+  }
+  app.invoke('save_backup', { name: name, contents: json }).then((where) => {
+    /* null means the dialog was closed without choosing, which is not a failure and
+       must not be reported as one. */
+    if (where) toast('Backup saved to ' + where);
+  }, (e) => toast('Could not save the backup: ' + e, true));
+}
+
+/* ---------------------------------------------------------
+   17a-cloud. Cloud backup  (Step 1 of the online version, 2026-11-13)
+
+   A copy of the data in Supabase, taken a few seconds after every save. What is sent is
+   backupPayload() — byte for byte what "Download backup (.json)" writes — so a cloud
+   backup restores through the same applyBackup() as a file, and the printed formats
+   cannot be affected: nothing here reads or changes a template.
+
+   Who may use it is decided in the database, not here (supabase/schema.sql): sign-up is
+   off, and only the email addresses in allowed_users can add or read backups. Nothing
+   can delete or change a backup from the app.
+
+   Talks to Supabase over plain fetch() (its documented REST endpoints), so the app keeps
+   working as one offline file with no library to load. Nothing here runs until someone
+   signs in; until then the app behaves exactly as before.
+
+   Kept on this device only, in localStorage under its own keys (never inside a backup):
+   the project address and public key, the sign-in session, and the fingerprint of the
+   last upload. The old database keys are not touched.
+   --------------------------------------------------------- */
+
+/* Filled in once the Supabase project exists. The anon key is a PUBLIC key: it only
+   identifies the project, and every permission is enforced by the database. Never put
+   the service_role key here. Settings → Cloud backup can override these per device. */
+/* SSV's own Supabase project (Mumbai). The anon key is public by design and safe here; the
+   service_role key must never be put in this file. */
+const CLOUD_DEFAULT = { url: 'https://obilpqktsamyjyynnvdj.supabase.co', anonKey: 'sb_publishable_0aGLjOqFYzGDE5APJQnEqA_q-qvubRo' };
+
+const CLOUD_CFG_KEY = 'ssv.cloud.config';
+const CLOUD_SES_KEY = 'ssv.cloud.session';
+const CLOUD_HASH_KEY = 'ssv.cloud.lastHash';
+const CLOUD_QUIET_MS = 4000;      /* wait this long after the last save … */
+const CLOUD_MAX_WAIT_MS = 60000;  /* … but never longer than this while edits keep coming */
+const CLOUD_RETRY_MS = 60000;
+
+let cloudTimer = 0, cloudFirstAsk = 0, cloudBusy = false, cloudAgain = false;
+const CLOUD = { status: 'off', at: null, docs: null, error: '' };
+
+function cloudLsGet(k) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : null; } catch (e) { return null; } }
+function cloudLsSet(k, v) {
+  try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* not kept */ }
+}
+
+function cloudConfig() {
+  const saved = cloudLsGet(CLOUD_CFG_KEY);
+  const c = saved && saved.url ? saved : CLOUD_DEFAULT;
+  return { url: String(c.url || '').trim().replace(/\/+$/, ''), anonKey: String(c.anonKey || '').trim() };
+}
+function cloudConfigured() {
+  const c = cloudConfig();
+  return /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(c.url) && c.anonKey.length > 20;
+}
+const cloudSession = () => cloudLsGet(CLOUD_SES_KEY);
+const cloudReady = () => typeof fetch === 'function' && cloudConfigured() && !!cloudSession();
+
+/** One request to Supabase. Throws an Error carrying the server's own message. */
+function cloudFetch(path, opts, token) {
+  const c = cloudConfig();
+  const headers = Object.assign({ apikey: c.anonKey, 'Content-Type': 'application/json' }, (opts && opts.headers) || {});
+  if (token) headers.Authorization = 'Bearer ' + token;
+  return fetch(c.url + path, Object.assign({}, opts, { headers })).then((r) => r.text().then((text) => {
+    let body = null;
+    try { body = text ? JSON.parse(text) : null; } catch (e) { body = text; }
+    if (!r.ok) {
+      const msg = (body && typeof body === 'object' &&
+        (body.msg || body.message || body.error_description || body.error)) || ('HTTP ' + r.status);
+      const err = new Error(msg); err.status = r.status; throw err;
+    }
+    return body;
+  }));
+}
+
+function cloudKeepSession(s) {
+  cloudLsSet(CLOUD_SES_KEY, {
+    access: s.access_token, refresh: s.refresh_token,
+    expiresAt: Date.now() + (Number(s.expires_in) || 3600) * 1000,
+    email: (s.user && s.user.email) || (cloudSession() || {}).email || ''
+  });
+}
+
+/* ---- signing in: email + password (set by the owner in Supabase → Authentication → Users),
+   or an emailed code once custom SMTP is set up ---- */
+function cloudSignInPassword(email, password) {
+  return cloudFetch('/auth/v1/token?grant_type=password', { method: 'POST', body: JSON.stringify({ email: email, password: password }) })
+    .then((s) => { cloudKeepSession(s); });
+}
+/* ---- signing in: an emailed 6-digit code ---- */
+function cloudSendCode(email) {
+  /* create_user:false — an address that is not already a user gets nothing */
+  return cloudFetch('/auth/v1/otp', { method: 'POST', body: JSON.stringify({ email: email, create_user: false }) });
+}
+function cloudVerifyCode(email, code) {
+  return cloudFetch('/auth/v1/verify', { method: 'POST', body: JSON.stringify({ type: 'email', email: email, token: code }) })
+    .then((s) => { cloudKeepSession(s); });
+}
+/** A valid access token, refreshed when it is about to run out. Signs out if refresh is refused. */
+function cloudToken() {
+  const s = cloudSession();
+  if (!s) return Promise.reject(new Error('Not signed in'));
+  if (s.expiresAt - 60000 > Date.now()) return Promise.resolve(s.access);
+  return cloudFetch('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: JSON.stringify({ refresh_token: s.refresh }) })
+    .then((n) => { cloudKeepSession(n); return n.access_token; })
+    .catch((e) => {
+      if (e.status === 400 || e.status === 401) { cloudLsSet(CLOUD_SES_KEY, null); cloudSet('signedout', 'Signed out — please sign in again'); }
+      throw e;
+    });
+}
+function cloudSignOut() {
+  const s = cloudSession();
+  if (s) cloudFetch('/auth/v1/logout', { method: 'POST' }, s.access).catch(() => {});
+  cloudLsSet(CLOUD_SES_KEY, null);
+  clearTimeout(cloudTimer); cloudTimer = 0;
+  cloudSet('signedout');
+}
+
+/* ---- the fingerprint, so an unchanged database is not uploaded again ---- */
+function cloudHash(text) {
+  const subtle = typeof crypto !== 'undefined' && crypto.subtle;
+  if (subtle && typeof TextEncoder !== 'undefined') {
+    return subtle.digest('SHA-256', new TextEncoder().encode(text)).then((b) =>
+      Array.from(new Uint8Array(b)).map((x) => x.toString(16).padStart(2, '0')).join(''));
+  }
+  let h = 0x811c9dc5;                       /* FNV-1a, where WebCrypto is unavailable */
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return Promise.resolve('fnv-' + h.toString(16));
+}
+
+/* ---- the backup itself ---- */
+/** Called by save() and saveAll(). Waits for a quiet moment, then uploads if anything changed. */
+function cloudBackupSoon() {
+  if (!cloudReady()) return;
+  const now = Date.now();
+  if (!cloudFirstAsk) cloudFirstAsk = now;
+  clearTimeout(cloudTimer);
+  const wait = Math.max(0, Math.min(CLOUD_QUIET_MS, cloudFirstAsk + CLOUD_MAX_WAIT_MS - now));
+  cloudTimer = setTimeout(() => { cloudFirstAsk = 0; cloudBackupNow(false); }, wait);
+}
+
+function cloudBackupNow(force) {
+  if (!cloudReady()) return Promise.resolve(false);
+  if (cloudBusy) { cloudAgain = true; return Promise.resolve(false); }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    cloudSet('waiting', 'No internet — it will back up when the connection is back');
+    return Promise.resolve(false);
+  }
+  const payload = backupPayload();
+  /* the export time changes on every call; leave it out of the fingerprint */
+  const fp = JSON.stringify(Object.assign({}, payload, { _export: null }));
+  cloudBusy = true;
+  return cloudHash(fp).then((hash) => {
+    if (!force && hash === cloudLsGet(CLOUD_HASH_KEY)) { cloudSet('ok'); return false; }
+    cloudSet('saving');
+    const json = JSON.stringify(payload);
+    const docs = (DB.quotes || []).length;
+    /* stored compressed (about a tenth of the size); restore reads both kinds */
+    return packCloudData(payload, json).then((data) => cloudToken().then((tok) => cloudFetch('/rest/v1/backups', {
+      method: 'POST', headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        device_id: DEVICE ? DEVICE.deviceId : null, device_label: DEVICE ? DEVICE.deviceLabel : null,
+        doc_count: docs, bytes: json.length, sha256: hash, data: data
+      })
+    }, tok))).then(() => {
+      cloudLsSet(CLOUD_HASH_KEY, hash);
+      CLOUD.at = new Date(); CLOUD.docs = docs;
+      cloudSet('ok');
+      return true;
+    });
+  }).catch((e) => {
+    const s = cloudSession();
+    if (s) {
+      cloudSet('error', (e && e.message) || String(e));
+      clearTimeout(cloudTimer); cloudTimer = setTimeout(() => cloudBackupNow(false), CLOUD_RETRY_MS);
+    }
+    return false;
+  }).then((done) => {
+    cloudBusy = false;
+    if (cloudAgain) { cloudAgain = false; cloudBackupSoon(); }
+    return done;
+  });
+}
+
+function cloudListBackups() {
+  return cloudToken().then((tok) => cloudFetch(
+    '/rest/v1/backups?select=id,created_at,user_email,device_label,doc_count,bytes&order=created_at.desc&limit=40',
+    { method: 'GET' }, tok));
+}
+function cloudFetchBackup(id) {
+  return cloudToken().then((tok) => cloudFetch('/rest/v1/backups?select=data&id=eq.' + encodeURIComponent(id),
+    { method: 'GET' }, tok)).then((rows) => {
+    if (!rows || !rows[0] || !rows[0].data) throw new Error('That backup could not be found');
+    return unpackCloudData(rows[0].data);
+  });
+}
+
+/* ---- Settings → Cloud backup ---- */
+const CLOUD_PILL = { off: ['draft', 'Off'], signedout: ['draft', 'Signed out'], ok: ['accepted', 'On'],
+  saving: ['sent', 'Backing up…'], waiting: ['expired', 'Waiting'], error: ['rejected', 'Problem'] };
+
+function cloudSet(status, error) {
+  CLOUD.status = status; CLOUD.error = error || '';
+  renderCloud();
+}
+
+/* The owner asked (2026-11-21) to leave sign-in out for now: the card stays hidden until this
+   is turned back on. Nothing is backed up to the cloud while nobody is signed in. */
+const CLOUD_UI = false;
+
+function renderCloud() {
+  const card = $('cloudCard');
+  if (!card) return;
+  card.hidden = !CLOUD_UI;
+  if (!CLOUD_UI) return;
+  const configured = cloudConfigured(), s = cloudSession();
+  const status = !configured ? 'off' : !s ? (CLOUD.status === 'signedout' ? 'signedout' : 'off') : CLOUD.status === 'off' ? 'ok' : CLOUD.status;
+  const p = CLOUD_PILL[status] || CLOUD_PILL.off;
+  const pill = $('cloudPill'); pill.className = 'pill ' + p[0]; pill.textContent = p[1];
+  $('cloudSetup').hidden = configured;
+  $('cloudSignIn').hidden = !configured || !!s;
+  $('cloudOn').hidden = !configured || !s;
+  if (s) {
+    $('cloudWho').textContent = s.email || 'signed in';
+    let line = '';
+    if (status === 'saving') line = 'Backing up now…';
+    else if (status === 'error') line = 'Last attempt failed: ' + CLOUD.error + '. It will try again in a minute.';
+    else if (status === 'waiting') line = CLOUD.error;
+    else if (CLOUD.at) line = 'Last backed up ' + CLOUD.at.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) +
+      ' · ' + CLOUD.docs + ' document' + (CLOUD.docs === 1 ? '' : 's');
+    else line = 'Backs up automatically a few seconds after every save.';
+    $('cloudStatus').textContent = line;
+  }
+  const c = cloudConfig();
+  if (document.activeElement !== $('cloudUrl')) $('cloudUrl').value = c.url;
+  if (document.activeElement !== $('cloudKey')) $('cloudKey').value = c.anonKey;
+}
+
+function renderCloudList(rows) {
+  const box = $('cloudList');
+  box.hidden = false;
+  if (!rows.length) { box.innerHTML = '<p class="hint">No backups in the cloud yet.</p>'; return; }
+  box.innerHTML = '<table class="grid-table cloud-table"><thead><tr><th>When</th><th>From</th>' +
+    '<th class="col-n">Documents</th><th class="col-a"></th></tr></thead><tbody>' +
+    rows.map((r) => '<tr><td>' + esc(new Date(r.created_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })) +
+      '</td><td>' + esc(r.device_label || '') + '<div class="muted">' + esc(r.user_email || '') + '</div></td>' +
+      '<td class="col-n">' + esc(r.doc_count) + '</td><td class="col-a">' +
+      '<button type="button" class="btn btn-tiny" data-cloud-dl="' + esc(r.id) + '" data-at="' + esc(r.created_at) + '">Download</button> ' +
+      '<button type="button" class="btn btn-tiny btn-danger-ghost" data-cloud-restore="' + esc(r.id) + '">Restore…</button>' +
+      '</td></tr>').join('') + '</tbody></table>';
+}
+
+function bindCloud() {
+  if (!$('cloudCard')) return;
+  let pendingEmail = '';
+  $('btnCloudSaveCfg').addEventListener('click', () => {
+    const url = $('cloudUrl').value.trim().replace(/\/+$/, ''), key = $('cloudKey').value.trim();
+    if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url)) { toast('The project URL looks like https://abcd1234.supabase.co', true); return; }
+    if (/service_role/i.test(key) || key.length < 20) { toast('Paste the anon / public key, not the service_role key', true); return; }
+    cloudLsSet(CLOUD_CFG_KEY, { url: url, anonKey: key });
+    toast('Cloud project saved on this device');
+    renderCloud();
+  });
+  const passGo = () => {
+    const email = $('cloudEmail').value.trim().toLowerCase(), pass = $('cloudPass').value;
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast('Type your email address', true); return; }
+    if (!pass) { toast('Type your password', true); return; }
+    $('btnCloudPass').disabled = true;
+    cloudSignInPassword(email, pass).then(() => {
+      $('cloudPass').value = '';
+      cloudSet('ok');
+      toast('Signed in — backing up now');
+      return cloudBackupNow(true);
+    }, (e) => toast(/invalid login|credentials/i.test(e.message) ? 'Wrong email or password' : 'Could not sign in: ' + e.message, true))
+      .then(() => { $('btnCloudPass').disabled = false; });
+  };
+  $('btnCloudPass').addEventListener('click', passGo);
+  $('cloudPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); passGo(); } });
+  $('btnCloudSend').addEventListener('click', () => {
+    const email = $('cloudEmail').value.trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast('Type your email address', true); return; }
+    $('btnCloudSend').disabled = true;
+    cloudSendCode(email).then(() => {
+      pendingEmail = email;
+      $('cloudCodeRow').hidden = false; $('cloudCode').value = ''; $('cloudCode').focus();
+      toast('A 6-digit code was sent to ' + email);
+    }, (e) => toast(/signup|not allowed|not found/i.test(e.message)
+      ? 'This email is not allowed to use the cloud backup' : 'Could not send the code: ' + e.message, true))
+      .then(() => { $('btnCloudSend').disabled = false; });
+  });
+  $('btnCloudVerify').addEventListener('click', () => {
+    const code = $('cloudCode').value.replace(/\s+/g, '');
+    if (!pendingEmail || !/^\d{6,10}$/.test(code)) { toast('Type the code from the email', true); return; }
+    $('btnCloudVerify').disabled = true;
+    cloudVerifyCode(pendingEmail, code).then(() => {
+      $('cloudCodeRow').hidden = true;
+      cloudSet('ok');
+      toast('Signed in — backing up now');
+      return cloudBackupNow(true);
+    }, (e) => toast('That code did not work: ' + e.message, true))
+      .then(() => { $('btnCloudVerify').disabled = false; });
+  });
+  $('btnCloudNow').addEventListener('click', () => {
+    cloudBackupNow(true).then((ok) => { if (ok) toast('Backed up to the cloud'); });
+  });
+  $('btnCloudList').addEventListener('click', () => {
+    $('cloudList').hidden = false; $('cloudList').innerHTML = '<p class="hint">Loading…</p>';
+    cloudListBackups().then(renderCloudList, (e) => { $('cloudList').innerHTML = '<p class="hint">Could not load the list: ' + esc(e.message) + '</p>'; });
+  });
+  $('btnCloudOut').addEventListener('click', () => {
+    if (!confirm('Sign out of the cloud backup on this device? Nothing is deleted; backups stop until you sign in again.')) return;
+    cloudSignOut(); $('cloudList').hidden = true;
+  });
+  $('cloudList').addEventListener('click', (e) => {
+    const dl = e.target.closest('[data-cloud-dl]'), rs = e.target.closest('[data-cloud-restore]');
+    if (!dl && !rs) return;
+    const id = (dl || rs).getAttribute(dl ? 'data-cloud-dl' : 'data-cloud-restore');
+    cloudFetchBackup(id).then((data) => {
+      const json = JSON.stringify(data, null, 2);
+      if (dl) download('ssv-cloud-backup-' + String(dl.getAttribute('data-at')).slice(0, 10) + '.json', json);
+      else applyBackup(json);            /* asks "REPLACE ALL DATA?" exactly as a file restore does */
+    }, (err) => toast('Could not fetch that backup: ' + err.message, true));
+  });
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', () => { if (cloudReady()) cloudBackupSoon(); });
+  }
+  renderCloud();
+  /* catch anything saved while this device was offline or signed out */
+  if (cloudReady()) setTimeout(() => cloudBackupNow(false), 8000);
+}
+
+function importBackup(e) {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  readBackupFile(f).then(applyBackup, (err) => toast('Could not read that file: ' + ((err && err.message) || err), true));
+}
+
+/* ---------------------------------------------------------
+   17b. Adding another device's work — merge, not replace
+
+   Restore replaces. That is right when a device is being set up and wrong every time
+   afterwards: once the PC and the phone have both done a day's work, restoring either
+   backup destroys the other day. This is the other option.
+
+   The rules live in assets/merge.js and are pure — two databases in, a plan out, nothing
+   touched. Everything in this section is the part that cannot be pure: reading the file,
+   showing the plan, taking the "yes", and writing it in a way that either completes or
+   leaves the database exactly as it was.
+
+   The order below is the whole safety argument, and it is deliberate:
+
+     1  read and validate the file            — a bad file changes nothing
+     2  fingerprint what is here now
+     3  work out the plan                     — still nothing written
+     4  show the preview, wait for the user
+     5  write a pre-merge backup to a file    — before, not after
+     6  keep the current database in memory
+     7  write the merge in ONE transaction
+     8  read the database back
+     9  check it against the plan, and check that no historical document moved
+    10  if anything is wrong, put the kept copy back and say so
+   --------------------------------------------------------- */
+
+let MERGE = null;      /* the plan waiting for a yes, and the file it came from */
+
+/** True when the merge rules are available. They are a separate file; without it the
+    application behaves exactly as it did before, minus the Add button. */
+const merging = () => typeof window !== 'undefined' && window.SSVMerge ? window.SSVMerge : null;
+
+function pickMergeFile() {
+  const app = desktop();
+  if (!app) { $('mergeFile').click(); return; }
+  app.invoke('open_backup').then((file) => {
+    if (file && file.contents) prepareMerge(file.contents);
+  }, (e) => toast('Could not read that file: ' + e, true));
+}
+
+function mergeFileChosen(e) {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  readBackupFile(f).then(prepareMerge, (err) => toast('Could not read that file: ' + ((err && err.message) || err), true));
+}
+
+/** Steps 1 to 4: read, validate, plan, show. Nothing is written by any of this. */
+function prepareMerge(text) {
+  const M = merging();
+  if (!M) { toast('The merge rules are not loaded', true); return; }
+
+  let incoming;
+  try { incoming = JSON.parse(text); }
+  catch (e) { toast('That file is damaged and was not read', true); return; }
+
+  const check = M.validate(incoming);
+  if (!check.ok) { toast(check.reason, true); return; }
+
+  const from = incoming._export && incoming._export.device ? incoming._export.device : null;
+  if (from && DEVICE && from.deviceId === DEVICE.deviceId) {
+    toast('That backup was made on THIS device, so there is nothing to add', true);
+    return;
+  }
+
+  const plan = M.plan(currentData(), incoming, { now: new Date().toISOString(), from: from });
+  MERGE = { plan: plan, from: from, exportedAt: incoming._export && incoming._export.at,
+            incomingBills: Array.isArray(incoming.bills) ? incoming.bills : [] };
+  renderMergePreview();
+  $('mergeDialog').hidden = false;
+}
+
+/** The database as the merge rules want to see it: business records only. */
+function currentData() {
+  return {
+    version: DB.version,
+    settings: DB.settings,
+    quotes: DB.quotes,
+    items: DB.items,
+    customers: DB.customers,
+    working: DB.working,
+    importLog: DB.importLog,
+    migrations: DB.migrations,
+    bills: DB.bills
+  };
+}
+
+function renderMergePreview() {
+  const s = MERGE.plan.summary;
+  const who = MERGE.from ? (MERGE.from.deviceLabel || MERGE.from.deviceRole || 'another device')
+                         : 'another device';
+  const line = (label, value, cls) =>
+    '<div class="mg-row"><span>' + esc(label) + '</span><b' + (cls ? ' class="' + cls + '"' : '') +
+    '>' + esc(String(value)) + '</b></div>';
+
+  let h = '<div class="mg-cols">' +
+    '<div><h3>This device</h3>' +
+      line('Documents', s.before.documents) +
+      line('Products', s.before.products) +
+      line('Customers', s.before.customers) +
+    '</div>' +
+    '<div><h3>' + esc(who) + '</h3>' +
+      line('Documents', s.incoming.documents) +
+      line('Products', s.incoming.products) +
+      line('Customers', s.incoming.customers) +
+    '</div></div>';
+
+  h += '<h3>What would change</h3>' +
+    line('New documents added', '+' + s.documents.add) +
+    line('New products added', '+' + s.products.add) +
+    line('New customers added', '+' + s.customers.add) +
+    line('Unfinished drafts brought up to date', s.documents.updated) +
+    line('Aliases and rate history added to', s.products.updated + s.customers.updated) +
+    line('Things to look at (conflicts)', s.conflicts, s.conflicts ? 'mg-warn' : '') +
+    line('Historical documents changed', s.historicalDocumentsChanged,
+         s.historicalDocumentsChanged ? 'mg-bad' : '') +
+    line('Invoices changed', s.invoicesChanged, s.invoicesChanged ? 'mg-bad' : '') +
+    line('Records removed', s.recordsRemoved, s.recordsRemoved ? 'mg-bad' : '');
+
+  h += '<h3>Afterwards</h3>' +
+    line('Documents', s.after.documents) +
+    line('Products', s.after.products) +
+    line('Customers', s.after.customers);
+
+  if (s.seriesAdvanced.length) {
+    h += '<p class="hint">' + s.seriesAdvanced.map((a) =>
+      'The ' + esc(a.series.replace(/_/g, ' ')) + ' counter moves forward from ' + a.from +
+      ' to ' + a.to + ', so a number already used on the other device cannot be handed out ' +
+      'again here.').join(' ') + '</p>';
+  }
+  if (s.duplicateNumbers.length) {
+    h += '<p class="hint mg-warn"><b>' + s.duplicateNumbers.length + ' number(s) would end up ' +
+      'held by two documents</b>, because both devices issued them independently: ' +
+      esc(s.duplicateNumbers.slice(0, 6).map((d) => d.number).join(', ')) +
+      '. Nothing is renumbered — a number that has been printed is a fact — so check them ' +
+      'and reissue one side if you need to.</p>';
+  }
+  if (s.duplicateNumbersAlreadyHere) {
+    h += '<p class="hint">(' + s.duplicateNumbersAlreadyHere + ' number(s) are already shared ' +
+      'by two documents on this device — the old files ran invoices and challans off one ' +
+      'counter. That is history and this merge does not change it.)</p>';
+  }
+  if (s.duplicateNumbers.some((d) => d.isInvoice)) {
+    h += '<p class="hint mg-bad"><b>One of those is an invoice number.</b> Check it before ' +
+      'you file the GST return.</p>';
+  }
+  h += '<p class="hint">Nothing on this device is deleted by adding work. A backup of this ' +
+    'device is written first, automatically.</p>';
+  $('mergePreview').innerHTML = h;
+  /* There is a plan on screen, so the button that acts on it is available. Stated here, at
+     the one place a preview is ever drawn, rather than left to whatever the last merge did:
+     runMerge() switches the button off while it works, and a successful merge used to leave
+     it off, so the second merge of a session opened, previewed, and then did nothing at all
+     when it was pressed. */
+  mergeGoEnabled(true);
+}
+
+/** The Add button is available exactly when there is a plan waiting to be acted on. */
+function mergeGoEnabled(on) {
+  const b = $('mergeGo');
+  if (b) b.disabled = !on;
+}
+
+function closeMergeDialog() {
+  $('mergeDialog').hidden = true;
+  MERGE = null;
+  /* no plan, nothing to act on — and the next preview turns it back on */
+  mergeGoEnabled(false);
+}
+
+/**
+ * Steps 5 to 10. Either the merge completes and the database matches the plan, or the
+ * database is exactly what it was before this function was called.
+ */
+async function runMerge() {
+  const M = merging();
+  if (!M || !MERGE) return;
+  const plan = MERGE.plan;
+  /* off while the write is in flight, so a second press cannot start a second transaction */
+  mergeGoEnabled(false);
+
+  /* 5. the pre-merge backup, written before anything else happens */
+  const stampName = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  exportBackup('ssv-PRE-MERGE-' + (deviceLabel() || 'device').replace(/[^A-Za-z0-9]+/g, '-') +
+               '-' + stampName + '.json');
+
+  /* 6. what to put back if this goes wrong */
+  const before = currentData();
+  const beforeHash = SSVStore.fingerprint(before).hash;
+
+  try {
+    /* 7. one transaction. The merge rules know nothing about bills, so both devices' bills
+       are put into the merged data here; without this a merge would wipe them. */
+    plan.merged.bills = mergeBillLists(DB.bills, MERGE.incomingBills);
+    await SSVStore.replaceAll(plan.merged);
+    if (plan.conflicts.length) await SSVStore.write({ conflicts: plan.conflicts });
+
+    /* 8 & 9. read it back and check it, rather than assume the write did what was planned */
+    const after = await SSVStore.loadAll();
+    if (!after) throw new Error('the database could not be read back');
+    const complaints = M.verify(plan, after);
+
+    /* The promise that matters most: nothing that was already here has moved.
+       Note what this does NOT say — that the history on the two devices is the same. It
+       cannot: the phone starts with no history at all and has to be able to receive the
+       PC's, which is what the whole PC → phone direction is for. Comparing the two imported
+       SETS made that arrival indistinguishable from a rewrite and rolled every such merge
+       back. The rule is about the records that were already on THIS device; see
+       M.historyKept, which is where it is written down and tested. */
+    M.historyKept(before, after).forEach((c) => complaints.push(c));
+    if (plan.summary.recordsRemoved) complaints.push('the plan would have removed records');
+
+    if (complaints.length) throw new Error(complaints.join('; '));
+
+    /* the merge stands. Take the new state into memory the same way a restore does. */
+    DB = mergeDefaults(after, defaultDB());
+    normaliseDB();
+    acInvalidate();
+    await refreshConflicts();
+    Q = DB.working ? mergeDefaults(DB.working, newQuote()) : newQuote();
+    fillSettings(); refreshPickers(); fillEditor(); renderDeviceCard(); renderConflicts();
+    closeMergeDialog();
+    showView('settings');
+    toast('Added ' + plan.summary.documents.add + ' document(s) from the other device' +
+          (plan.summary.conflicts ? ' — ' + plan.summary.conflicts + ' to look at' : ''));
+  } catch (e) {
+    /* 10. put it back exactly as it was, and say what happened */
+    try {
+      await SSVStore.replaceAll(before);
+      if (plan.conflicts.length) {
+        await SSVStore.write({ remove: plan.conflicts.map((c) => ({ store: 'conflicts', id: c.id })) });
+      }
+      const back = await SSVStore.loadAll();
+      const okAgain = back && SSVStore.fingerprint(back).hash === beforeHash;
+      toast(okAgain
+        ? 'Nothing was added — the merge was undone and this device is unchanged'
+        : 'The merge failed AND could not be undone. Restore the backup just written.', true);
+    } catch (e2) {
+      toast('The merge failed. Restore the pre-merge backup that was just written.', true);
+    }
+    /* the dialog is still open on the same plan, so the button goes back to being available:
+       the user may look at what it says and press it again, or cancel */
+    mergeGoEnabled(true);
+  }
+}
+
+/* ---------- the conflict centre ---------- */
+
+let CONFLICTS = [];
+
+async function refreshConflicts() {
+  if (!storageOK) { CONFLICTS = []; return; }
+  try { CONFLICTS = (await SSVStore.readAll('conflicts')) || []; }
+  catch (e) { CONFLICTS = []; }
+}
+
+function renderConflicts() {
+  const card = $('conflictCard'), list = $('conflictList');
+  if (!card || !list) return;
+  const open = CONFLICTS.filter((c) => c.status !== 'resolved');
+  card.hidden = open.length === 0;
+  if (!open.length) { list.innerHTML = ''; return; }
+
+  const val = (rec, kind) => {
+    if (!rec) return '<i>not on this device</i>';
+    if (kind === 'documents') {
+      return esc([rec.number, rec.docType, rec.date,
+                  (rec.customer || {}).name].filter(Boolean).join(' · '));
+    }
+    if (kind === 'products') {
+      return esc([rec.description, rec.hsn && 'HSN ' + rec.hsn,
+                  rec.unitPrice && money(rec.unitPrice)].filter(Boolean).join(' · '));
+    }
+    return esc([rec.name, rec.gstin, rec.phone].filter(Boolean).join(' · '));
+  };
+
+  list.innerHTML = open.map((c) => {
+    const historical = c.kind === 'historical-differs';
+    return '<div class="cf-row" data-cf="' + esc(c.id) + '">' +
+      '<div class="cf-head"><b>' + esc(c.label) + '</b> <small>' +
+        esc(c.store.replace(/s$/, '')) + ' · ' + esc(c.kind.replace(/-/g, ' ')) + '</small></div>' +
+      '<p class="hint">' + esc(c.reason) + '</p>' +
+      '<div class="cf-sides">' +
+        '<div><h4>On this device' + (c.localAt ? ' <small>' + esc(c.localAt.slice(0, 10)) + '</small>' : '') +
+          '</h4><p>' + val(c.local, c.store) + '</p></div>' +
+        '<div><h4>From ' + esc((c.source && (c.source.deviceLabel || c.source.deviceRole)) || 'the other device') +
+          (c.incomingAt ? ' <small>' + esc(c.incomingAt.slice(0, 10)) + '</small>' : '') +
+          '</h4><p>' + val(c.incoming, c.store) + '</p></div>' +
+      '</div>' +
+      '<div class="row-actions wrap">' +
+        '<button class="btn btn-small" data-cfkeep="' + esc(c.id) + '">Keep this device’s version</button>' +
+        (historical
+          ? '<span class="hint">An imported historical document cannot be overwritten.</span>'
+          : '<button class="btn btn-small" data-cftake="' + esc(c.id) + '">Use the other device’s version</button>' +
+            (c.store === 'documents'
+              ? '<button class="btn btn-small" data-cfboth="' + esc(c.id) + '">Keep both</button>' : '')) +
+      '</div></div>';
+  }).join('');
+}
+
+/**
+ * Resolving one conflict. "Keep" changes no data at all — it only stops asking. "Use the
+ * other version" writes that one record and nothing else. "Keep both" adds the other
+ * device's document as a NEW record with a new id, keeping its number, which is why the
+ * duplicate-number list exists.
+ */
+function resolveConflict(id, how) {
+  const c = CONFLICTS.find((x) => x.id === id);
+  if (!c) return;
+  if (how !== 'keep' && c.kind === 'historical-differs') {
+    toast('An imported historical document is never overwritten', true);
+    return;
+  }
+
+  const FIELD = { documents: 'quotes', products: 'items', customers: 'customers' };
+  const field = FIELD[c.store];
+
+  if (how === 'take' && c.incoming && field) {
+    const i = DB[field].findIndex((x) => x.id === c.incoming.id);
+    const rec = JSON.parse(JSON.stringify(c.incoming));
+    rec.updatedAt = new Date().toISOString();
+    if (i >= 0) DB[field][i] = rec; else DB[field].push(rec);
+    if (c.store === 'documents') touchDoc(rec.id);
+    if (c.store === 'products') touchProduct(rec.id);
+    if (c.store === 'customers') touchCustomer(rec.id);
+  } else if (how === 'both' && c.incoming && field) {
+    const rec = JSON.parse(JSON.stringify(c.incoming));
+    rec.id = uid();
+    rec.updatedAt = new Date().toISOString();
+    rec.mergedFrom = { at: rec.updatedAt, device: c.source || null, keptAlongside: c.recordId };
+    DB[field].push(rec);
+    if (c.store === 'documents') touchDoc(rec.id);
+    if (c.store === 'products') touchProduct(rec.id);
+    if (c.store === 'customers') touchCustomer(rec.id);
+  }
+
+  c.status = 'resolved';
+  c.resolvedAs = how;
+  c.resolvedAt = new Date().toISOString();
+  SSVStore.write({ conflicts: [c] }).catch(() => {});
+  acInvalidate();
+  save();
+  refreshPickers();
+  renderConflicts();
+  renderMergeInfo();
+  toast(how === 'keep' ? 'Kept this device’s version'
+      : how === 'take' ? 'Used the other device’s version'
+      : 'Both versions kept');
+}
+
+function renderMergeInfo() {
+  const el = $('mergeInfo');
+  if (!el) return;
+  const open = CONFLICTS.filter((c) => c.status !== 'resolved').length;
+  const origin = DEVICE && DEVICE.dataOrigin;
+  const bits = [];
+  if (origin) {
+    bits.push('This device last took in data made on ' +
+              esc(origin.deviceLabel || origin.deviceRole || 'another device') + '.');
+  }
+  bits.push(open ? open + ' thing(s) below need a decision.' : 'Nothing is waiting for a decision.');
+  el.innerHTML = bits.join(' ');
+}
+
+function bindMerge() {
+  const on = (id, ev, fn) => { const el = $(id); if (el) el.addEventListener(ev, fn); };
+  on('btnMerge', 'click', pickMergeFile);
+  on('mergeFile', 'change', mergeFileChosen);
+  on('mergeClose', 'click', closeMergeDialog);
+  on('mergeCancel', 'click', closeMergeDialog);
+  on('mergeBackupFirst', 'click', () => exportBackup());
+  on('mergeGo', 'click', runMerge);
+  const list = $('conflictList');
+  if (list) {
+    list.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.dataset.cfkeep) resolveConflict(b.dataset.cfkeep, 'keep');
+      else if (b.dataset.cftake) resolveConflict(b.dataset.cftake, 'take');
+      else if (b.dataset.cfboth) resolveConflict(b.dataset.cfboth, 'both');
+    });
+  }
+}
+
+/** The Windows application's Restore, which asks for the file through the ordinary Open
+    dialog. The browser keeps its file input; both end in applyBackup(). */
+function pickBackup() {
+  const app = desktop();
+  if (!app) { $('importFile').click(); return; }
+  app.invoke('open_backup').then((file) => {
+    if (file && file.contents) applyBackup(file.contents);
+  }, (e) => toast('Could not read that file: ' + e, true));
+}
+
+/** One restore path, whichever way the file arrived. */
+function applyBackup(text) {
+  try {
+      const data = JSON.parse(text);
+      if (!data || typeof data !== 'object' || !data.settings) throw new Error('not a backup');
+      /* Spelled out, because this is the destructive one and it used to be the only one.
+         The counts are in the message so that replacing 199 documents with 3 cannot be
+         mistaken for adding 3. */
+      const have = (DB.quotes || []).length, coming = (data.quotes || []).length;
+      if (!confirm('REPLACE ALL DATA ON THIS DEVICE?\n\n' +
+                   'This device has ' + have + ' document(s). They will be removed and ' +
+                   'replaced by the ' + coming + ' document(s) in this file.\n\n' +
+                   'To ADD the other device\'s work instead of replacing yours, cancel this ' +
+                   'and use "Add work from the other device".')) return;
+
+      /* Where the file came from, taken off it before the data is used. This
+         installation keeps its OWN identity: restoring a PC backup onto the phone gives
+         the phone the PC's documents, not the PC's name — two physical devices sharing
+         one id is precisely the thing that would make a later sync unable to tell them
+         apart. What it records instead is that this data was made elsewhere. */
+      const origin = data._export || null;
+      delete data._export;
+      /* An older backup, or one made before _meta was excluded, may carry this
+         installation's bookkeeping. It is not ours and it is not business data. */
+      delete data._meta;
+
+      DB = mergeDefaults(data, defaultDB());
+      normaliseDB();
+      acInvalidate();
+      noteRestoredData(origin && origin.device, origin && origin.at);
+      /* a restore is all-or-nothing: a half-applied backup is worse than none */
+      saveAll();
+      Q = DB.working ? mergeDefaults(DB.working, newQuote()) : newQuote();
+      fillSettings();
+      refreshPickers();
+      fillEditor();
+      renderDeviceCard();
+      showView('editor');
+      toast(DEVICE && DEVICE.dataOrigin
+        ? 'Backup restored — this data was made on another device'
+        : 'Backup restored');
+  } catch (err) {
+    toast('That file is not a valid backup', true);
+  }
+}
+
+function exportCsv() {
+  const q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  /* Source and Review are here because most of this list is now history read out of old
+     files. A figure that came off a scanned PDF and one typed into the app look the same
+     in a spreadsheet, and they should not. */
+  const rows = [['Number', 'Type', 'Date', 'Customer', 'GSTIN', 'Work type', 'Status',
+                 'Net total', 'Discount', 'Tax', 'Grand total',
+                 'Source', 'Review'].map(q).join(',')];
+  DB.quotes.slice().sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach((x) => {
+    const t = computeTotals(x);
+    rows.push([x.number, x.docType, x.date, (x.customer || {}).name, (x.customer || {}).gstin,
+               x.category, x.status, t.netTotal.toFixed(2), t.discount.toFixed(2),
+               t.taxSum.toFixed(2), t.grand.toFixed(2),
+               x.imported ? 'archive: ' + x.sourceFile : 'created in app',
+               needsReview(x) ? (x.validationIssues || []).map((i) => i.message).join(' | ') || x.importStatus : ''
+              ].map(q).join(','));
+  });
+  download('ssv-documents-' + todayISO() + '.csv', '﻿' + rows.join('\r\n'), 'text/csv');
+  toast('CSV exported');
+}
+
+/* ---------------------------------------------------------
+   17b. Archive import
+
+   assets/archive-data.js sets window.SSV_ARCHIVE: everything readable from the 338
+   files under E:\ssv bills\SSV BILLS\SSV BILLS, already de-duplicated, reconciled
+   against the sales registers and graded for confidence. It is data only — the merging
+   happens here, so it can be undone, and so it can be re-run without doubling anything.
+
+   Three rules run through all of it:
+
+     Nothing existing is overwritten. A field the user typed wins over the archive
+     every time; the import only fills blanks and appends history.
+
+     Nothing is invented. A figure that could not be read stays missing and the record
+     says so. Where the document's own arithmetic is wrong, the wrong figure is what
+     gets stored, with the correct one recorded beside it as a warning.
+
+     Everything is reversible. A full snapshot of the data is taken before the first
+     record is touched, and Undo puts it back.
+   --------------------------------------------------------- */
+/* The pre-import snapshot now lives in the store's meta row rather than a second
+   localStorage key. It is a full copy of the database — 1.07 MB with the archive in —
+   and localStorage could not have held both it and the database for much longer. */
+const BACKUP_META = 'preImportSnapshot';
+
+/* Read once at load and kept in step by take/undo, because the Import screen renders
+   synchronously and cannot await a store read to decide whether to enable Undo. */
+let importBackupExists = false;
+
+function archiveData() {
+  return (typeof window !== 'undefined' && window.SSV_ARCHIVE) || null;
+}
+
+/** Matching key for a customer: the GSTIN when there is one, since two firms cannot
+    share it, and otherwise the name with punctuation and spacing removed. */
+function custKey(c) {
+  const g = String((c && c.gstin) || '').toUpperCase().replace(/\s+/g, '');
+  if (g) return 'gst:' + g;
+  return 'name:' + String((c && c.name) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+/** Matching key for a product. Size is part of the identity, so the fraction and inch
+    marks survive: 1" BEND and 1 1/2" BEND must not collapse into one product. */
+function itemKey(it) {
+  const d = String((it && it.description) || '').toUpperCase()
+    .replace(/[”“"']/g, '"')
+    .replace(/½/g, ' 1/2').replace(/¼/g, ' 1/4').replace(/¾/g, ' 3/4')
+    .replace(/⅓/g, ' 1/3').replace(/⅔/g, ' 2/3').replace(/⅛/g, ' 1/8')
+    .replace(/\s*-\s*/g, ' ')
+    .replace(/[^A-Z0-9"\/. ]/g, ' ').replace(/\s+/g, ' ').trim();
+  return (String((it && it.hsn) || '').trim() ? String(it.hsn).trim() + '::' : '') + d;
+}
+
+/** Whether a snapshot the import can be rolled back to is held in this browser. */
+function hasImportBackup() { return importBackupExists; }
+
+async function refreshImportBackupFlag() {
+  if (!storageOK) { importBackupExists = false; return; }
+  try { importBackupExists = !!(await SSVStore.getMeta(BACKUP_META)); }
+  catch (e) { importBackupExists = false; }
+}
+
+function takeImportBackup() {
+  const snapshot = JSON.stringify(DB);
+  /* Two copies, because either can fail on its own: the one in the store is what Undo
+     uses, and the downloaded file survives the browser being cleared. */
+  download('ssv-backup-before-import-' + todayISO() + '.json', snapshot);
+  if (!storageOK) return false;
+  SSVStore.setMeta(BACKUP_META, { raw: snapshot, at: new Date().toISOString() })
+    .then(() => { importBackupExists = true; })
+    .catch(() => { importBackupExists = false; });
+  importBackupExists = true;
+  return true;
+}
+
+const UNDO_IMPORT_PROMPT =
+  'Put the data back exactly as it was before the import?\n\n' +
+  'Everything imported is removed. Anything you have created or edited ' +
+  'SINCE the import is removed too.';
+
+async function undoImport() {
+  let snap = null;
+  try { snap = await SSVStore.getMeta(BACKUP_META); } catch (e) { snap = null; }
+  if (!snap || !snap.raw) { toast('No pre-import backup is stored in this browser', true); return; }
+  if (!confirm(UNDO_IMPORT_PROMPT)) return;
+  let restored;
+  try { restored = mergeDefaults(JSON.parse(snap.raw), defaultDB()); }
+  catch (e) { toast('The backup could not be read', true); return; }
+  DB = restored;
+  normaliseDB();
+  acInvalidate();
+  /* all of it, in one transaction: a half-undone import is worse than none */
+  await saveAll();
+  await SSVStore.write({ remove: [{ store: 'meta', id: BACKUP_META }] });
+  importBackupExists = false;
+  Q = DB.working ? mergeDefaults(DB.working, newQuote()) : newQuote();
+  fillSettings(); refreshPickers(); fillEditor(); renderImport();
+  toast('Import undone — data restored');
+}
+
+/* ---------- the import itself ---------- */
+function runImport() {
+  const A = archiveData();
+  if (!A) { toast('assets/archive-data.js is not loaded', true); return; }
+
+  const already = DB.importLog && DB.importLog.at;
+  if (!confirm((already ? 'The archive has already been imported once (' + already + ').\n' +
+                          'Running it again only fills gaps; nothing is duplicated.\n\n'
+                        : '') +
+               'Import ' + A.documents.length + ' documents, ' + A.customers.length +
+               ' customers and ' + A.products.length + ' products from\n' + A.sourceRoot +
+               '?\n\nA backup is downloaded first and the import can be undone.')) return;
+
+  const backedUp = takeImportBackup();
+
+  const log = {
+    at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+    source: A.sourceRoot, generatedAt: A.generatedAt,
+    backupInBrowser: backedUp,
+    imported: { customers: 0, products: 0, invoice: 0, quotation: 0,
+                delivery_challan: 0, proforma_invoice: 0 },
+    updated: { customers: 0, products: 0 },
+    skipped: { alreadyImported: 0, duplicates: A.duplicatesSkipped.length,
+               unrelated: A.skipped.length },
+    failed: [],
+    review: []
+  };
+  const note = (kind, title, detail, source) =>
+    log.review.push({ kind: kind, title: title, detail: detail, source: source || '' });
+
+  /* ---- customers ---- */
+  const custIndex = new Map();
+  DB.customers.forEach((c) => { custIndex.set(custKey(c), c); });
+
+  const keyToId = {};
+  A.customers.forEach((ac) => {
+    const k = custKey(ac);
+    let c = custIndex.get(k);
+    if (c) {
+      /* An existing record wins on every field it already has. Only blanks are filled,
+         and the archive spelling is kept as an alias rather than replacing the name. */
+      let touched = false;
+      ['address', 'pin', 'state', 'phone', 'gstin', 'email'].forEach((f) => {
+        if (!c[f] && ac[f]) { c[f] = ac[f]; touched = true; }
+      });
+      if (!Array.isArray(c.aliases)) c.aliases = [];
+      [ac.name].concat(ac.aliases || []).forEach((a) => {
+        if (a && a !== c.name && c.aliases.indexOf(a) < 0) { c.aliases.push(a); touched = true; }
+      });
+      if (ac.lastUsed && String(ac.lastUsed) > String(c.lastUsed || '')) { c.lastUsed = ac.lastUsed; touched = true; }
+      c.sources = [].concat(c.sources || [], ac.sources || []).filter((v, i, a2) => a2.indexOf(v) === i);
+      if (touched) log.updated.customers++;
+    } else {
+      c = blankCustomer();
+      c.name = ac.name || '';
+      ['address', 'pin', 'state', 'phone', 'gstin', 'email'].forEach((f) => { c[f] = ac[f] || ''; });
+      c.aliases = (ac.aliases || []).slice();
+      c.lastUsed = ac.lastUsed || '';
+      c.sources = (ac.sources || []).slice();
+      c.imported = true;
+      c.importStatus = ac.confidence || 'high_confidence';
+      c.importIssues = (ac.issues || []).slice();
+      DB.customers.push(c);
+      custIndex.set(k, c);
+      log.imported.customers++;
+    }
+    keyToId[ac.key] = c.id;
+    (ac.issues || []).forEach((iss) => note('customer', c.name, iss, (ac.sources || [])[0]));
+  });
+
+  /* ---- products ---- */
+  const itemIndex = new Map();
+  DB.items.forEach((it) => { itemIndex.set(itemKey(it), it); });
+
+  A.products.forEach((ap) => {
+    const k = itemKey(ap);
+    let it = itemIndex.get(k);
+    const history = (ap.rateHistory || []).slice();
+    if (it) {
+      let touched = false;
+      if (!it.hsn && ap.hsn) { it.hsn = ap.hsn; touched = true; }
+      if (!Array.isArray(it.rateHistory)) it.rateHistory = [];
+      const seen = new Set(it.rateHistory.map((r) => r.rate + '|' + r.date + '|' + r.source));
+      history.forEach((r) => {
+        const rk = r.rate + '|' + r.date + '|' + r.source;
+        if (!seen.has(rk)) { it.rateHistory.push(r); seen.add(rk); touched = true; }
+      });
+      it.latestRate = ap.latestRate;
+      it.latestRateDate = ap.latestRateDate || '';
+      it.useCount = (num(it.useCount) || 0) + (ap.useCount || 0);
+      if (!Array.isArray(it.aliases)) it.aliases = [];
+      (ap.aliases || []).concat([ap.description]).forEach((a) => {
+        if (a && a !== it.description && it.aliases.indexOf(a) < 0) { it.aliases.push(a); touched = true; }
+      });
+      /* unitPrice is the figure the user quotes from. If they have set one it stands,
+         whatever the archive last charged; a zero means they never set it. */
+      if (!num(it.unitPrice) && ap.latestRate != null) { it.unitPrice = ap.latestRate; touched = true; }
+      if (touched) log.updated.products++;
+    } else {
+      it = blankItem({
+        hsn: ap.hsn || '', description: ap.description || '', unit: '',
+        unitPrice: ap.latestRate == null ? 0 : ap.latestRate,
+        aliases: (ap.aliases || []).slice(),
+        latestRate: ap.latestRate, latestRateDate: ap.latestRateDate || '',
+        rateHistory: history, useCount: ap.useCount || 0,
+        imported: true, sourceFile: (ap.sources || [])[0] || '',
+        importStatus: ap.confidence || 'high_confidence'
+      });
+      DB.items.push(it);
+      itemIndex.set(k, it);
+      log.imported.products++;
+    }
+    if (ap.confidence === 'needs_review') {
+      note('product', ap.description, 'No rate could be read for this product.', (ap.sources || [])[0]);
+    }
+  });
+
+  /* ---- documents ---- */
+  const bySource = new Map();
+  DB.quotes.forEach((q) => { if (q.sourceFile) bySource.set(q.sourceFile, q); });
+
+  A.documents.forEach((ad) => {
+    if (bySource.has(ad.file)) { log.skipped.alreadyImported++; return; }
+    try {
+      const q = quoteFromArchive(ad, keyToId[ad.customerKey]);
+      DB.quotes.push(q);
+      bySource.set(ad.file, q);
+      log.imported[ad.key] = (log.imported[ad.key] || 0) + 1;
+      (ad.issues || []).forEach((iss) =>
+        note(iss.code, (ad.number || '(no number)') + ' · ' + (ad.title || ad.type), iss.message, ad.file));
+    } catch (err) {
+      log.failed.push({ file: ad.file, reason: String(err && err.message || err) });
+    }
+  });
+
+  /* Archive-level findings that belong to no single document. */
+  (A.numberConflicts || []).forEach((c) =>
+    note('number_conflict', c.number,
+         'Used by ' + c.uses.length + ' documents' + (c.crossType ? ' of different types' : '') +
+         ': ' + c.uses.map((u) => u.type + ' ' + (u.date || '')).join(', ') +
+         '. All kept exactly as issued.', c.uses.map((u) => u.file).join(' · ')));
+  (A.templateTwins || []).forEach((t) =>
+    note('template_twin', t.cluster,
+         'These files look alike because they came off one template, but they are ' +
+         'different documents (' + t.numbers.join(', ') + '), so none was discarded.',
+         t.files.join(' · ')));
+  if ((A.registerConflicts || []).length === 0) {
+    note('register_ok', 'Sales registers',
+         'SALES BILLS.xlsx and SSV SALES BILLS.xlsx were compared row by row: all 75 ' +
+         'rows and the ' + A.stats.registerRows + '-row total agree exactly. The second ' +
+         'file only adds a MONTH column.', 'SALES BILLS.xlsx · SSV SALES BILLS.xlsx');
+  }
+  (A.registerConflicts || []).forEach((c) =>
+    note('register_conflict', c.number,
+         'The registers disagree on ' + c.fields.join(', ') + '. Both values are kept.',
+         c.a.register + ' · ' + c.b.register));
+  if ((A.ssvGstins || []).length > 1) {
+    note('gstin_two', 'Two SSV GSTINs in the archive',
+         A.ssvGstins.join(' and ') + '. Each document keeps the one it was issued ' +
+         'under. Settings > Company decides which new documents use.', '');
+  }
+
+  /* Numbering must not walk back over history. Every series is advanced past the
+     highest sequence now present for its prefix, so the next new document cannot be
+     handed a number an imported one already owns. */
+  log.seriesAdvanced = reseedSeries();
+
+  /* The document sitting in the editor was numbered before any of this arrived, and its
+     number may be one the archive turns out to own. Reissue it now rather than at save
+     time, so what the preview shows is what will actually be printed. */
+  if (Q && !Q.committed && numberTaken(Q.number, Q.id)) {
+    Q.number = nextNumber(Q.date, seriesKeyOf(Q));
+    if ($('q_number')) $('q_number').value = Q.number;
+  }
+
+  DB.importLog = log;
+  acInvalidate();
+  saveAll();
+  refreshPickers();
+  renderImport();
+  showView('import');
+  toast('Imported ' + (log.imported.invoice + log.imported.quotation +
+        log.imported.delivery_challan + log.imported.proforma_invoice) + ' documents');
+}
+
+/** Push each series past every number it could actually hand out and find already taken.
+ *
+ * The financial year is part of the number, so SER/075/24-25 is not standing in the way of
+ * SER/022/26-27: only a document numbered in the year this series is numbering NOW can be.
+ * Reading the prefix and the digits alone missed that. The archive ran to SER/075 in
+ * 2024-25 and had reached only SER/021 in 2026-27, so the invoice counter was set to 76 —
+ * fifty-four numbers ahead of the business, a gap in the middle of a GST year that cannot
+ * be closed once invoices are issued past it.
+ *
+ * The candidates are generated by the same formatter that issues numbers, so this stays
+ * right for whatever number format is in force, including one with no year in it at all.
+ * A series is only ever pushed forward, never wound back: rewinding could hand out a
+ * number twice, and where the sequence should restart is the business's decision, not
+ * something to infer from an import. */
+function reseedSeries() {
+  const out = {};
+  const today = todayISO();
+  const taken = new Set(DB.quotes.map((q) => String(q.number || '').toUpperCase()));
+  SERIES_KEYS.forEach((key) => {
+    const S = seriesFor(key);
+    const mark = deviceMarker(key);
+    let top = 0;
+    /* same ceiling as nextNumberInfo, for the same reason */
+    for (let seq = 1; seq < 9999; seq++) {
+      if (taken.has(formatNumber(today, S, seq, mark).toUpperCase())) top = seq;
+    }
+    const want = top + 1;
+    if (want > (num(S.nextSeq) || 1)) { out[key] = { from: S.nextSeq, to: want }; S.nextSeq = want; }
+  });
+  return out;
+}
+
+/** One archive record turned into a document the app can open, print and copy. */
+function quoteFromArchive(ad, customerId) {
+  const q = newQuote(ad.layout);
+  q.id = 'imp-' + String(ad.file).replace(/[^A-Za-z0-9]/g, '').slice(-28) + '-' + uid().slice(1, 6);
+  q.docType = ad.title || TEMPLATES[ad.layout].title;
+  q.number = ad.number || '';
+  q.date = ad.date || '';
+  q.validUntil = '';                       // never invent a validity a letter did not state
+  /* An invoice or a delivery challan in the archive was definitely issued — it is in the
+     sales register and the customer has it. A quotation's outcome is not knowable from
+     the file, and a proforma may never have become an invoice, so those stay drafts.
+     'issued' says the document went out without claiming this app sent it. */
+  q.status = (ad.key === 'invoice' || ad.key === 'delivery_challan') ? 'issued' : 'draft';
+  q.committed = true;                      // history is fixed: locked to its form
+  /* the spelling these were issued with, whatever new quotations use now */
+  q.descHeading = 'DISCRIPTION OF WORK';
+
+  q.customerId = customerId || '';
+  if (ad.customer) {
+    q.customer.name = ad.customer.name || '';
+    q.customer.gstin = ad.customer.gstin || '';
+    q.customer.address = ad.customer.address || '';
+    q.customer.pin = ad.customer.pin || '';
+    q.customer.state = ad.customer.state || '';
+    q.customer.phone = ad.customer.phone || '';
+    q.customer.email = ad.customer.email || '';
+  }
+  q.shipSame = true;
+
+  q.lines = (ad.items || []).map((it) => blankLine({
+    description: it.description || '',
+    hsn: it.hsn || '',
+    qty: it.qty == null ? 0 : it.qty,
+    unit: '',
+    unitPrice: it.rate == null ? 0 : it.rate,
+    /* the working as written on the page — "01 x 1,800 x 40" — never flattened to
+       its answer */
+    rateExpr: it.rateExpr || '',
+    amountOverride: it.amountOverride
+  }));
+  if (!q.lines.length) q.lines = [blankLine()];
+
+  /* Tax rows as the document printed them, with the register's tax split across them.
+     The register records one 18% figure and cannot say whether it was CGST+SGST or
+     IGST; the labels come off the document itself so the reprint matches. */
+  const labels = (ad.taxLabels || []).slice();
+  const tax = ad.totals && ad.totals.tax != null ? num(ad.totals.tax) : 0;
+  const rateSum = labels.reduce((a, t) => a + num(t.rate), 0);
+  const taxRows = labels.map((t) => ({
+    label: t.label, rate: num(t.rate),
+    amount: rateSum > 0 ? round2(tax * num(t.rate) / rateSum) : 0
+  }));
+  q.tax1 = { on: !!labels[0], label: labels[0] ? labels[0].label : 'CGST', rate: labels[0] ? labels[0].rate : 9 };
+  q.tax2 = { on: !!labels[1], label: labels[1] ? labels[1].label : 'SGST', rate: labels[1] ? labels[1].rate : 9 };
+  q.roundGrandTotal = false;
+
+  if (ad.totals && (ad.totals.grand != null || ad.totals.net != null)) {
+    q.frozenTotals = { netTotal: ad.totals.net, grand: ad.totals.grand, taxRows: taxRows,
+                       source: ad.totals.source || '' };
+  }
+
+  q.imported = true;
+  q.sourceFile = ad.file;
+  q.sourcePath = ad.path || '';
+  q.sourceCluster = ad.cluster || '';
+  q.importedAt = todayISO();
+  q.importStatus = ad.confidence || 'needs_review';
+  q.validationStatus = ad.validationStatus || 'ok';
+  q.validationIssues = (ad.issues || []).slice();
+  q.register = ad.register || null;
+  q.createdAt = (ad.date || todayISO()) + 'T00:00:00.000Z';
+  q.updatedAt = q.createdAt;
+  return q;
+}
+
+/* ---------- the import / reconciliation screen ---------- */
+const REVIEW_LABELS = {
+  line_arithmetic: 'Arithmetic in the source document',
+  register_conflict: 'Sales registers disagree',
+  register_ok: 'Sales registers agree',
+  register_mismatch: 'Document and register disagree',
+  /* two different views of the same fact: the numbers, and the documents on them */
+  number_conflict: 'Numbers issued more than once',
+  number_collision: 'Documents sharing a number with another',
+  invalid_tax_pair: 'Tax combination that cannot apply',
+  gstin_ambiguous: 'Two SSV GSTINs on one document',
+  gstin_two: 'Two SSV GSTINs in the archive',
+  customer_name_disagreement: 'Copies name the customer differently',
+  customer: 'Customer needs a look',
+  product: 'Product without a rate',
+  product_no_rate: 'Product without a rate',
+  template_twin: 'Similar files kept apart on purpose',
+  missing_customer: 'No customer could be read',
+  missing_number: 'No document number could be read',
+  missing_total: 'No total could be read',
+  no_figures: 'No figures could be read',
+  items_vs_total: 'Item rows do not add up to the total'
+};
+
+function renderImport() {
+  const A = archiveData();
+  const log = DB.importLog;
+  const box = $('importBody');
+  if (!box) return;
+
+  if (!A && !log) {
+    box.innerHTML = '<p class="hint">assets/archive-data.js is not loaded, so there is ' +
+      'nothing to import. It sits beside app.js and is built from the archive folder.</p>';
+    return;
+  }
+
+  const H = [];
+
+  if (!log) {
+    H.push('<div class="card-head"><h2>Import the SSV archive</h2></div>');
+    H.push('<p class="hint">Ready to import from <code>' + esc(A.sourceRoot) + '</code>, ' +
+      'read on ' + esc(A.generatedAt) + '. Nothing you already have is overwritten, and a ' +
+      'backup is downloaded before anything changes.</p>');
+    H.push('<div class="stats">' +
+      stat('Documents', A.documents.length) + stat('Customers', A.customers.length) +
+      stat('Products', A.products.length) + stat('Needing review', A.stats.needsReview) +
+      '</div>');
+    H.push('<div class="row-actions"><button class="btn btn-primary" id="btnRunImport">' +
+           'Back up and import</button></div>');
+  } else {
+    const im = log.imported, up = log.updated, sk = log.skipped;
+    H.push('<div class="card-head"><h2>Imported ' + esc(log.at) + '</h2>' +
+      '<div class="row-actions">' +
+      '<button class="btn btn-small" id="btnRunImport">Import again</button> ' +
+      '<button class="btn btn-small btn-danger-ghost" id="btnUndoImport"' +
+      (hasImportBackup() ? '' : ' disabled title="No snapshot is stored in this browser"') +
+      '>Undo import</button></div></div>');
+
+    H.push('<h3 class="imp-h">Imported</h3><div class="stats">' +
+      stat('Invoices', im.invoice) + stat('Quotations', im.quotation) +
+      stat('Delivery challans', im.delivery_challan) + stat('Proforma invoices', im.proforma_invoice) +
+      stat('Customers', im.customers) + stat('Products', im.products) + '</div>');
+
+    if (up.customers || up.products) {
+      H.push('<h3 class="imp-h">Updated in place <small>(blanks filled, nothing replaced)</small></h3>' +
+        '<div class="stats">' + stat('Customers', up.customers) + stat('Products', up.products) + '</div>');
+    }
+
+    H.push('<h3 class="imp-h">Skipped</h3><div class="stats">' +
+      stat('Duplicate files', sk.duplicates) + stat('Unrelated / unsupported', sk.unrelated) +
+      stat('Already imported', sk.alreadyImported) + stat('Could not import', log.failed.length) +
+      '</div>');
+
+    if (log.failed.length) {
+      H.push('<ul class="imp-fail">' + log.failed.map((f) =>
+        '<li><b>' + esc(f.file) + '</b> — ' + esc(f.reason) + '</li>').join('') + '</ul>');
+    }
+
+    if (log.seriesAdvanced && Object.keys(log.seriesAdvanced).length) {
+      H.push('<p class="hint">Numbering moved past the imported history: ' +
+        Object.keys(log.seriesAdvanced).map((k) => {
+          const a = log.seriesAdvanced[k];
+          return esc((seriesFor(k).prefix || k) + ' ' + a.from + ' → ' + a.to);
+        }).join(' · ') + '</p>');
+    }
+
+    /* ---- needs review ---- */
+    const groups = {};
+    (log.review || []).forEach((r) => { (groups[r.kind] = groups[r.kind] || []).push(r); });
+    const kinds = Object.keys(groups).sort((a, b) => groups[b].length - groups[a].length);
+    H.push('<h3 class="imp-h">Needs review <small>(' + (log.review || []).length + ' items)</small></h3>');
+    if (!kinds.length) {
+      H.push('<p class="hint">Nothing flagged.</p>');
+    } else {
+      H.push('<div class="imp-review">');
+      kinds.forEach((k) => {
+        const rows = groups[k];
+        H.push('<details><summary><b>' + esc(REVIEW_LABELS[k] || k) + '</b> <span>' +
+               rows.length + '</span></summary><ul>');
+        rows.slice(0, 60).forEach((r) => {
+          H.push('<li><b>' + esc(r.title) + '</b>' +
+                 (r.detail ? '<br>' + esc(typeof r.detail === 'string' ? r.detail : JSON.stringify(r.detail)) : '') +
+                 (r.source ? '<br><code>' + esc(r.source) + '</code>' : '') + '</li>');
+        });
+        if (rows.length > 60) H.push('<li class="hint">… and ' + (rows.length - 60) + ' more</li>');
+        H.push('</ul></details>');
+      });
+      H.push('</div>');
+    }
+
+    H.push('<p class="hint">Every imported document keeps the number, date, figures and ' +
+      'spelling it was issued with. Where a source document\'s own arithmetic does not ' +
+      'add up, the printed figure is what was stored and the correct one is recorded ' +
+      'beside it. Source: <code>' + esc(log.source) + '</code></p>');
+  }
+
+  box.innerHTML = H.join('');
+  const run = $('btnRunImport');
+  if (run) run.addEventListener('click', runImport);
+  const undo = $('btnUndoImport');
+  if (undo && !undo.disabled) undo.addEventListener('click', undoImport);
+}
+
+/* ---------------------------------------------------------
+   17c. Type-ahead — local index and search
+
+   Everything here runs against the data already in this browser: 447 products and 58
+   customers after the archive import. There is no network call, no model and no service
+   worker; unplug the machine and it behaves identically.
+
+   Two decisions carry the whole thing:
+
+   Size is part of a product's name. 1" BEND and 1 ½" BEND are different parts at
+   different prices, so the normaliser keeps digits, fractions, inch marks and decimal
+   points and throws away only case and punctuation. Typing "1 ½" finds the fraction
+   because the query goes through the same normaliser as the product did.
+
+   A missing price is a fact, not a zero. 250 imported products never gave up a rate.
+   They are offered like any other, marked "No saved rate", and selecting one leaves the
+   price box empty rather than filling in 0.
+   --------------------------------------------------------- */
+
+/* The searchable form of a string. Identical rules to itemKey()'s description half, so
+   what the index holds and what a query becomes always agree. */
+function acNorm(s) {
+  return String(s == null ? '' : s).toUpperCase()
+    .replace(/[”“"']/g, '"')
+    .replace(/½/g, ' 1/2').replace(/¼/g, ' 1/4').replace(/¾/g, ' 3/4')
+    .replace(/⅓/g, ' 1/3').replace(/⅔/g, ' 2/3').replace(/⅛/g, ' 1/8')
+    .replace(/\s*-\s*/g, ' ')
+    .replace(/[^A-Z0-9"\/. ]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/* Where each word starts, so "plate" can match the second word of "HR PLATE" without a
+   full substring scan deciding that is as good as matching the first. */
+function wordStarts(hay) {
+  const out = [0];
+  for (let i = 1; i < hay.length; i++) if (hay[i - 1] === ' ') out.push(i);
+  return out;
+}
+
+/* Built once and thrown away whenever the underlying list changes, which is the only
+   thing that can make it stale. Rebuilding all 447 entries takes about a millisecond,
+   so there is no incremental-update machinery to get wrong. */
+const AC_INDEX = { items: null, customers: null, docs: null, rates: new Map() };
+function acInvalidate() {
+  AC_INDEX.items = null;
+  AC_INDEX.customers = null;
+  AC_INDEX.docs = null;
+  AC_INDEX.rates.clear();
+}
+
+function acItemIndex() {
+  if (AC_INDEX.items) return AC_INDEX.items.concat(acDocHistory().items);
+  AC_INDEX.items = DB.items.map((it) => {
+    const desc = acNorm(it.description);
+    const aliases = (it.aliases || []).map(acNorm).filter((a) => a && a !== desc);
+    return {
+      ref: it, desc: desc, aliases: aliases,
+      starts: wordStarts(desc),
+      hsn: String(it.hsn || '').toUpperCase(),
+      use: num(it.useCount) || 0,
+      when: String(it.lastUsed || it.latestRateDate || '')
+    };
+  });
+  return AC_INDEX.items.concat(acDocHistory().items);
+}
+
+function acCustomerIndex() {
+  if (AC_INDEX.customers) return AC_INDEX.customers.concat(acDocHistory().customers);
+  AC_INDEX.customers = DB.customers.map((c) => {
+    const name = acNorm(c.name);
+    const aliases = (c.aliases || []).map(acNorm).filter((a) => a && a !== name);
+    return {
+      ref: c, desc: name, aliases: aliases,
+      starts: wordStarts(name),
+      hsn: String(c.gstin || '').toUpperCase(),          // the GSTIN plays the code role
+      phone: String(c.phone || '').replace(/\D/g, ''),
+      use: 0,
+      when: String(c.lastUsed || '')
+    };
+  });
+  return AC_INDEX.customers.concat(acDocHistory().customers);
+}
+
+/* ---------- suggestions from every past document (2026-11-20) ----------
+   The saved Customers and Products lists only hold what someone saved on purpose. A
+   client typed straight into an invoice, or a line never added to the price list, would
+   otherwise never be offered again. So every document on file is read once, and whatever
+   the saved lists do not already cover is offered too, marked "from past documents".
+   Picking one of these turns it into a real customer / product record. */
+function acDocHistory() {
+  if (AC_INDEX.docs) return AC_INDEX.docs;
+  const custKnown = new Set(), itemKnown = new Set(), gstKnown = new Set();
+  DB.customers.forEach((c) => {
+    custKnown.add(acNorm(c.name));
+    (c.aliases || []).forEach((a) => custKnown.add(acNorm(a)));
+    if (c.gstin) gstKnown.add(String(c.gstin).toUpperCase().trim());
+  });
+  DB.items.forEach((it) => {
+    itemKnown.add(acNorm(it.description));
+    (it.aliases || []).forEach((a) => itemKnown.add(acNorm(a)));
+  });
+
+  const custs = new Map(), items = new Map();
+  (DB.quotes || []).forEach((q) => {
+    if (!q || q === Q || !(q.committed || q.imported)) return;
+    const date = String(q.date || '');
+    const c = q.customer || {};
+    const cn = acNorm(c.name);
+    const g = String(c.gstin || '').toUpperCase().trim();
+    if (cn && !custKnown.has(cn) && !(g && gstKnown.has(g))) {
+      const prev = custs.get(cn);
+      if (!prev || date >= prev.lastUsed) {
+        const ref = { id: 'doc-c:' + cn, _fromDoc: true, lastUsed: date };
+        PARTY_FIELDS.forEach((f) => { ref[f] = String(c[f] || (prev && prev[f]) || ''); });
+        custs.set(cn, ref);
+      }
+    }
+    (q.lines || []).forEach((l) => {
+      if (!l || l.sectionHeading) return;
+      const desc = String(l.description || '').trim();
+      const k = acNorm(desc);
+      if (!k || itemKnown.has(k)) return;
+      if (l.productId && DB.items.some((x) => x.id === l.productId)) return;
+      let it = items.get(k);
+      if (!it) {
+        it = { id: 'doc-i:' + k, _fromDoc: true, description: desc, hsn: '', unit: '',
+               unitPrice: 0, taxable: true, latestRate: null, latestRateDate: '',
+               rateHistory: [], aliases: [], useCount: 0, lastUsed: '' };
+        items.set(k, it);
+      }
+      it.useCount++;
+      if (date >= it.lastUsed) {
+        it.lastUsed = date;
+        it.description = desc;
+        if (l.hsn) it.hsn = l.hsn;
+        if (l.unit) it.unit = l.unit;
+        it.taxable = l.taxable !== false;
+      }
+      const rate = num(l.unitPrice);
+      if (rate > 0) {
+        it.rateHistory.push({ rate: rate, date: date, source: q.number || '' });
+        if (!it.latestRateDate || date >= it.latestRateDate) { it.latestRate = rate; it.latestRateDate = date; }
+      }
+    });
+  });
+
+  AC_INDEX.docs = {
+    customers: [...custs.values()].map((c) => {
+      const name = acNorm(c.name);
+      return { ref: c, desc: name, aliases: [], starts: wordStarts(name),
+               hsn: String(c.gstin || '').toUpperCase(),
+               phone: String(c.phone || '').replace(/\D/g, ''), use: 0, when: c.lastUsed };
+    }),
+    items: [...items.values()].map((it) => {
+      const desc = acNorm(it.description);
+      return { ref: it, desc: desc, aliases: [], starts: wordStarts(desc),
+               hsn: String(it.hsn || '').toUpperCase(), use: it.useCount, when: it.lastUsed };
+    })
+  };
+  return AC_INDEX.docs;
+}
+
+/** A customer offered from a past document becomes a saved customer when picked. */
+function realCustomerFrom(ref) {
+  if (!ref || !ref._fromDoc) return ref;
+  const c = blankCustomer();
+  PARTY_FIELDS.forEach((f) => { if (ref[f]) c[f] = ref[f]; });
+  c.lastUsed = todayISO();
+  DB.customers.push(c);
+  touchCustomer(c.id);
+  acInvalidate();
+  save();
+  refreshPickers();
+  return c;
+}
+
+/** Likewise a product offered from a past document, with every rate it was charged at. */
+function realProductFrom(ref) {
+  if (!ref || !ref._fromDoc) return ref;
+  const it = blankItem({
+    description: ref.description, hsn: ref.hsn || '', unit: ref.unit || '',
+    unitPrice: num(ref.latestRate) || 0, taxable: ref.taxable !== false,
+    latestRate: ref.latestRate, latestRateDate: ref.latestRateDate,
+    rateHistory: ref.rateHistory.slice(), useCount: ref.useCount, lastUsed: todayISO()
+  });
+  DB.items.push(it);
+  touchProduct(it.id);
+  acInvalidate();
+  save();
+  refreshPickers();
+  return it;
+}
+
+/* How well one index entry answers one query, or 0 for no answer at all.
+
+   The bands are far enough apart that no amount of past usage can lift a mere substring
+   match above something that starts with what was typed — usage breaks ties inside a
+   band, it does not cross bands. */
+function acScore(e, q, qDigits) {
+  let base = 0;
+
+  if (e.desc === q) base = 1000;                                   // exact
+  else if (e.desc.indexOf(q) === 0) base = 800;                    // starts with
+  else {
+    for (let i = 1; i < e.starts.length; i++) {                    // a word starts with it
+      if (e.desc.startsWith(q, e.starts[i])) { base = 600; break; }
+    }
+  }
+
+  if (!base) {
+    for (const a of e.aliases) {                                   // a previous spelling
+      if (a === q) { base = 560; break; }
+      if (a.indexOf(q) === 0 || a.indexOf(' ' + q) >= 0) { base = 520; break; }
+      if (a.indexOf(q) > 0) { base = 480; break; }
+    }
+  }
+
+  /* The code field: HSN/SAC on a product, GSTIN on a customer. Two passes, because a
+     GSTIN is not digits — 36ABCDE1234F1Z5 is mostly letters, and searching only its
+     digits would never find it from the middle. A single unspaced token is tried
+     verbatim first, then the digits alone so a phone number still works when it was
+     typed with spaces. Neither pass runs for a query with a space in it, so "1 1/2"
+     is never compared against a code. */
+  if (!base && q.length >= 3 && q.indexOf(' ') < 0 && e.hsn) {
+    if (e.hsn.indexOf(q) === 0) base = 440;
+    else if (e.hsn.indexOf(q) > 0) base = 400;
+  }
+  if (!base && qDigits.length >= 3) {
+    if (e.hsn && e.hsn.indexOf(qDigits) === 0) base = 440;
+    else if (e.hsn && e.hsn.indexOf(qDigits) > 0) base = 400;
+    else if (e.phone && e.phone.indexOf(qDigits) >= 0) base = 400;
+  }
+
+  if (!base && e.desc.indexOf(q) > 0) base = 200;                  // contains
+
+  if (!base) return 0;
+
+  /* Inside a band: how often it has been used, then how recently. Both are capped so a
+     product used 200 times cannot swamp the band it sits in. */
+  const useBonus = Math.min(40, Math.log(1 + e.use) * 12);
+  const recent = e.when ? Math.min(30, Math.max(0, 30 - daysSince(e.when) / 30)) : 0;
+  return base + useBonus + recent;
+}
+
+function daysSince(iso) {
+  const t = Date.parse(String(iso).slice(0, 10) + 'T00:00:00Z');
+  if (!isFinite(t)) return 9999;
+  return Math.max(0, (Date.now() - t) / 86400000);
+}
+
+/** The best `limit` matches for what has been typed. */
+function acSearch(kind, raw, limit) {
+  const q = acNorm(raw);
+  if (q.length < 1) return [];
+  const qDigits = q.replace(/\D/g, '');
+  const index = kind === 'customer' ? acCustomerIndex() : acItemIndex();
+
+  const hits = [];
+  for (let i = 0; i < index.length; i++) {
+    const s = acScore(index[i], q, qDigits);
+    if (s > 0) hits.push({ e: index[i], s: s });
+  }
+  hits.sort((a, b) => b.s - a.s ||
+                      b.e.use - a.e.use ||
+                      a.e.desc.length - b.e.desc.length ||
+                      a.e.desc.localeCompare(b.e.desc));
+  return hits.slice(0, limit || 8).map((h) => h.e.ref);
+}
+
+/* ---------- rate history ----------
+   The archive recorded the same rate many times over; what is useful is the distinct
+   prices and when each was last charged. */
+function rateHistoryOf(it) {
+  /* Memoised, because this is on the keystroke path: eight suggestions redrawn on every
+     character, each collapsing and sorting a list that in the archive runs to forty
+     entries. The cache is cleared by acInvalidate(), which is called from every place
+     that can change a product — so it can never serve a stale price. */
+  const hit = AC_INDEX.rates.get(it.id);
+  if (hit) return hit;
+
+  const seen = new Map();
+  (it.rateHistory || []).forEach((r) => {
+    const rate = num(r.rate);
+    if (!rate) return;
+    const prev = seen.get(rate);
+    if (!prev || String(r.date || '') > String(prev.date || '')) {
+      seen.set(rate, { rate: rate, date: r.date || '', source: r.source || '' });
+    }
+  });
+  const out = [...seen.values()].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  AC_INDEX.rates.set(it.id, out);
+  return out;
+}
+
+/** The rate to offer for a product, or null when the archive never gave one. */
+function knownRate(it) {
+  if (it.latestRate != null && num(it.latestRate) > 0) return num(it.latestRate);
+  if (num(it.unitPrice) > 0) return num(it.unitPrice);
+  const h = rateHistoryOf(it);
+  return h.length ? h[0].rate : null;
+}
+
+/* "Aug 2026" — enough to date a price without spelling out a day nobody needs. */
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function shortMonth(iso) {
+  const p = String(iso || '').split('-');
+  if (p.length < 2) return '';
+  const m = parseInt(p[1], 10);
+  return MONTHS[m - 1] ? MONTHS[m - 1] + ' ' + p[0] : '';
+}
+
+/* ---------------------------------------------------------
+   17d. Type-ahead — the dropdown
+
+   One panel for the whole app, parked on <body> and positioned with position:fixed.
+   Anchoring it inside the field's own cell would be less code, but the line-items table
+   and the form pane both scroll and both clip their overflow, so the list would be cut
+   off exactly when it got long. Fixed positioning also makes staying inside a 360px
+   screen a matter of clamping two numbers.
+   --------------------------------------------------------- */
+const AC = {
+  open: false,
+  input: null,          // the field being typed into
+  kind: '',             // 'item' | 'customer'
+  rows: [],             // what is on offer, in order
+  active: -1,           // which row the keyboard is on
+  onPick: null,         // what to do with the chosen row
+  reposition: null
+};
+
+function acPanel() { return $('acPanel'); }
+
+function acClose() {
+  if (!AC.open) return;
+  AC.open = false;
+  const p = acPanel();
+  if (p) { p.hidden = true; p.innerHTML = ''; }
+  if (AC.input) AC.input.setAttribute('aria-expanded', 'false');
+  if (AC.reposition) {
+    window.removeEventListener('scroll', AC.reposition, true);
+    window.removeEventListener('resize', AC.reposition);
+    AC.reposition = null;
+  }
+  AC.input = null; AC.rows = []; AC.active = -1; AC.onPick = null;
+}
+
+/* Fixed to the viewport, under the field unless there is more room above it — which is
+   what happens on a phone once the on-screen keyboard has taken the bottom half. */
+function acPlace() {
+  const p = acPanel();
+  if (!p || !AC.input) return;
+  const r = AC.input.getBoundingClientRect();
+  const vw = window.innerWidth || 360, vh = window.innerHeight || 640;
+  const M = 8;                                   // never touch the screen edge
+
+  /* Wide enough to read a product name on one line where there is room for it — the
+     description column is narrow, and matching it exactly would wrap most of the
+     archive's descriptions onto three lines. Clamped to the screen, so on a phone the
+     field's own width is what it gets. */
+  const width = Math.min(Math.max(r.width, 340), vw - M * 2);
+  let left = r.left;
+  if (left + width > vw - M) left = vw - M - width;
+  if (left < M) left = M;
+
+  const below = vh - r.bottom - M, above = r.top - M;
+  const flip = below < 150 && above > below;
+  const room = Math.max(120, flip ? above : below);
+
+  p.style.width = width + 'px';
+  p.style.left = left + 'px';
+  p.style.maxHeight = Math.min(300, room) + 'px';
+  if (flip) { p.style.top = 'auto'; p.style.bottom = (vh - r.top + 4) + 'px'; }
+  else { p.style.bottom = 'auto'; p.style.top = (r.bottom + 4) + 'px'; }
+}
+
+/** One suggestion: what it is on the first line, how it is priced on the second. */
+function acRowHtml(kind, row, i, active) {
+  const cls = 'ac-opt' + (i === active ? ' active' : '') + (row.action ? ' ac-action' : '');
+  if (row.action) {
+    return '<div class="' + cls + '" data-i="' + i + '" role="option">' +
+           '<b>+ ' + esc(row.label) + '</b></div>';
+  }
+  const o = row.ref;
+  let meta;
+  if (kind === 'customer') {
+    meta = [o.gstin && 'GSTIN ' + o.gstin, o.phone, o.state,
+            o.lastUsed && 'Last used ' + fmtDate(o.lastUsed)].filter(Boolean).join(' · ');
+    if (!meta) meta = 'No other details saved';
+    if (o._fromDoc) meta += ' · from past documents';
+  } else {
+    const rate = knownRate(o);
+    const hist = rateHistoryOf(o);
+    meta = [
+      o.hsn && 'HSN ' + o.hsn,
+      o.unit,
+      /* the whole point of decision 3: say so, do not print a zero */
+      rate == null ? '<i class="ac-norate">No saved rate</i>' : DB.settings.currency + fmtNum(rate, 2),
+      hist.length > 1 ? hist.length + ' rates' : '',
+      o.latestRateDate ? shortMonth(o.latestRateDate) : '',
+      o._fromDoc ? 'from past documents' : ''
+    ].filter(Boolean).join(' · ');
+  }
+  return '<div class="' + cls + '" data-i="' + i + '" role="option">' +
+         '<b>' + esc(o.description || o.name || '(untitled)') + '</b>' +
+         '<small>' + meta + '</small></div>';
+}
+
+function acRender() {
+  const p = acPanel();
+  if (!p) return;
+  if (!AC.rows.length) { acClose(); return; }
+  p.innerHTML = AC.rows.map((r, i) => acRowHtml(AC.kind, r, i, AC.active)).join('');
+  p.hidden = false;
+  AC.open = true;
+  if (AC.input) AC.input.setAttribute('aria-expanded', 'true');
+  acPlace();
+  if (!AC.reposition) {
+    AC.reposition = () => { if (AC.open) acPlace(); };
+    /* capture, so a scroll inside the form pane repositions it too */
+    window.addEventListener('scroll', AC.reposition, true);
+    window.addEventListener('resize', AC.reposition);
+  }
+}
+
+function acScrollIntoView() {
+  const p = acPanel();
+  const el = p && p.querySelector('.ac-opt.active');
+  if (!el) return;
+  const top = el.offsetTop, bottom = top + el.offsetHeight;
+  if (top < p.scrollTop) p.scrollTop = top;
+  else if (bottom > p.scrollTop + p.clientHeight) p.scrollTop = bottom - p.clientHeight;
+}
+
+/** Open (or refresh) the list for a field. */
+function acShow(input, kind, text, onPick, addLabel) {
+  const matches = acSearch(kind, text, 8);
+  const rows = matches.map((ref) => ({ ref: ref }));
+  /* Nothing found is a result too, and the useful thing to offer then is the way to
+     add it — otherwise the user has no idea whether the search failed or the product
+     genuinely is not there. */
+  if (!rows.length && String(text || '').trim().length >= 2 && addLabel) {
+    rows.push({ action: 'add', label: addLabel });
+  }
+  AC.input = input; AC.kind = kind; AC.rows = rows; AC.onPick = onPick;
+  /* A real suggestion is highlighted so Enter takes it. "+ Add as new" is not: creating
+     a price-list entry should be something the user reached for, not something Enter did
+     while they were typing. Arrow down to it, or tap it. */
+  AC.active = rows.length && !rows[0].action ? 0 : -1;
+  acRender();
+}
+
+function acPick(i) {
+  const row = AC.rows[i];
+  const pick = AC.onPick;
+  if (!row || !pick) { acClose(); return; }
+  acClose();
+  pick(row);
+}
+
+/** Arrow keys, Enter, Escape. Returns true when the key was the list's, not the field's. */
+function acKey(e) {
+  if (!AC.open || e.target !== AC.input) return false;
+  const k = e.key;
+  if (k === 'ArrowDown' || k === 'ArrowUp') {
+    AC.active = (AC.active + (k === 'ArrowDown' ? 1 : -1) + AC.rows.length) % AC.rows.length;
+    acRender(); acScrollIntoView();
+    return true;
+  }
+  if (k === 'Enter' || k === 'Tab') {
+    /* Nothing highlighted means the only thing on offer is "+ Add as a new product",
+       which is never taken by accident: the list steps out of the way and Enter does
+       what it always does, which is start the next line. */
+    if (AC.active < 0) { acClose(); return false; }
+    /* Consumed either way. Enter must not reach the line-items table, which would insert
+       a row under the one just filled in; and Tab's job — move on to the next field —
+       is what focusAfterPick() does, more usefully. */
+    acPick(AC.active);
+    return true;
+  }
+  if (k === 'Escape') { acClose(); return true; }
+  return false;
+}
+
+function bindAutocomplete() {
+  const p = acPanel();
+  if (!p) return;
+
+  /* pointerdown, not click: a click would arrive after the field's blur has already
+     closed the panel, so nothing would be there to click */
+  p.addEventListener('pointerdown', (e) => {
+    const opt = e.target.closest('.ac-opt');
+    if (!opt) return;
+    e.preventDefault();                       // keep focus where it is
+    acPick(parseInt(opt.dataset.i, 10));
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (acKey(e)) { e.preventDefault(); e.stopPropagation(); }
+  }, true);                                   // capture, so the table never sees Enter
+
+  document.addEventListener('pointerdown', (e) => {
+    if (AC.open && !e.target.closest('#acPanel') && e.target !== AC.input) acClose();
+  });
+  document.addEventListener('focusin', (e) => {
+    if (AC.open && e.target !== AC.input && !e.target.closest('#acPanel')) acClose();
+  });
+}
+
+/* ---------------------------------------------------------
+   17e. Type-ahead — what selecting something does
+   --------------------------------------------------------- */
+
+/** Fill a line from a product. An explicit choice fills every field it knows, which is
+    the point of choosing; a product with no rate leaves the price BLANK rather than
+    writing a zero the user would have to notice and delete. */
+function applyProductToLine(line, it) {
+  line.description = it.description || '';
+  line.productId = it.id;
+  if (it.hsn) line.hsn = it.hsn;
+  if (it.unit) line.unit = it.unit;
+  const rate = knownRate(it);
+  if (rate != null) line.unitPrice = rate;
+  else if (!num(line.unitPrice)) line.unitPrice = '';     // blank, never 0
+  if (it.taxable === false) line.taxable = false;
+}
+
+/** Wire the description box of one row. Called for every row renderLines() draws. */
+function attachLineTypeahead(tr, line) {
+  const input = tr.querySelector('[data-f="description"]');
+  if (!input) return;
+  input.setAttribute('autocomplete', 'off');
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-expanded', 'false');
+
+  const open = () => {
+    /* A heading row names a section, not a product. */
+    if (line.sectionHeading) return acClose();
+    acShow(input, 'item', input.value, (row) => {
+      if (row.action) {
+        const it = createProductFrom(line, input.value);
+        applyProductToLine(line, it);
+      } else {
+        applyProductToLine(line, realProductFrom(row.ref));
+      }
+      renderLines();
+      refresh();
+      focusAfterPick(line.id);
+    }, 'Add “' + String(input.value).trim() + '” as a new product');
+  };
+
+  input.addEventListener('input', open);
+  input.addEventListener('focus', () => { if (String(input.value).trim()) open(); });
+  input.addEventListener('blur', () => { setTimeout(() => { if (AC.input === input) acClose(); }, 120); });
+}
+
+/** After choosing a product the next thing wanted is the quantity, or on the letterhead
+    layouts the rate expression. renderLines() has just replaced the row, so the field to
+    focus has to be found again rather than held on to. */
+function focusAfterPick(lineId) {
+  const tr = document.querySelector('#linesBody tr[data-id="' + lineId + '"]');
+  if (!tr) return;
+  const want = template(Q).fields.rateExpr ? '[data-f="rateExpr"]'
+             : template(Q).fields.qtyUnit ? '[data-f="qty"]' : '[data-f="unitPrice"]';
+  const el = tr.querySelector(want) || tr.querySelector('[data-f="unitPrice"]');
+  if (el) { el.focus(); if (el.select) el.select(); }
+}
+
+/** The "+ Add as a new product" path. Creates the record straight away so the next line
+    can already find it; the HSN, unit and price the user goes on to type are copied
+    across when the document is saved. */
+function createProductFrom(line, typed) {
+  const desc = String(typed || line.description || '').trim();
+  const it = blankItem({
+    description: desc, hsn: line.hsn || '', unit: line.unit || '',
+    unitPrice: num(line.unitPrice) || 0, useCount: 0, lastUsed: todayISO()
+  });
+  DB.items.push(it);
+  touchProduct(it.id);
+  acInvalidate();
+  save();
+  refreshPickers();
+  toast('“' + desc + '” added to the price list');
+  return it;
+}
+
+/* ---------- customers ---------- */
+function applyCustomerToDoc(c) {
+  Q.customerId = c.id;
+  PARTY_FIELDS.forEach((f) => { if (c[f]) Q.customer[f] = c[f]; });
+  Object.keys(BILL_IDS).forEach((id) => { $(id).value = Q.customer[BILL_IDS[id]] || ''; });
+  $('q_customerPicker').value = c.id;
+  c.lastUsed = todayISO();
+  touchCustomer(c.id);
+  acInvalidate();
+  refresh();
+}
+
+function attachCustomerTypeahead() {
+  const input = $('c_name');
+  if (!input) return;
+  input.setAttribute('autocomplete', 'off');
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-expanded', 'false');
+
+  const open = () => acShow(input, 'customer', input.value, (row) => {
+    if (row.action) {
+      const c = blankCustomer();
+      c.name = String(input.value).trim();
+      c.lastUsed = todayISO();
+      DB.customers.push(c);
+      touchCustomer(c.id);
+      acInvalidate();
+      save();
+      refreshPickers();
+      applyCustomerToDoc(c);
+      toast('“' + c.name + '” added to customers');
+    } else {
+      const fromDoc = row.ref._fromDoc;
+      applyCustomerToDoc(realCustomerFrom(row.ref));
+      toast(row.ref.name + (fromDoc ? ' — saved to customers' : ''));
+    }
+  }, 'Add “' + String(input.value).trim() + '” as a new customer');
+
+  input.addEventListener('input', open);
+  input.addEventListener('focus', () => { if (String(input.value).trim()) open(); });
+  input.addEventListener('blur', () => { setTimeout(() => { if (AC.input === input) acClose(); }, 120); });
+}
+
+/* ---------- rate history ----------
+   Offered from a small button beside the price, only on a line linked to a product that
+   has more than one known rate. It is a choice, never a substitution: nothing changes
+   until a rate is picked. */
+function openRateHistory(btn, line) {
+  const it = DB.items.find((x) => x.id === line.productId);
+  if (!it) return;
+  const hist = rateHistoryOf(it);
+  if (!hist.length) return;
+
+  AC.input = btn; AC.kind = 'rate';
+  AC.rows = hist.map((h) => ({ ref: h }));
+  AC.active = 0;
+  AC.onPick = (row) => {
+    line.unitPrice = row.ref.rate;
+    renderLines();
+    refresh();
+  };
+  const p = acPanel();
+  p.innerHTML = '<div class="ac-head">' + esc(it.description) + ' — past rates</div>' +
+    hist.map((h, i) => '<div class="ac-opt' + (i === 0 ? ' active' : '') + '" data-i="' + i +
+      '" role="option"><b>' + esc(DB.settings.currency + fmtNum(h.rate, 2)) + '</b>' +
+      '<small>' + esc([shortMonth(h.date) || 'date unknown', h.source].filter(Boolean).join(' · ')) +
+      '</small></div>').join('');
+  p.hidden = false;
+  AC.open = true;
+  acPlace();
+  if (!AC.reposition) {
+    AC.reposition = () => { if (AC.open) acPlace(); };
+    window.addEventListener('scroll', AC.reposition, true);
+    window.addEventListener('resize', AC.reposition);
+  }
+}
+
+/* ---------- learning ----------
+   Run when a document is saved, so a half-typed line never teaches the price list
+   anything. Nothing here deletes or renames a product. */
+function learnFromDocument(q) {
+  const today = q.date || todayISO();
+  let touched = false;
+
+  q.lines.forEach((l) => {
+    if (l.sectionHeading || !printableLine(l)) return;
+    const typed = String(l.description || '').trim();
+    if (!typed) return;
+
+    let it = l.productId ? DB.items.find((x) => x.id === l.productId) : null;
+    if (!it) {
+      /* Matched on the normalised key, which keeps every digit, fraction and inch mark.
+         So "hr plate" finds HR PLATE, and 1 ½" BEND never finds 1" BEND. */
+      const k = itemKey({ description: typed, hsn: l.hsn });
+      it = DB.items.find((x) => itemKey(x) === k) ||
+           DB.items.find((x) => itemKey({ description: x.description }) === itemKey({ description: typed }));
+    }
+    if (!it) return;                       /* genuinely new — added only on request */
+
+    it.useCount = (num(it.useCount) || 0) + 1;
+    it.lastUsed = today;
+    if (!it.hsn && l.hsn) it.hsn = l.hsn;
+    if (!it.unit && l.unit) it.unit = l.unit;
+
+    /* A different spelling of the same product becomes an alias, not a second product. */
+    if (typed !== it.description) {
+      if (!Array.isArray(it.aliases)) it.aliases = [];
+      if (it.aliases.indexOf(typed) < 0) it.aliases.push(typed);
+    }
+
+    /* A price charged today is worth remembering, and the old ones are worth keeping. */
+    const rate = num(l.unitPrice);
+    if (rate > 0) {
+      if (!Array.isArray(it.rateHistory)) it.rateHistory = [];
+      const already = it.rateHistory.some((r) => num(r.rate) === rate && r.date === today);
+      if (!already) it.rateHistory.push({ rate: rate, date: today, source: q.number || '' });
+      if (!it.latestRateDate || today >= it.latestRateDate) {
+        it.latestRate = rate;
+        it.latestRateDate = today;
+      }
+      if (!num(it.unitPrice)) it.unitPrice = rate;
+    }
+    l.productId = it.id;
+    touchProduct(it.id);
+    touched = true;
+  });
+
+  let c = q.customerId ? DB.customers.find((x) => x.id === q.customerId) : null;
+  /* A client typed straight in, never picked or saved: save them now, so they are
+     suggested next time. Matched first on GSTIN, then on the name, so nobody is added twice. */
+  const typedName = String(q.customer.name || '').trim();
+  if (!c && typedName) {
+    const g = String(q.customer.gstin || '').toUpperCase().trim();
+    const n = acNorm(typedName);
+    c = (g && DB.customers.find((x) => String(x.gstin || '').toUpperCase().trim() === g)) ||
+        DB.customers.find((x) => acNorm(x.name) === n || (x.aliases || []).some((a) => acNorm(a) === n)) || null;
+    if (!c) {
+      c = blankCustomer();
+      PARTY_FIELDS.forEach((f) => { if (q.customer[f]) c[f] = q.customer[f]; });
+      DB.customers.push(c);
+    }
+    q.customerId = c.id;
+  }
+  if (c) {
+    c.lastUsed = today;
+    /* fill blanks from the document; never overwrite what is already on the record */
+    PARTY_FIELDS.forEach((f) => { if (!c[f] && q.customer[f]) c[f] = q.customer[f]; });
+    const typed = String(q.customer.name || '').trim();
+    if (typed && typed !== c.name) {
+      if (!Array.isArray(c.aliases)) c.aliases = [];
+      if (c.aliases.indexOf(typed) < 0) c.aliases.push(typed);
+    }
+    touchCustomer(c.id);
+    touched = true;
+  }
+
+  if (touched) acInvalidate();
+}
+
+/* ---------------------------------------------------------
+   18. Preview zoom
+   --------------------------------------------------------- */
+let zoom = 0.75;
+/* Whether the zoom above was computed against a preview pane that had a width. See
+   fitZoom(): before Home existed the editor was always on screen at boot, and it no
+   longer is. */
+let zoomFitted = false;
+
+function applyZoom() {
+  $('paperShadow').style.transform = 'scale(' + zoom + ')';
+  $('paperShadow').style.marginBottom = (297 * (zoom - 1)) + 'mm';
+  $('zoomLabel').textContent = Math.round(zoom * 100) + '%';
+}
+
+function fitZoom() {
+  const avail = $('previewScroll').clientWidth - 44;
+  /* Nothing to fit to — the editor is not the screen being shown, so its preview pane has
+     no width yet. showView() calls this again when the editor appears. */
+  if (avail <= 0) return;
+  const mmPx = 96 / 25.4;
+  zoom = Math.max(0.35, Math.min(1.1, avail / (210 * mmPx)));
+  zoomFitted = true;
+  applyZoom();
+}
+
+function bindZoom() {
+  $$('.zoom [data-zoom]').forEach((b) => {
+    b.addEventListener('click', () => {
+      zoom = Math.max(0.3, Math.min(1.6, zoom + (b.dataset.zoom === '+' ? 0.1 : -0.1)));
+      applyZoom();
+    });
+  });
+  window.addEventListener('resize', debounce(fitZoom, 150));
+}
+
+/* ---------------------------------------------------------
+   18b. Bills & receipts  (2026-11-17)
+
+   Upload other people's paperwork — purchase bills, sales bills made elsewhere, cash
+   receipts — and the app reads the figures, lets you check them, and keeps a ledger with
+   totals, cash vs bank, GST in vs out, and a monthly chart, in the LedgerSight style.
+
+   Free and offline, by choice (no AI service):
+     · a PDF with real text is read with pdf.js, line by line;
+     · a photo, or a scanned PDF with no text, is cleaned up and read with Tesseract.js.
+   Both libraries are in assets/vendor and are loaded only the first time a bill is read.
+
+   The image is NEVER kept: it is read in memory, shown as a thumbnail while you check the
+   figures, and dropped when you save or skip. Only the numbers are stored (DB.bills, in
+   the meta store under 'bills'), so they travel in backups and the cloud backup.
+
+   Nothing is saved without being looked at: every reading opens in a form, doubtful
+   fields are marked, and the check line says whether taxable + tax = total.
+   --------------------------------------------------------- */
+const VENDOR = 'assets/vendor/';
+const BILL_KINDS = { purchase: 'Purchase', sale: 'Sale' };
+const BILL_MODES = { cash: 'Cash', bank: 'Bank / UPI', credit: 'Credit (unpaid)' };
+/* What a purchase was for — the Money screen's "where the money goes" */
+const BILL_CATS = { material: 'Material / stock', labour: 'Labour', jobwork: 'Job work / services', transport: 'Transport',
+  tools: 'Tools & consumables', power: 'Electricity / power', fuel: 'Fuel', rent: 'Rent', office: 'Office & phone', other: 'Other' };
+const BILL_MAX_PAGES = 5;
+let BILLQ = [];                 /* readings waiting to be checked */
+let BILL_FILTER = { period: 'fy', kind: '', mode: '', q: '' };
+let billEditId = null;          /* a saved bill being edited in the review form */
+
+/** Two devices' bills, by id: this device's copy wins, the other device adds the rest. */
+function mergeBillLists(local, incoming) {
+  const out = (Array.isArray(local) ? local : []).slice();
+  const have = new Set(out.map((b) => b && b.id));
+  (Array.isArray(incoming) ? incoming : []).forEach((b) => { if (b && b.id && !have.has(b.id)) out.push(b); });
+  return out;
+}
+
+/* ---------- loading the readers, once ---------- */
+const scriptOnce = {};
+function loadScript(src) {
+  if (scriptOnce[src]) return scriptOnce[src];
+  scriptOnce[src] = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src; s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => { delete scriptOnce[src]; reject(new Error('could not load ' + src)); };
+    document.head.appendChild(s);
+  });
+  return scriptOnce[src];
+}
+/* The single phone file has no assets folder beside it, so the readers cannot load there. */
+const readersAvailable = () => typeof location === 'undefined' || location.protocol !== 'file:';
+
+async function pdfLib() {
+  await loadScript(VENDOR + 'pdfjs/pdf.min.js');
+  const lib = window.pdfjsLib;
+  if (!lib) throw new Error('the PDF reader did not start');
+  lib.GlobalWorkerOptions.workerSrc = VENDOR + 'pdfjs/pdf.worker.min.js';
+  return lib;
+}
+
+let ocrWorkerP = null, ocrProgress = null;
+async function ocrWorker() {
+  if (ocrWorkerP) return ocrWorkerP;
+  ocrWorkerP = (async () => {
+    await loadScript(VENDOR + 'tesseract/tesseract.min.js');
+    const T = window.Tesseract;
+    if (!T) throw new Error('the text reader did not start');
+    const abs = (p) => new URL(VENDOR + p, location.href).href;
+    const w = await T.createWorker('eng', 1, {
+      workerPath: abs('tesseract/worker.min.js'),
+      corePath: abs('tesseract/core'),          /* picks the SIMD build where the device has it */
+      langPath: abs('tesseract/lang'),
+      cacheMethod: 'none',                      /* nothing written to this browser's storage */
+      workerBlobURL: false,
+      logger: (m) => { if (ocrProgress && m && typeof m.progress === 'number') ocrProgress(m.status, m.progress); }
+    });
+    await w.setParameters({ preserve_interword_spaces: '1' });
+    return w;
+  })();
+  ocrWorkerP.catch(() => { ocrWorkerP = null; });
+  return ocrWorkerP;
+}
+
+/* ---------- getting text out of a file ---------- */
+/** An image made easier to read: upright, at least ~1800px on its long side, in grey. */
+async function cleanImage(source) {
+  let bmp;
+  if (source instanceof HTMLCanvasElement) bmp = source;
+  else {
+    try { bmp = await createImageBitmap(source, { imageOrientation: 'from-image' }); }
+    catch (e) {
+      const url = URL.createObjectURL(source);
+      bmp = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+      URL.revokeObjectURL(url);
+    }
+  }
+  const W = bmp.width, H = bmp.height, long = Math.max(W, H);
+  const k = long < 1800 ? 1800 / long : long > 3200 ? 3200 / long : 1;
+  const c = document.createElement('canvas');
+  c.width = Math.round(W * k); c.height = Math.round(H * k);
+  const x = c.getContext('2d');
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(bmp, 0, 0, c.width, c.height);
+  const d = x.getImageData(0, 0, c.width, c.height), px = d.data;
+  /* grey, then stretch the contrast so faint print and grey paper separate */
+  let lo = 255, hi = 0;
+  const g = new Uint8ClampedArray(px.length / 4);
+  for (let i = 0, j = 0; i < px.length; i += 4, j++) {
+    const v = (px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114) | 0;
+    g[j] = v; if (v < lo) lo = v; if (v > hi) hi = v;
+  }
+  const span = Math.max(1, hi - lo);
+  for (let i = 0, j = 0; i < px.length; i += 4, j++) {
+    const v = ((g[j] - lo) * 255 / span) | 0;
+    px[i] = px[i + 1] = px[i + 2] = v;
+  }
+  x.putImageData(d, 0, 0);
+  return c;
+}
+
+async function ocrCanvas(canvas, onStep) {
+  const w = await ocrWorker();
+  ocrProgress = (status, p) => onStep && onStep(status === 'recognizing text' ? 'Reading the text' : 'Getting ready', p);
+  try { const r = await w.recognize(canvas); return r && r.data ? r.data.text || '' : ''; }
+  finally { ocrProgress = null; }
+}
+
+/** Text of a PDF page with its lines put back together from the positions of the words. */
+async function pdfPageText(page) {
+  const tc = await page.getTextContent();
+  const rows = [];
+  tc.items.forEach((it) => {
+    if (!it.str || !it.str.trim()) return;
+    const x = it.transform[4], y = it.transform[5];
+    let row = rows.find((r) => Math.abs(r.y - y) <= 3);
+    if (!row) { row = { y: y, items: [] }; rows.push(row); }
+    row.items.push({ x: x, w: it.width || 0, s: it.str });
+  });
+  rows.sort((a, b) => b.y - a.y);
+  return rows.map((r) => {
+    r.items.sort((a, b) => a.x - b.x);
+    let line = '', end = null;
+    r.items.forEach((it) => {
+      if (end !== null) line += it.x - end > 12 ? '   ' : (it.x - end > 1.5 ? ' ' : '');
+      line += it.s; end = it.x + it.w;
+    });
+    return line;
+  }).join('\n');
+}
+
+async function thumbOf(canvas) {
+  const t = document.createElement('canvas'), k = 360 / Math.max(canvas.width, canvas.height);
+  t.width = Math.round(canvas.width * k); t.height = Math.round(canvas.height * k);
+  t.getContext('2d').drawImage(canvas, 0, 0, t.width, t.height);
+  return t.toDataURL('image/jpeg', 0.7);
+}
+
+/** { text, method, thumb } for one uploaded file. */
+async function readBillFile(file, onStep) {
+  const isPdf = /pdf$/i.test(file.type) || /\.pdf$/i.test(file.name);
+  if (isPdf) {
+    onStep('Opening the PDF', 0.05);
+    const lib = await pdfLib();
+    const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise;
+    const n = Math.min(doc.numPages, BILL_MAX_PAGES);
+    let text = '', thumb = '';
+    for (let i = 1; i <= n; i++) {
+      const page = await doc.getPage(i);
+      text += (i > 1 ? '\n' : '') + await pdfPageText(page);
+      if (i === 1) {
+        const vp = page.getViewport({ scale: 1.2 }), c = document.createElement('canvas');
+        c.width = vp.width; c.height = vp.height;
+        await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+        thumb = await thumbOf(c);
+      }
+    }
+    if (text.replace(/\s+/g, '').length >= 40) return { text: text, method: 'PDF text', thumb: thumb };
+    /* a scanned PDF: no text inside, so draw each page and read it like a photo */
+    let ocr = '';
+    for (let i = 1; i <= n; i++) {
+      const page = await doc.getPage(i), vp = page.getViewport({ scale: 2.5 }), c = document.createElement('canvas');
+      c.width = vp.width; c.height = vp.height;
+      await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+      ocr += (i > 1 ? '\n' : '') + await ocrCanvas(await cleanImage(c), (s, p) => onStep(s + ' (page ' + i + ' of ' + n + ')', p));
+    }
+    return { text: ocr, method: 'Scanned PDF, text recognition', thumb: thumb };
+  }
+  onStep('Preparing the photo', 0.05);
+  const clean = await cleanImage(file);
+  const thumb = await thumbOf(clean);
+  const text = await ocrCanvas(clean, onStep);
+  return { text: text, method: 'Photo, text recognition', thumb: thumb };
+}
+
+/* ---------- understanding the text ---------- */
+const GSTIN_RE = /\b\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]\b/g;
+const MONTHS3 = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+
+/** Amounts on a line, as numbers: 1,23,456.78 · 123456.78 · 4,500 · 4500/- (rates like 9% are skipped). */
+function amountsIn(line) {
+  const out = [];
+  const re = /(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+\.\d{1,2}|\d{2,9})(?:\s*\/-)?(?!\s*%)(?![\d.,]*\s*%)/gi;
+  let m;
+  while ((m = re.exec(line))) {
+    const raw = m[1];
+    const v = parseFloat(raw.replace(/,/g, ''));
+    if (!isFinite(v)) continue;
+    /* skip things that are clearly not money: years, pin codes, phone numbers, HSN codes */
+    if (!/[.,]/.test(raw) && (raw.length >= 6 || /^(19|20)\d\d$/.test(raw))) continue;
+    out.push(v);
+  }
+  return out;
+}
+
+function findDate(text) {
+  const lines = text.split('\n');
+  const tryLine = (ln) => {
+    let m = ln.match(/\b(\d{1,2})\s*[\/.\-]\s*(\d{1,2})\s*[\/.\-]\s*(\d{2,4})\b/);
+    if (m) return mk(+m[1], +m[2], +m[3]);
+    m = ln.match(/\b(\d{1,2})[\s\-\/.]*(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*[\s\-\/.,]*(\d{2,4})\b/i);
+    if (m) return mk(+m[1], MONTHS3[m[2].toLowerCase()], +m[3]);
+    m = ln.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\s+(\d{1,2}),?\s+(\d{4})\b/i);
+    if (m) return mk(+m[2], MONTHS3[m[1].toLowerCase()], +m[3]);
+    return '';
+  };
+  const mk = (d, mo, y) => {
+    if (y < 100) y += 2000;
+    if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && y >= 2000 && y <= 2100)) return '';
+    return y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  };
+  for (const ln of lines) if (/date|dt\b|dated/i.test(ln)) { const d = tryLine(ln); if (d) return { v: d, sure: true }; }
+  for (const ln of lines) { const d = tryLine(ln); if (d) return { v: d, sure: false }; }
+  return { v: '', sure: false };
+}
+
+/** The amount for a keyword: the last money figure on its line, else the first on the next line. */
+function amountAfter(lines, re, exclude) {
+  const hits = [];
+  lines.forEach((ln, i) => {
+    if (!re.test(ln) || (exclude && exclude.test(ln))) return;
+    let a = amountsIn(ln.replace(re, ' '));
+    if (!a.length && lines[i + 1]) a = amountsIn(lines[i + 1]);
+    if (a.length) hits.push(a[a.length - 1]);
+  });
+  return hits;
+}
+
+/**
+ * Reads the figures a bill carries. Returns { f: fields, flags: { field: 'check' | 'calc' } }.
+ * 'check' = found but not sure; 'calc' = not printed, worked out from the others.
+ */
+function parseBillText(text) {
+  const T = String(text || '').replace(/\r/g, '').replace(/[|]/g, ' ');
+  const lines = T.split('\n').map((l) => l.replace(/\s+$/, '')).filter((l) => l.trim());
+  const flags = {};
+  const own = String((DB.settings.company && DB.settings.company.gst) || '').replace(/\s+/g, '').toUpperCase();
+
+  /* GSTINs, in the order they appear; ours tells us which side of the bill we are on */
+  /* line by line, spaces taken out within the line only, so a GSTIN can never run on into
+     the next line's words; letters a text reader often confuses with digits are put right */
+  const gstins = [];
+  lines.forEach((ln) => {
+    const compact = ln.toUpperCase().replace(/[\s.\-]+/g, '');
+    const re = /(?:^|[^0-9A-Z])?(\d{2}[A-Z0-9]{5}[0-9OISB]{4}[A-Z0-9][0-9A-Z][Z2][0-9A-Z])(?![0-9A-Z])/g;
+    let m;
+    while ((m = re.exec(compact))) {
+      const raw = m[1];
+      /* positions 3-7 and 12 are letters, 8-11 digits: mend O/0, I/1, S/5, B/8 by position */
+      const fix = raw.split('').map((ch, i) => {
+        if (i >= 2 && i <= 6 || i === 11) return ({ '0': 'O', '1': 'I', '5': 'S', '8': 'B' })[ch] || ch;
+        if (i >= 7 && i <= 10) return ({ 'O': '0', 'I': '1', 'S': '5', 'B': '8' })[ch] || ch;
+        if (i === 13 && ch === '2') return 'Z';          /* the 14th character is always Z */
+        return ch;
+      }).join('');
+      if (/^\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/.test(fix) && gstins.indexOf(fix) < 0) gstins.push(fix);
+    }
+  });
+  const others = gstins.filter((g) => g !== own);
+  let kind = 'purchase';
+  if (own && gstins[0] === own && others.length) kind = 'sale';
+  else if (own && gstins.length === 1 && gstins[0] === own) kind = 'sale';
+  if (!own || !gstins.length) flags.kind = 'check';
+
+  /* bill number */
+  let billNo = '';
+  for (const ln of lines) {
+    const m = ln.match(/\b(?:invoice|inv|bill|receipt|rcpt|voucher|vch|challan|memo)\s*(?:no|num|number|#)?\.?\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\/\-]{0,24})/i);
+    if (m && !/^(date|dt|dated|no|number|to|of|cum|value|amount|details?)$/i.test(m[1]) && /\d/.test(m[1])) { billNo = m[1]; break; }
+  }
+  if (!billNo) {
+    /* the label at the end of a line, its value on the line below (column layouts) */
+    for (let i = 0; i < lines.length - 1 && !billNo; i++) {
+      if (!/\b(?:invoice|inv|bill|receipt|voucher|challan)\s*(?:no|num|number|#)\.?\s*:?\s*$/i.test(lines[i])) continue;
+      const cands = (lines[i + 1].match(/[A-Z0-9][A-Z0-9\/\-]*\d[A-Z0-9\/\-]*/gi) || [])
+        .filter((c) => !/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(c));
+      billNo = cands.find((c) => /[\/\-]/.test(c)) || cands[cands.length - 1] || '';
+    }
+  }
+  if (!billNo) flags.billNo = 'check';
+
+  const date = findDate(T);
+  if (!date.sure) flags.date = 'check';
+
+  /* the party: for a sale, who it was billed to; for a purchase, the seller at the top */
+  const SKIP = /tax\s*invoice|invoice|original|duplicate|triplicate|receipt|estimate|quotation|gstin|gst\s*no|phone|mobile|email|cell|www\.|address|state|bill\s*of\s*supply|cash\s*memo|^\W*$/i;
+  let party = '';
+  if (kind === 'sale') {
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(/(?:bill(?:ed|ing)?\s*(?:to|address)|buyer|consignee|m\/s\.?|to\s*[:,])\s*[:\-]?\s*(.*)$/i);
+      if (!m) continue;
+      /* the rest of the line, unless it is only more labels; else the first column below */
+      const rest = (m[1] || '').split(/\s{3,}/)[0].trim();
+      party = rest.length > 2 && !/address|date|invoice|ship/i.test(rest) ? rest : String(lines[i + 1] || '').split(/\s{3,}/)[0].trim();
+      if (party) break;
+    }
+  } else {
+    for (const ln of lines.slice(0, 12)) {
+      const t = ln.trim();
+      if (t.length < 4 || SKIP.test(t) || !/[A-Za-z]{3}/.test(t) || /\d{5,}/.test(t)) continue;
+      party = t; break;
+    }
+  }
+  party = party.replace(/\s{2,}/g, ' ').replace(/[,:;\-]+$/, '').slice(0, 80);
+  flags.party = 'check';
+
+  /* the money */
+  const sumOf = (arr) => arr.length ? Math.max.apply(null, arr) : 0;
+  const total = sumOf(amountAfter(lines, /grand\s*total|net\s*(?:amount|payable|total)|total\s*(?:amount|payable|invoice\s*value|value)|amount\s*(?:payable|due)|invoice\s*(?:total|value)|bill\s*amount|total\s*rs/i))
+             || sumOf(amountAfter(lines, /\btotal\b/i, /sub\s*total|total\s*(?:qty|quantity|tax|gst|cgst|sgst|igst|items?|discount)/i));
+  let taxable = sumOf(amountAfter(lines, /taxable\s*(?:value|amount|amt)?|sub\s*-?\s*total|amount\s*before\s*tax|total\s*before\s*tax|assessable/i));
+  let cgst = sumOf(amountAfter(lines, /\bc\s*\.?\s*gst\b|central\s*tax/i, /\bs\s*\.?\s*gst\b.*\bc\s*\.?\s*gst\b/i));
+  let sgst = sumOf(amountAfter(lines, /\b(?:s|ut)\s*\.?\s*gst\b|state\s*tax/i));
+  let igst = sumOf(amountAfter(lines, /\bi\s*\.?\s*gst\b|integrated\s*tax/i));
+  let tot = total;
+  if (!tot) { flags.total = 'check'; }
+
+  const r2 = (v) => Math.round(v * 100) / 100;
+  const taxes = cgst + sgst + igst;
+  if (tot && !taxable && taxes && taxes < tot) { taxable = r2(tot - taxes); flags.taxable = 'calc'; }
+  if (!tot && taxable) { tot = r2(taxable + taxes); flags.total = 'calc'; }
+  if (tot && !taxable && !taxes) { taxable = tot; flags.taxable = 'calc'; }
+  /* a tax bigger than the bill is a misread */
+  ['cgst', 'sgst', 'igst'].forEach((k) => {
+    const v = k === 'cgst' ? cgst : k === 'sgst' ? sgst : igst;
+    if (tot && v > tot / 2) { if (k === 'cgst') cgst = 0; if (k === 'sgst') sgst = 0; if (k === 'igst') igst = 0; flags[k] = 'check'; }
+  });
+
+  let mode = 'credit';
+  if (/\bcash\b/i.test(T)) mode = 'cash';
+  else if (/\b(upi|gpay|google\s*pay|phonepe|paytm|neft|rtgs|imps|cheque|chq|bank\s*transfer|card)\b/i.test(T)) mode = 'bank';
+  flags.mode = 'check';
+
+  return {
+    f: { kind: kind, party: party, gstin: others[0] || '', billNo: billNo, date: date.v || todayISO(),
+         taxable: r2(taxable), cgst: r2(cgst), sgst: r2(sgst), igst: r2(igst), total: r2(tot), mode: mode, note: '' },
+    flags: flags
+  };
+}
+
+/** Does taxable + tax make the total? { ok, diff } with a rupee of rounding allowed. */
+function billCheck(f) {
+  const sum = (num(f.taxable) + num(f.cgst) + num(f.sgst) + num(f.igst));
+  const diff = Math.round((num(f.total) - sum) * 100) / 100;
+  return { ok: Math.abs(diff) <= 1, diff: diff, sum: sum };
+}
+
+function billDuplicateOf(f, ignoreId) {
+  const no = String(f.billNo || '').trim().toLowerCase();
+  if (!no) return null;
+  /* an invoice SSV made itself is already counted in Sales: uploading it would count it twice */
+  if (f.kind === 'sale') {
+    const own = (DB.quotes || []).find((q) => q && q.committed && String(q.number || '').trim().toLowerCase() === no);
+    if (own) return { billNo: own.number, party: 'made in SSV — already counted in Sales', date: own.date, own: true };
+  }
+  const who = String(f.gstin || f.party || '').trim().toLowerCase();
+  return DB.bills.find((b) => b.id !== ignoreId && String(b.billNo || '').trim().toLowerCase() === no &&
+    String(b.gstin || b.party || '').trim().toLowerCase() === who) || null;
+}
+
+/* ---------- the review queue ---------- */
+async function addBillFiles(files) {
+  const list = Array.from(files || []).filter((f) => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name) || /^image\//.test(f.type));
+  if (!list.length) { toast('Choose PDF files or photos of bills', true); return; }
+  if (!readersAvailable()) {
+    toast('Reading bills needs the website or the PC app. You can still add bills by hand.', true);
+    return;
+  }
+  const items = list.map((file) => ({ key: uid(), name: file.name, file: file, status: 'reading', step: 'Waiting', p: 0 }));
+  BILLQ = BILLQ.concat(items);
+  renderBillQueue();
+  for (const it of items) {               /* one at a time: the text reader is one worker */
+    try {
+      const r = await readBillFile(it.file, (step, p) => { it.step = step; it.p = p || 0; updateBillProgress(it); });
+      const parsed = parseBillText(r.text);
+      Object.assign(it, { status: 'ready', text: r.text, method: r.method, thumb: r.thumb, f: parsed.f, flags: parsed.flags });
+    } catch (e) {
+      Object.assign(it, { status: 'error', error: (e && e.message) || String(e),
+        f: parseBillText('').f, flags: { party: 'check', total: 'check' } });
+    }
+    it.file = null;                         /* the image goes: only the figures stay */
+    renderBillQueue();
+  }
+}
+
+function addBillByHand() {
+  BILLQ.unshift({ key: uid(), name: 'Entered by hand', status: 'ready', method: 'By hand',
+    f: parseBillText('').f, flags: {} });
+  renderBillQueue();
+}
+
+function editBill(id) {
+  const b = DB.bills.find((x) => x.id === id);
+  if (!b) return;
+  billEditId = id;
+  BILLQ = BILLQ.filter((q) => !q.editId);
+  BILLQ.unshift({ key: uid(), editId: id, name: 'Editing ' + (b.billNo || b.party || 'bill'), status: 'ready',
+    method: b.source || 'saved', f: Object.assign({}, b), flags: {} });
+  renderBillQueue();
+  const box = $('billQueue'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function updateBillProgress(it) {
+  const el = document.querySelector('[data-bq="' + it.key + '"] .bq-prog');
+  if (!el) return;
+  el.querySelector('span').style.width = Math.round((it.p || 0) * 100) + '%';
+  el.nextElementSibling.textContent = it.step + '…';
+}
+
+const BILL_FIELDS = [
+  ['kind', 'Type', 'select', BILL_KINDS], ['date', 'Bill date', 'date'], ['party', 'Party (who it is from / to)', 'text'],
+  ['gstin', 'Party GSTIN', 'text'], ['billNo', 'Bill / receipt no.', 'text'], ['mode', 'Paid by', 'select', BILL_MODES], ['cat', 'Category (purchases)', 'select', BILL_CATS],
+  ['taxable', 'Taxable value', 'num'], ['cgst', 'CGST', 'num'], ['sgst', 'SGST', 'num'], ['igst', 'IGST', 'num'],
+  ['total', 'Total', 'num'], ['note', 'Note', 'text']
+];
+
+function billCheckLine(f) {
+  const c = billCheck(f);
+  if (!num(f.total)) return '<span class="bq-check bad">Type the total of the bill</span>';
+  return c.ok
+    ? '<span class="bq-check ok">✓ Taxable + tax = ' + esc(money(c.sum)) + ' — matches the total</span>'
+    : '<span class="bq-check bad">Taxable + tax = ' + esc(money(c.sum)) + ', but the total is ' + esc(money(num(f.total))) +
+      ' (' + (c.diff > 0 ? 'short by ' : 'over by ') + esc(money(Math.abs(c.diff))) + ') — please check</span>';
+}
+
+function renderBillQueue() {
+  const box = $('billQueue');
+  if (!box) return;
+  box.hidden = !BILLQ.length;
+  box.innerHTML = BILLQ.map((it) => {
+    if (it.status === 'reading') {
+      return '<div class="bq bq-reading" data-bq="' + esc(it.key) + '"><div class="bq-head"><b>' + esc(it.name) + '</b></div>' +
+        '<div class="bq-prog"><span style="width:' + Math.round(it.p * 100) + '%"></span></div><p class="hint">' + esc(it.step) + '…</p></div>';
+    }
+    const f = it.f, fl = it.flags || {};
+    const dup = billDuplicateOf(f, it.editId);
+    const fields = BILL_FIELDS.map(([k, label, type, opts]) => {
+      const cls = fl[k] === 'check' ? ' is-check' : fl[k] === 'calc' ? ' is-calc' : '';
+      const tag = fl[k] === 'check' ? '<small class="bq-tag">check</small>' : fl[k] === 'calc' ? '<small class="bq-tag calc">worked out</small>' : '';
+      let input;
+      if (type === 'select') input = '<select data-bf="' + k + '">' + Object.keys(opts).map((o) =>
+        '<option value="' + o + '"' + (f[k] === o ? ' selected' : '') + '>' + esc(opts[o]) + '</option>').join('') + '</select>';
+      else input = '<input data-bf="' + k + '" type="' + (type === 'num' ? 'number' : type) + '"' +
+        (type === 'num' ? ' step="0.01" min="0" inputmode="decimal"' : '') + ' value="' + esc(f[k] == null ? '' : f[k]) + '">';
+      return '<label class="field bq-f bq-' + k + cls + '"><span>' + esc(label) + ' ' + tag + '</span>' + input + '</label>';
+    }).join('');
+    return '<div class="bq" data-bq="' + esc(it.key) + '">' +
+      '<div class="bq-head"><b>' + esc(it.name) + '</b><span class="pill ' + (it.status === 'error' ? 'rejected' : 'sent') + '">' +
+        esc(it.status === 'error' ? 'Could not read' : it.method) + '</span></div>' +
+      (it.status === 'error' ? '<p class="hint bq-err">' + esc(it.error) + ' — type the figures in below.</p>' : '') +
+      '<div class="bq-body">' +
+        (it.thumb ? '<img class="bq-thumb" src="' + it.thumb + '" alt="The uploaded bill">' : '') +
+        '<div class="bq-grid">' + fields + '</div>' +
+      '</div>' +
+      '<div class="bq-foot"><div class="bq-checkline">' + billCheckLine(f) +
+        (dup ? '<span class="bq-check bad">Looks like a bill already saved: ' + esc(dup.billNo) + ' · ' + esc(dup.party || '') + ' · ' + esc(dup.date) + '</span>' : '') +
+      '</div><div class="row-actions">' +
+        (it.text ? '<button type="button" class="btn btn-small btn-ghost" data-bq-text>Text read</button>' : '') +
+        '<button type="button" class="btn btn-small" data-bq-skip>' + (it.editId ? 'Cancel' : 'Skip') + '</button>' +
+        '<button type="button" class="btn btn-small btn-primary" data-bq-save>' + (it.editId ? 'Save changes' : 'Save bill') + '</button>' +
+      '</div></div>' +
+      (it.text ? '<pre class="bq-text" hidden>' + esc(it.text) + '</pre>' : '') +
+      '</div>';
+  }).join('');
+}
+
+function saveBillItem(it) {
+  const f = it.f;
+  if (!f.date) { toast('Give the bill a date', true); return; }
+  if (!(num(f.total) > 0)) { toast('Type the total of the bill', true); return; }
+  if (!String(f.party || '').trim()) { toast('Type who the bill is from or to', true); return; }
+  const dup = billDuplicateOf(f, it.editId);
+  if (dup && !confirm(dup.own
+      ? 'Invoice ' + dup.billNo + ' was made in SSV, so it is already counted in Sales.\n\nSave it again anyway? It would be counted twice.'
+      : 'This looks like a bill you already saved:\n' + dup.billNo + ' · ' + (dup.party || '') + ' · ' + dup.date + '\n\nSave it again anyway? It would be counted twice.')) return;
+  const rec = {
+    id: it.editId || uid(), kind: f.kind === 'sale' ? 'sale' : 'purchase',
+    party: String(f.party).trim(), gstin: String(f.gstin || '').replace(/\s+/g, '').toUpperCase(),
+    billNo: String(f.billNo || '').trim(), date: f.date,
+    taxable: num(f.taxable), cgst: num(f.cgst), sgst: num(f.sgst), igst: num(f.igst), total: num(f.total),
+    mode: BILL_MODES[f.mode] ? f.mode : 'credit', cat: BILL_CATS[f.cat] ? f.cat : 'material', note: String(f.note || '').trim(),
+    source: it.editId ? (f.source || 'By hand') : it.method,
+    createdAt: f.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString()
+  };
+  const i = DB.bills.findIndex((b) => b.id === rec.id);
+  if (i >= 0) DB.bills[i] = rec; else DB.bills.push(rec);
+  touchMeta('bills'); save();
+  BILLQ = BILLQ.filter((q) => q !== it);
+  if (it.editId) billEditId = null;
+  renderBills();
+  toast((it.editId ? 'Bill updated: ' : 'Bill saved: ') + rec.party + ' · ' + money(rec.total));
+}
+
+/* ---------- the ledger ---------- */
+function billsInPeriod() {
+  const today = todayISO(), month = today.slice(0, 7), fy = dashFyStart(today);
+  const inP = (d) => BILL_FILTER.period === 'month' ? String(d).slice(0, 7) === month
+                   : BILL_FILTER.period === 'fy' ? String(d) >= fy : true;
+  return { inP: inP };
+}
+
+function renderBills() {
+  const box = $('billKpis');
+  if (!box) return;
+  const { inP } = billsInPeriod();
+  const sel = DB.bills.filter((b) => inP(b.date));
+  /* the invoices made in SSV count as sales too */
+  const own = (DB.quotes || []).filter((q) => q && q.committed && template(q).key === 'invoice' && inP(q.date || ''));
+  const ownTot = own.reduce((a, q) => a + (num(computeTotals(q).grand) || 0), 0);
+  const ownTax = own.reduce((a, q) => a + (num(moneyTotals(q).taxSum) || 0), 0);
+  const sum = (arr, k) => arr.reduce((a, b) => a + num(b[k]), 0);
+  const P = sel.filter((b) => b.kind === 'purchase'), S = sel.filter((b) => b.kind === 'sale');
+  const tax = (arr) => sum(arr, 'cgst') + sum(arr, 'sgst') + sum(arr, 'igst');
+  const purchases = sum(P, 'total'), sales = sum(S, 'total') + ownTot;
+  const gstIn = tax(P), gstOut = tax(S) + ownTax;
+  const cashOut = sum(P.filter((b) => b.mode === 'cash'), 'total'), cashIn = sum(S.filter((b) => b.mode === 'cash'), 'total');
+  const unpaid = sum(P.filter((b) => b.mode === 'credit'), 'total');
+  const pLabel = BILL_FILTER.period === 'month' ? 'this month' : BILL_FILTER.period === 'fy' ? 'this financial year' : 'all time';
+  const chip = (n, t) => '<span class="kw-trend"><span class="kt-n">' + esc(n) + '</span>' + esc(t) + '</span>';
+  box.innerHTML =
+    kpiTileBill(true, 'Sales', sales, chip(String(S.length + own.length), 'bills · ' + own.length + ' made in SSV')) +
+    kpiTileBill(false, 'Purchases', purchases, chip(String(P.length), 'bills · ' + dashMoney(unpaid) + ' unpaid')) +
+    kpiTileBill(false, 'Cash', cashOut, chip(dashMoney(cashIn), 'cash received · ' + dashMoney(cashOut) + ' paid')) +
+    kpiTileBill(false, gstOut - gstIn >= 0 ? 'GST to pay' : 'GST credit', Math.abs(gstOut - gstIn),
+      chip(dashMoney(gstOut), 'on sales − ' + dashMoney(gstIn) + ' on purchases'));
+  $('billsSub').textContent = 'Figures for ' + pLabel + '. Sales include the GST invoices made in SSV.';
+  renderBillChart();
+  renderBillTable();
+  renderBillQueue();
+}
+
+function kpiTileBill(hero, label, value, sub) {
+  const c = dashCompact(value);
+  return '<div class="kw' + (hero ? ' kw-hero' : '') + '"><div class="kw-top"><span class="kw-k">' + esc(label) + '</span></div>' +
+    '<div class="kw-mid"><div class="kw-v"><small>' + esc(DB.settings.currency) + '</small>' + esc(c.n) + (c.u ? '<small> ' + c.u + '</small>' : '') + '</div></div>' +
+    '<div class="kw-s">' + sub + '</div></div>';
+}
+
+function renderBillChart() {
+  const box = $('billChart');
+  if (!box) return;
+  const today = todayISO(), d = new Date(+today.slice(0, 4), +today.slice(5, 7) - 1, 1);
+  const months = [];
+  for (let i = 11; i >= 0; i--) months.push(dashMonthKey(new Date(d.getFullYear(), d.getMonth() - i, 1)));
+  const by = {}; months.forEach((m) => { by[m] = { s: 0, p: 0 }; });
+  DB.bills.forEach((b) => { const m = String(b.date).slice(0, 7); if (by[m]) by[m][b.kind === 'sale' ? 's' : 'p'] += num(b.total); });
+  (DB.quotes || []).forEach((q) => {
+    if (!q || !q.committed || template(q).key !== 'invoice') return;
+    const m = String(q.date || '').slice(0, 7); if (by[m]) by[m].s += num(computeTotals(q).grand) || 0;
+  });
+  const max = Math.max(0, ...months.map((m) => Math.max(by[m].s, by[m].p)));
+  let top = 0;
+  if (max > 0) { const p = Math.pow(10, Math.floor(Math.log10(max))); top = [1, 2, 2.5, 5, 10].map((k) => k * p).find((t) => t >= max); }
+  const grid = [1, 0.75, 0.5, 0.25, 0].map((f) => '<div class="cap-grid" style="bottom:' + (f * 100) + '%"><span>' + (top ? esc(dashMoney(top * f)) : '') + '</span></div>').join('');
+  const h = (x) => (top ? Math.max(x > 0 ? 3 : 0, (x / top) * 100) : 0);
+  box.innerHTML = '<div class="cap-plot">' + grid + '<div class="cap-cols">' + months.map((m, i) => {
+    const label = new Date(+m.slice(0, 4), +m.slice(5, 7) - 1, 1).toLocaleDateString('en-IN', { month: 'short' });
+    return '<div class="cap-col' + (m === today.slice(0, 7) ? ' now' : '') + '" style="--i:' + i + '" title="' +
+      esc(label + ' ' + m.slice(0, 4) + ' — Sales ' + money(by[m].s) + ' · Purchases ' + money(by[m].p)) + '">' +
+      '<div class="cap-bars"><span class="cap cap-inv" style="height:' + h(by[m].s) + '%"></span>' +
+      '<span class="cap cap-pur" style="height:' + h(by[m].p) + '%"></span></div><div class="cap-x">' + esc(label) + '</div>' +
+      '<div class="cap-tip"><b>' + esc(label + ' ' + m.slice(0, 4)) + '</b><span><i class="lg-inv"></i>Sales ' + esc(money(by[m].s)) +
+      '</span><span><i class="lg-pur"></i>Purchases ' + esc(money(by[m].p)) + '</span></div></div>';
+  }).join('') + '</div></div>' + (max ? '' : '<p class="cap-empty">Upload bills to see sales and purchases by month.</p>');
+}
+
+function renderBillTable() {
+  const body = $('billBody');
+  if (!body) return;
+  const { inP } = billsInPeriod();
+  const q = BILL_FILTER.q.trim().toLowerCase();
+  const rows = DB.bills.filter((b) => inP(b.date) && (!BILL_FILTER.kind || b.kind === BILL_FILTER.kind) &&
+      (!BILL_FILTER.mode || b.mode === BILL_FILTER.mode) &&
+      (!q || [b.party, b.gstin, b.billNo, b.note].join(' ').toLowerCase().includes(q)))
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.createdAt).localeCompare(String(a.createdAt)));
+  $('billCount').textContent = rows.length + ' bill' + (rows.length === 1 ? '' : 's');
+  if (!rows.length) {
+    body.innerHTML = '<tr class="empty-row"><td colspan="8">' + (DB.bills.length ? 'No bills match these filters.' :
+      'No bills yet — upload a PDF or a photo above, or add one by hand.') + '</td></tr>';
+    return;
+  }
+  body.innerHTML = rows.map((b) => {
+    const gst = num(b.cgst) + num(b.sgst) + num(b.igst);
+    return '<tr data-bill="' + esc(b.id) + '">' +
+      '<td>' + esc(fmtBillDate(b.date)) + '</td>' +
+      '<td class="bt-party"><b>' + esc(b.party) + '</b>' + (b.gstin ? '<div class="muted">' + esc(b.gstin) + '</div>' : '') + '</td>' +
+      '<td>' + esc(b.billNo || '—') + '</td>' +
+      '<td><span class="pill ' + (b.kind === 'sale' ? 'accepted' : 'issued') + '">' + esc(BILL_KINDS[b.kind]) + '</span></td>' +
+      '<td><span class="pill ' + (b.mode === 'cash' ? 'expired' : b.mode === 'bank' ? 'sent' : 'draft') + '">' + esc(BILL_MODES[b.mode]) + '</span></td>' +
+      '<td class="col-n">' + esc(money(gst)) + '</td>' +
+      '<td class="col-n"><b>' + esc(money(b.total)) + '</b></td>' +
+      '<td class="col-a"><button type="button" class="btn btn-tiny" data-bill-edit>Edit</button> ' +
+      '<button type="button" class="btn btn-tiny btn-danger-ghost" data-bill-del>Delete</button></td></tr>';
+  }).join('');
+}
+const fmtBillDate = (iso) => { const p = String(iso || '').split('-'); return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : iso; };
+
+function exportBillsCsv() {
+  const cols = ['date', 'kind', 'party', 'gstin', 'billNo', 'mode', 'cat', 'taxable', 'cgst', 'sgst', 'igst', 'total', 'note'];
+  const q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const lines = [cols.join(',')].concat(DB.bills.slice().sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    .map((b) => cols.map((c) => q(c === 'kind' ? BILL_KINDS[b.kind] : c === 'mode' ? BILL_MODES[b.mode] : c === 'cat' ? (b.kind === 'sale' ? '' : BILL_CATS[b.cat] || BILL_CATS.material) : b[c])).join(',')));
+  download('ssv-bills-' + todayISO() + '.csv', '﻿' + lines.join('\r\n'), 'text/csv');
+  toast('Bills exported (' + DB.bills.length + ')');
+}
+
+function bindBills() {
+  const view = $('view-bills');
+  if (!view) return;
+  const pick = $('billFile'), cam = $('billCamera');
+  $('btnBillUpload').addEventListener('click', () => pick.click());
+  if ($('btnBillCamera')) $('btnBillCamera').addEventListener('click', () => cam.click());
+  $('btnBillHand').addEventListener('click', addBillByHand);
+  $('btnBillCsv').addEventListener('click', exportBillsCsv);
+  [pick, cam].forEach((inp) => inp && inp.addEventListener('change', (e) => { const fs = e.target.files; addBillFiles(fs); e.target.value = ''; }));
+  const dz = $('billDrop');
+  ['dragenter', 'dragover'].forEach((t) => dz.addEventListener(t, (e) => { e.preventDefault(); dz.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((t) => dz.addEventListener(t, (e) => { e.preventDefault(); dz.classList.remove('over'); }));
+  dz.addEventListener('drop', (e) => addBillFiles(e.dataTransfer && e.dataTransfer.files));
+  dz.addEventListener('click', (e) => { if (!e.target.closest('button')) pick.click(); });
+
+  const queue = $('billQueue');
+  const itemOf = (el) => { const k = el.closest('[data-bq]'); return k && BILLQ.find((q) => q.key === k.getAttribute('data-bq')); };
+  queue.addEventListener('input', (e) => {
+    const k = e.target.getAttribute('data-bf'); if (!k) return;
+    const it = itemOf(e.target); if (!it || !it.f) return;
+    it.f[k] = e.target.value;
+    if (it.flags) delete it.flags[k];
+    const lab = e.target.closest('.bq-f'); if (lab) { lab.classList.remove('is-check', 'is-calc'); const t = lab.querySelector('.bq-tag'); if (t) t.remove(); }
+    const cl = e.target.closest('.bq').querySelector('.bq-checkline');
+    const dup = billDuplicateOf(it.f, it.editId);
+    if (cl) cl.innerHTML = billCheckLine(it.f) + (dup ? '<span class="bq-check bad">Looks like a bill already saved: ' +
+      esc(dup.billNo) + ' · ' + esc(dup.party || '') + ' · ' + esc(dup.date) + '</span>' : '');
+  });
+  queue.addEventListener('click', (e) => {
+    const it = itemOf(e.target); if (!it) return;
+    if (e.target.closest('[data-bq-save]')) saveBillItem(it);
+    else if (e.target.closest('[data-bq-skip]')) { BILLQ = BILLQ.filter((q) => q !== it); if (it.editId) billEditId = null; renderBillQueue(); }
+    else if (e.target.closest('[data-bq-text]')) { const pre = e.target.closest('.bq').querySelector('.bq-text'); if (pre) pre.hidden = !pre.hidden; }
+  });
+
+  $('billBody').addEventListener('click', (e) => {
+    const tr = e.target.closest('[data-bill]'); if (!tr) return;
+    const id = tr.getAttribute('data-bill');
+    if (e.target.closest('[data-bill-del]')) {
+      const b = DB.bills.find((x) => x.id === id);
+      if (!b || !confirm('Delete this bill?\n\n' + b.party + ' · ' + (b.billNo || 'no number') + ' · ' + money(b.total))) return;
+      DB.bills = DB.bills.filter((x) => x.id !== id);
+      touchMeta('bills'); save(); renderBills(); toast('Bill deleted');
+    } else editBill(id);
+  });
+  $('billPeriod').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-period]'); if (!b) return;
+    BILL_FILTER.period = b.dataset.period;
+    view.querySelectorAll('#billPeriod .chip').forEach((c) => { const on = c === b; c.classList.toggle('on', on); c.setAttribute('aria-pressed', String(on)); });
+    renderBills();
+  });
+  $('billKind').addEventListener('change', (e) => { BILL_FILTER.kind = e.target.value; renderBillTable(); });
+  $('billMode').addEventListener('change', (e) => { BILL_FILTER.mode = e.target.value; renderBillTable(); });
+  $('billSearch').addEventListener('input', (e) => { BILL_FILTER.q = e.target.value; renderBillTable(); });
+  if (!readersAvailable()) {
+    const n = $('billReaderNote');
+    if (n) { n.hidden = false; n.textContent = 'This phone file cannot read PDFs or photos — use the website or the PC app for that. Bills can still be added by hand here.'; }
+  }
+}
+
+/* ---------------------------------------------------------
+   18c. Money — the financial assistant  (2026-11-20)
+
+   Payments against invoices, who owes what, reminders, customer statements, profit,
+   GST by month, where the money goes, and the year-end files for the accountant.
+   Everything is worked out from what is already saved — the documents and the bills.
+   The only new data is a `payments` list on an invoice, and two settings.
+
+   Invoices dated before "Track payments from" count as settled unless a payment has
+   been recorded against them: the 199 archive invoices were paid long ago, and showing
+   them all as owed would make every figure here wrong on the first day.
+   --------------------------------------------------------- */
+const PAY_MODES = { bank: 'Bank / NEFT', upi: 'UPI', cash: 'Cash', cheque: 'Cheque', tds: 'TDS deducted' };
+const MONEY = { fy: null, payId: null, stmtKey: null };
+
+function moneySettings() {
+  const s = DB.settings;
+  if (!s.payTrackFrom) { s.payTrackFrom = todayISO(); touchSettings(); saveSoon(); }
+  if (s.creditDays == null || s.creditDays === '' || !isFinite(+s.creditDays)) s.creditDays = 30;
+  return { from: String(s.payTrackFrom), days: Math.max(0, Math.round(num(s.creditDays))), chosen: !!s.payTrackChosen };
+}
+
+function isoAddDays(iso, n) {
+  const t = Date.parse(String(iso).slice(0, 10) + 'T00:00:00Z');
+  if (!isFinite(t)) return iso;
+  return new Date(t + n * 86400000).toISOString().slice(0, 10);
+}
+function isoDaysBetween(a, b) {
+  const x = Date.parse(String(a).slice(0, 10) + 'T00:00:00Z'), y = Date.parse(String(b).slice(0, 10) + 'T00:00:00Z');
+  return isFinite(x) && isFinite(y) ? Math.round((y - x) / 86400000) : 0;
+}
+const fyEndOf = (fy) => (+fy.slice(0, 4) + 1) + '-04-01';
+const fyLabelOf = (fy) => fy.slice(0, 4) + '-' + String(+fy.slice(2, 4) + 1).padStart(2, '0');
+
+const isOwnInvoice = (q) => !!(q && q.committed && !q.deleted && q.date && template(q).key === 'invoice');
+const paymentsOf = (q) => (Array.isArray(q && q.payments) ? q.payments : []);
+const paidOf = (q) => round2(paymentsOf(q).reduce((a, p) => a + num(p.amount), 0));
+
+/** The money figures of one invoice. For an imported one the tax is checked against the
+    rate printed on it: the archive reader got some wrong (one reads ₹26.7 L of tax on a
+    ₹27 L invoice) and left others blank, so where the tax is missing or does not match
+    the rate it is worked out from the grand total instead. The printed page is untouched. */
+function moneyTotals(q) {
+  const t = computeTotals(q);
+  const grand = num(t.grand) || 0;
+  let rows = (t.taxRows || []).map((r) => ({ label: r.label, rate: num(r.rate), amount: num(r.amount) }));
+  if (q.imported && template(q).tax !== false && grand > 0) {
+    if (!rows.length) rows = [q.tax1, q.tax2].filter((x) => x && x.on && num(x.rate)).map((x) => ({ label: x.label, rate: num(x.rate), amount: 0 }));
+    const rate = rows.reduce((a, r) => a + r.rate, 0);
+    if (rate > 0) {
+      const expected = grand * rate / (100 + rate);
+      const got = rows.reduce((a, r) => a + r.amount, 0);
+      if (!(got > 0) || Math.abs(got - expected) > Math.max(2, grand * 0.02)) {
+        rows = rows.map((r) => ({ label: r.label, rate: r.rate, amount: round2(expected * r.rate / rate) }));
+        return { grand: grand, taxSum: round2(expected), taxRows: rows, net: round2(grand - expected), fixed: true };
+      }
+    }
+  }
+  const taxSum = round2(rows.reduce((a, r) => a + r.amount, 0));
+  return { grand: grand, taxSum: taxSum, taxRows: rows, net: round2(grand - taxSum), fixed: false };
+}
+
+/** Where one invoice stands today. */
+function invState(q, S) {
+  S = S || moneySettings();
+  const t = moneyTotals(q);
+  const grand = num(t.grand) || 0, paid = paidOf(q);
+  /* imported history was paid long ago, whatever its date says — unless the tracking date
+     was chosen by hand, which says "count everything from then" */
+  const tracked = paymentsOf(q).length > 0 || (String(q.date) >= S.from && (!q.imported || S.chosen));
+  const balance = tracked ? Math.max(0, round2(grand - paid)) : 0;
+  const due = isoAddDays(q.date, S.days);
+  const late = balance > 0.5 ? isoDaysBetween(due, todayISO()) : 0;
+  let status;
+  if (!tracked) status = 'settled';
+  else if (balance <= 0.5) status = 'paid';
+  else if (late > 0) status = 'overdue';
+  else if (paid > 0) status = 'part';
+  else status = 'due';
+  return { q: q, grand: grand, tax: num(t.taxSum) || 0, paid: paid, balance: balance, due: due,
+           late: Math.max(0, late), status: status, tracked: tracked };
+}
+const PAY_STATUS = { settled: ['draft', 'Settled earlier'], paid: ['accepted', 'Paid'], part: ['sent', 'Part paid'],
+                     due: ['issued', 'Not yet due'], overdue: ['rejected', 'Overdue'] };
+
+/** One customer, however the name was typed: the saved record, else GSTIN, else the name. */
+function moneyCustKey(q) {
+  const p = q.customer || {}, name = String(p.name || '').trim();
+  const gst = String(p.gstin || '').replace(/\s+/g, '').toUpperCase();
+  const rec = q.customerId ? DB.customers.find((c) => c.id === q.customerId) : null;
+  const byGst = !rec && gst ? DB.customers.find((c) => String(c.gstin || '').replace(/\s+/g, '').toUpperCase() === gst) : null;
+  const r = rec || byGst;
+  return {
+    k: r ? 'id:' + r.id : gst ? 'gst:' + gst : 'n:' + name.toLowerCase().replace(/\s+/g, ' '),
+    name: r ? r.name : name, phone: (r && r.phone) || p.phone || '', gstin: (r && r.gstin) || gst
+  };
+}
+
+/** Output tax of one SSV invoice, split by kind from the tax row's label. */
+function taxSplit(q) {
+  const out = { c: 0, s: 0, i: 0 };
+  (moneyTotals(q).taxRows || []).forEach((t) => {
+    const l = String(t.label || '').toUpperCase(), a = num(t.amount);
+    if (l.indexOf('IGST') >= 0) out.i += a;
+    else if (l.indexOf('SGST') >= 0 || l.indexOf('UTGST') >= 0) out.s += a;
+    else out.c += a;
+  });
+  return out;
+}
+const billTax = (b) => num(b.cgst) + num(b.sgst) + num(b.igst);
+const billNet = (b) => (num(b.taxable) > 0 ? num(b.taxable) : Math.max(0, num(b.total) - billTax(b)));
+
+/** Everything the Money screen shows for one financial year (or all time). */
+function moneyFigures(fy) {
+  const S = moneySettings();
+  const all = fy === 'all';
+  const from = all ? '0000' : fy, to = all ? '9999' : fyEndOf(fy);
+  const inP = (d) => String(d) >= from && String(d) < to;
+  const months = [];
+  if (!all) for (let i = 0; i < 12; i++) months.push(dashMonthKey(new Date(+fy.slice(0, 4), 3 + i, 1)));
+  else {
+    const today = todayISO(), d = new Date(+today.slice(0, 4), +today.slice(5, 7) - 1, 1);
+    for (let i = 11; i >= 0; i--) months.push(dashMonthKey(new Date(d.getFullYear(), d.getMonth() - i, 1)));
+  }
+  const M = {}; months.forEach((m) => { M[m] = { sales: 0, costs: 0, taxable: 0, c: 0, s: 0, i: 0, input: 0 }; });
+  const F = { S: S, months: M, monthKeys: months, sales: 0, costs: 0, gstOut: 0, gstIn: 0, received: 0, receivedN: 0,
+              invoices: [], open: [], cats: {}, groups: {} };
+
+  (DB.quotes || []).forEach((q) => {
+    if (!isOwnInvoice(q)) return;
+    const st = invState(q, S);
+    if (st.balance > 0) F.open.push(st);
+    paymentsOf(q).forEach((p) => { if (inP(p.date)) { F.received += num(p.amount); F.receivedN++; } });
+    if (st.tracked) {
+      const c = moneyCustKey(q);
+      const g = F.groups[c.k] || (F.groups[c.k] = { key: c.k, name: c.name, phone: c.phone, gstin: c.gstin, n: 0, billed: 0, paid: 0, pending: 0, late: 0, list: [] });
+      if (!g.phone && c.phone) g.phone = c.phone;
+      g.n++; g.billed += st.grand; g.paid += st.paid; g.pending += st.balance; g.late = Math.max(g.late, st.late); g.list.push(st);
+    }
+    if (!inP(q.date)) return;
+    F.invoices.push(st);
+    const net = st.grand - st.tax, tx = taxSplit(q), m = String(q.date).slice(0, 7);
+    F.sales += net; F.gstOut += st.tax;
+    if (M[m]) { M[m].sales += net; M[m].taxable += net; M[m].c += tx.c; M[m].s += tx.s; M[m].i += tx.i; }
+  });
+
+  (DB.bills || []).forEach((b) => {
+    if (!inP(b.date)) return;
+    const m = String(b.date).slice(0, 7), net = billNet(b);
+    if (b.kind === 'sale') {
+      F.sales += net; F.gstOut += billTax(b);
+      if (M[m]) { M[m].sales += net; M[m].taxable += net; M[m].c += num(b.cgst); M[m].s += num(b.sgst); M[m].i += num(b.igst); }
+    } else {
+      F.costs += net; F.gstIn += billTax(b);
+      const cat = BILL_CATS[b.cat] ? b.cat : 'material';
+      F.cats[cat] = (F.cats[cat] || 0) + net;
+      if (M[m]) { M[m].costs += net; M[m].input += billTax(b); }
+    }
+  });
+  F.open.sort((a, b) => b.late - a.late || b.balance - a.balance);
+  return F;
+}
+
+/* ---------- the reminder banner (Home and Money) ---------- */
+function renderDueBanner(id, withLink) {
+  const box = $(id);
+  if (!box) return;
+  const S = moneySettings();
+  const open = (DB.quotes || []).filter(isOwnInvoice).map((q) => invState(q, S)).filter((x) => x.balance > 0);
+  const late = open.filter((x) => x.status === 'overdue').sort((a, b) => b.late - a.late);
+  if (!open.length) { box.hidden = true; box.innerHTML = ''; return; }
+  const pending = open.reduce((a, x) => a + x.balance, 0);
+  const lateSum = late.reduce((a, x) => a + x.balance, 0);
+  const worst = late[0];
+  box.className = 'due-banner' + (late.length ? ' is-late' : '');
+  box.innerHTML = '<span class="due-ico" aria-hidden="true">' + (late.length ? '!' : '₹') + '</span><div class="due-t"><b>' +
+    (late.length
+      ? late.length + ' invoice' + (late.length === 1 ? '' : 's') + ' overdue — ' + esc(dashMoney(lateSum)) + ' late'
+      : esc(dashMoney(pending)) + ' to collect from ' + open.length + ' invoice' + (open.length === 1 ? '' : 's')) +
+    '</b><small>' + (worst ? 'Oldest: ' + esc(moneyCustKey(worst.q).name) + ' · ' + esc(worst.q.number || '') + ' · ' + worst.late + ' days late · ' : '') +
+    esc(dashMoney(pending)) + ' pending in all</small></div>' +
+    (withLink ? '<button type="button" class="btn btn-small" data-go-money>Open Money</button>' : '');
+  box.hidden = false;
+}
+
+/* ---------- the screen ---------- */
+function moneyFyOptions() {
+  const set = new Set([dashFyStart(todayISO())]);
+  (DB.quotes || []).forEach((q) => { if (isOwnInvoice(q)) set.add(dashFyStart(String(q.date))); });
+  (DB.bills || []).forEach((b) => { if (b.date) set.add(dashFyStart(String(b.date))); });
+  return [...set].filter((x) => /^\d{4}-04-01$/.test(x)).sort().reverse();
+}
+
+function renderMoney() {
+  const view = $('view-money');
+  if (!view) return;
+  const fys = moneyFyOptions();
+  if (!MONEY.fy || (MONEY.fy !== 'all' && fys.indexOf(MONEY.fy) < 0)) MONEY.fy = dashFyStart(todayISO());
+  $('moneyFy').innerHTML = fys.map((f) => '<option value="' + f + '"' + (f === MONEY.fy ? ' selected' : '') + '>FY ' + fyLabelOf(f) + '</option>').join('') +
+    '<option value="all"' + (MONEY.fy === 'all' ? ' selected' : '') + '>All years</option>';
+  const F = moneyFigures(MONEY.fy);
+  const S = F.S;
+  const lbl = MONEY.fy === 'all' ? 'all years' : 'FY ' + fyLabelOf(MONEY.fy);
+  $('moneySub').textContent = 'Figures for ' + lbl + '. Payments are tracked for invoices from ' + fmtBillDate(S.from) +
+    ' · due ' + S.days + ' days after the invoice date.';
+  renderDueBanner('moneyDue', false);
+
+  const pending = F.open.reduce((a, x) => a + x.balance, 0);
+  const lateSum = F.open.filter((x) => x.status === 'overdue').reduce((a, x) => a + x.balance, 0);
+  const profit = F.sales - F.costs, gst = F.gstOut - F.gstIn;
+  const chip = (n, t) => '<span class="kw-trend"><span class="kt-n">' + esc(n) + '</span>' + esc(t) + '</span>';
+  $('moneyKpis').innerHTML =
+    kpiTileBill(true, 'To collect', pending, chip(String(F.open.length), 'invoices · ' + dashMoney(lateSum) + ' overdue')) +
+    kpiTileBill(false, profit >= 0 ? 'Profit' : 'Loss', Math.abs(profit), chip(dashMoney(F.sales), 'sales − ' + dashMoney(F.costs) + ' costs')) +
+    kpiTileBill(false, gst >= 0 ? 'GST to pay' : 'GST credit', Math.abs(gst), chip(dashMoney(F.gstOut), 'on sales − ' + dashMoney(F.gstIn) + ' input')) +
+    kpiTileBill(false, 'Received', F.received, chip(String(F.receivedN), 'payments in ' + lbl));
+
+  /* who owes you */
+  const groups = Object.values(F.groups).filter((g) => g.pending > 0.5).sort((a, b) => b.pending - a.pending);
+  $('recvCount').textContent = groups.length ? groups.length + ' customer' + (groups.length === 1 ? '' : 's') : '';
+  $('recvBody').innerHTML = groups.length ? groups.map((g) =>
+    '<tr><td><b>' + esc(g.name || '(no name)') + '</b>' + (g.gstin ? '<div class="muted">' + esc(g.gstin) + '</div>' : '') + '</td>' +
+    '<td class="col-n">' + g.n + '</td><td class="col-n">' + esc(money(g.billed)) + '</td><td class="col-n">' + esc(money(g.paid)) + '</td>' +
+    '<td class="col-n"><b>' + esc(money(g.pending)) + '</b></td>' +
+    '<td>' + (g.late > 0 ? '<span class="pill rejected">' + g.late + ' days late</span>' : '<span class="pill issued">Not yet due</span>') + '</td>' +
+    '<td class="col-a"><button type="button" class="btn btn-tiny" data-stmt="' + esc(g.key) + '">Statement</button></td></tr>').join('')
+    : '<tr class="empty-row"><td colspan="7">Nobody owes you anything right now. Invoices saved from ' + esc(fmtBillDate(S.from)) +
+      ' onwards appear here until they are paid.</td></tr>';
+  $('paySettings').querySelector('#payTrackFrom').value = S.from;
+  $('paySettings').querySelector('#payCreditDays').value = S.days;
+
+  renderPayTable(F);
+  renderProfitChart(F);
+  renderExpBars(F);
+  renderGstTable(F);
+}
+
+function renderPayTable(F) {
+  const want = $('payFilter').value;
+  let rows = want === 'open' || want === 'overdue' ? F.open.slice() : F.invoices.slice();
+  if (want === 'overdue') rows = rows.filter((x) => x.status === 'overdue');
+  if (want === 'paid') rows = rows.filter((x) => x.status === 'paid' || x.status === 'settled');
+  if (want === '') rows.sort((a, b) => String(b.q.date).localeCompare(String(a.q.date)));
+  $('payCount').textContent = rows.length + ' invoice' + (rows.length === 1 ? '' : 's');
+  $('payBody').innerHTML = rows.length ? rows.slice(0, 300).map((x) => {
+    const p = PAY_STATUS[x.status];
+    return '<tr data-pay-row="' + esc(x.q.id) + '"><td>' + esc(fmtBillDate(x.q.date)) + '</td>' +
+      '<td><b>' + esc(x.q.number || '—') + '</b></td><td>' + esc(moneyCustKey(x.q).name || '') + '</td>' +
+      '<td class="col-n">' + esc(money(x.grand)) + '</td><td class="col-n">' + esc(money(x.paid)) + '</td>' +
+      '<td class="col-n"><b>' + esc(money(x.balance)) + '</b></td>' +
+      '<td><span class="pill ' + p[0] + '">' + esc(p[1]) + (x.status === 'overdue' ? ' · ' + x.late + 'd' : '') + '</span></td>' +
+      '<td class="col-a"><button type="button" class="btn btn-tiny" data-pay="' + esc(x.q.id) + '">Payments</button> ' +
+      '<button type="button" class="btn btn-tiny btn-wa" data-wa="' + esc(x.q.id) + '">WhatsApp</button></td></tr>';
+  }).join('') : '<tr class="empty-row"><td colspan="8">' + (want === 'open' || want === 'overdue'
+      ? 'Nothing waiting to be paid.' : 'No invoices in this period.') + '</td></tr>';
+}
+
+function moneyTop(max) {
+  if (!(max > 0)) return 0;
+  const p = Math.pow(10, Math.floor(Math.log10(max)));
+  return [1, 2, 2.5, 5, 10].map((k) => k * p).find((t) => t >= max);
+}
+
+function renderProfitChart(F) {
+  const box = $('profitChart');
+  const keys = F.monthKeys, M = F.months;
+  const max = Math.max(0, ...keys.map((m) => Math.max(M[m].sales, M[m].costs)));
+  const top = moneyTop(max), today = todayISO().slice(0, 7);
+  const h = (x) => (top ? Math.max(x > 0 ? 3 : 0, (x / top) * 100) : 0);
+  const grid = [1, 0.75, 0.5, 0.25, 0].map((f) => '<div class="cap-grid" style="bottom:' + (f * 100) + '%"><span>' + (top ? esc(dashMoney(top * f)) : '') + '</span></div>').join('');
+  box.innerHTML = '<div class="cap-plot">' + grid + '<div class="cap-cols">' + keys.map((m, i) => {
+    const v = M[m], label = new Date(+m.slice(0, 4), +m.slice(5, 7) - 1, 1).toLocaleDateString('en-IN', { month: 'short' });
+    const pr = v.sales - v.costs;
+    return '<div class="cap-col' + (m === today ? ' now' : '') + '" style="--i:' + i + '" title="' +
+      esc(label + ' ' + m.slice(0, 4) + ' — Sales ' + money(v.sales) + ' · Costs ' + money(v.costs) + ' · ' + (pr >= 0 ? 'Profit ' : 'Loss ') + money(Math.abs(pr))) + '">' +
+      '<div class="cap-bars"><span class="cap cap-inv" style="height:' + h(v.sales) + '%"></span><span class="cap cap-pur" style="height:' + h(v.costs) + '%"></span></div>' +
+      '<div class="cap-x">' + esc(label) + '</div>' +
+      '<div class="cap-tip"><b>' + esc(label + ' ' + m.slice(0, 4)) + '</b><span><i class="lg-inv"></i>Sales ' + esc(money(v.sales)) + '</span>' +
+      '<span><i class="lg-pur"></i>Costs ' + esc(money(v.costs)) + '</span><span><b>' + (pr >= 0 ? 'Profit ' : 'Loss ') + esc(money(Math.abs(pr))) + '</b></span></div></div>';
+  }).join('') + '</div></div>' + (max ? '' : '<p class="cap-empty">Save invoices and upload purchase bills to see profit by month.</p>');
+}
+
+function renderExpBars(F) {
+  const ent = Object.keys(F.cats).map((k) => [k, F.cats[k]]).filter((e) => e[1] > 0).sort((a, b) => b[1] - a[1]);
+  const total = ent.reduce((a, e) => a + e[1], 0);
+  $('expTotal').textContent = total ? dashMoney(total) + ' before GST' : '';
+  $('expBars').innerHTML = ent.length ? ent.map((e) => {
+    const pct = total ? Math.round((e[1] / total) * 100) : 0;
+    return '<div class="exp-row"><div class="exp-k"><span>' + esc(BILL_CATS[e[0]]) + '</span><b>' + esc(money(e[1])) + ' <small>' + pct + '%</small></b></div>' +
+      '<div class="exp-bar"><span style="width:' + Math.max(2, pct) + '%"></span></div></div>';
+  }).join('') : '<p class="hint">No purchase bills in this period. On the Bills screen, give each bill a category (material, labour, transport…) and the split shows here.</p>';
+}
+
+function renderGstTable(F) {
+  const keys = F.monthKeys, M = F.months;
+  const T = { taxable: 0, c: 0, s: 0, i: 0, input: 0 };
+  const rows = keys.map((m) => {
+    const v = M[m]; Object.keys(T).forEach((k) => { T[k] += v[k]; });
+    const net = v.c + v.s + v.i - v.input;
+    const label = new Date(+m.slice(0, 4), +m.slice(5, 7) - 1, 1).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+    return '<tr><td>' + esc(label) + '</td><td class="col-n">' + esc(money(v.taxable)) + '</td><td class="col-n">' + esc(money(v.c)) +
+      '</td><td class="col-n">' + esc(money(v.s)) + '</td><td class="col-n">' + esc(money(v.i)) + '</td><td class="col-n">' + esc(money(v.input)) +
+      '</td><td class="col-n"><b>' + esc((net < 0 ? '−' : '') + money(Math.abs(net))) + '</b></td></tr>';
+  });
+  const net = T.c + T.s + T.i - T.input;
+  rows.push('<tr class="gst-total"><td><b>Total</b></td><td class="col-n"><b>' + esc(money(T.taxable)) + '</b></td><td class="col-n"><b>' + esc(money(T.c)) +
+    '</b></td><td class="col-n"><b>' + esc(money(T.s)) + '</b></td><td class="col-n"><b>' + esc(money(T.i)) + '</b></td><td class="col-n"><b>' + esc(money(T.input)) +
+    '</b></td><td class="col-n"><b>' + esc((net < 0 ? '−' : '') + money(Math.abs(net))) + '</b></td></tr>');
+  $('gstBody').innerHTML = rows.join('');
+}
+
+/* ---------- payments for one invoice ---------- */
+function setPayments(id, list) {
+  const rec = DB.quotes.find((x) => x.id === id);
+  if (!rec) return;
+  rec.payments = list;
+  rec.updatedAt = new Date().toISOString();
+  touchDoc(id);
+  if (Q && Q.id === id) Q.payments = JSON.parse(JSON.stringify(list));
+  save();
+}
+
+function openPayDialog(id) {
+  const q = DB.quotes.find((x) => x.id === id);
+  if (!q || !isOwnInvoice(q)) { toast('Save the invoice first — payments are recorded against a saved invoice', true); return; }
+  MONEY.payId = id;
+  renderPayDialog();
+  $('payDialog').hidden = false;
+  setTimeout(() => { const a = $('payAmt'); if (a) a.focus(); }, 50);
+}
+
+function renderPayDialog() {
+  const q = DB.quotes.find((x) => x.id === MONEY.payId);
+  if (!q) return;
+  const st = invState(q);
+  $('payTitle').textContent = 'Payments — ' + (q.number || 'invoice');
+  $('paySub').innerHTML = esc(moneyCustKey(q).name || '') + ' · ' + esc(fmtBillDate(q.date)) + ' · Total <b>' + esc(money(st.grand)) +
+    '</b> · Received <b>' + esc(money(st.paid)) + '</b> · Balance <b>' + esc(money(Math.max(0, st.grand - st.paid))) + '</b>' +
+    (st.status === 'settled' ? '<br><small>Dated before payment tracking started, so counted as settled unless you record a payment.</small>' : '');
+  const list = paymentsOf(q).slice().sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  $('payList').innerHTML = list.length ? '<table class="grid-table pay-mini"><tbody>' + list.map((p) =>
+    '<tr><td>' + esc(fmtBillDate(p.date)) + '</td><td>' + esc(PAY_MODES[p.mode] || p.mode || '') + (p.note ? ' · ' + esc(p.note) : '') +
+    '</td><td class="col-n"><b>' + esc(money(p.amount)) + '</b></td><td class="col-a"><button type="button" class="btn btn-tiny btn-danger-ghost" data-paydel="' +
+    esc(p.id) + '">Remove</button></td></tr>').join('') + '</tbody></table>' : '<p class="hint">No payments recorded yet.</p>';
+  $('payDate').value = todayISO();
+  const bal = Math.max(0, round2(st.grand - st.paid));
+  $('payAmt').value = bal ? bal.toFixed(2) : '';
+  $('payNote').value = '';
+}
+
+function addPayment(amount) {
+  const q = DB.quotes.find((x) => x.id === MONEY.payId);
+  if (!q) return;
+  const a = round2(num(amount));
+  if (!(a > 0)) { toast('Type the amount received', true); return; }
+  const date = $('payDate').value || todayISO();
+  const st = invState(q);
+  if (a > round2(st.grand - st.paid) + 0.5 &&
+      !confirm('That is more than the balance of ' + money(Math.max(0, st.grand - st.paid)) + '. Record it anyway?')) return;
+  const list = paymentsOf(q).concat([{ id: uid(), date: date, amount: a, mode: $('payMode').value || 'bank',
+                                        note: String($('payNote').value || '').trim(), at: new Date().toISOString() }]);
+  setPayments(q.id, list);
+  renderPayDialog();
+  moneyRefresh();
+  toast('Payment of ' + money(a) + ' recorded against ' + (q.number || 'the invoice'));
+}
+
+function moneyRefresh() {
+  if ($('view-money') && !$('view-money').hidden) renderMoney();
+  if ($('view-home') && !$('view-home').hidden) renderDueBanner('homeDue', true);
+  if (typeof updateEditorExtras === 'function') updateEditorExtras();
+}
+
+/* ---------- WhatsApp ----------
+   wa.me opens WhatsApp (app or web) with the message filled in. A PDF cannot be attached
+   through a link, so the message carries the figures and the PDF is attached by hand.
+   The text is also copied, for the Windows program, which may not open links. */
+function waOpen(phone, text) {
+  let d = String(phone || '').replace(/\D/g, '');
+  if (d.length === 10) d = '91' + d;
+  if (d.length === 11 && d[0] === '0') d = '91' + d.slice(1);
+  const url = 'https://wa.me/' + (d.length >= 11 ? d : '') + '?text=' + encodeURIComponent(text);
+  try { if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {}); } catch (e) { /* not allowed here */ }
+  let w = null;
+  try { w = window.open(url, '_blank', 'noopener'); } catch (e) { w = null; }
+  toast(d.length >= 11 ? 'Opening WhatsApp — the message is also copied' : 'No phone number saved — the message is copied, paste it in WhatsApp');
+  return w;
+}
+
+function bankLines() {
+  const s = DB.settings, b = s.bank || {};
+  return [b.name && 'Bank: ' + b.name, b.accName && 'A/C name: ' + b.accName, b.accNo && 'A/C no: ' + b.accNo, b.ifsc && 'IFSC: ' + b.ifsc]
+    .filter(Boolean).join('\n');
+}
+const firmName = () => String((DB.settings.company && DB.settings.company.name) || 'SSV Engineering Works').trim();
+
+function waForDoc(q) {
+  const c = moneyCustKey(q), t = template(q);
+  const lines = ['Dear ' + (c.name || 'Sir/Madam') + ','];
+  if (t.key === 'invoice') {
+    const st = invState(q);
+    lines.push('', 'Invoice ' + (q.number || '') + ' dated ' + fmtBillDate(q.date) + ': ' + money(st.grand) + '.');
+    if (st.paid > 0) lines.push('Received so far: ' + money(st.paid) + '. Balance: ' + money(Math.max(0, st.grand - st.paid)) + '.');
+    if (st.status === 'overdue') lines.push('This was due on ' + fmtBillDate(st.due) + '. Kindly arrange the payment at the earliest.');
+    else if (st.balance > 0) lines.push('Payment due by ' + fmtBillDate(st.due) + '.');
+    const bl = bankLines(); if (bl && st.balance > 0) lines.push('', bl);
+  } else {
+    lines.push('', (TYPE_LABEL[t.key] || t.label) + ' ' + (q.number || '') + ' dated ' + fmtBillDate(q.date) + ': ' + money(num(computeTotals(q).grand)) + '.');
+    lines.push('Please find the document attached.');
+  }
+  lines.push('', 'Thank you,', firmName());
+  waOpen(c.phone, lines.join('\n'));
+}
+
+/* ---------- customer statement ---------- */
+function statementData(key) {
+  const S = moneySettings();
+  const list = (DB.quotes || []).filter((q) => isOwnInvoice(q) && moneyCustKey(q).k === key)
+    .map((q) => invState(q, S)).filter((x) => x.tracked)
+    .sort((a, b) => String(a.q.date).localeCompare(String(b.q.date)));
+  const entries = [];
+  list.forEach((x) => {
+    entries.push({ date: x.q.date, text: 'Invoice ' + (x.q.number || ''), debit: x.grand, credit: 0 });
+    paymentsOf(x.q).forEach((p) => entries.push({ date: p.date, text: 'Payment — ' + (PAY_MODES[p.mode] || p.mode || '') +
+      ' (' + (x.q.number || '') + ')' + (p.note ? ' · ' + p.note : ''), debit: 0, credit: num(p.amount) }));
+  });
+  entries.sort((a, b) => String(a.date).localeCompare(String(b.date)) || b.debit - a.debit);
+  let bal = 0; entries.forEach((e) => { bal = round2(bal + e.debit - e.credit); e.bal = bal; });
+  const head = list.length ? moneyCustKey(list[0].q) : { name: '', phone: '', gstin: '' };
+  return { head: head, list: list, entries: entries, balance: bal, S: S };
+}
+
+function statementHtml(D) {
+  const s = DB.settings, co = s.company || {};
+  const rows = D.entries.map((e) => '<tr><td>' + esc(fmtBillDate(e.date)) + '</td><td>' + esc(e.text) + '</td><td class="n">' +
+    (e.debit ? esc(money(e.debit)) : '') + '</td><td class="n">' + (e.credit ? esc(money(e.credit)) : '') + '</td><td class="n">' + esc(money(e.bal)) + '</td></tr>').join('');
+  return '<div class="stmt"><div class="stmt-h"><div><b class="stmt-co">' + esc(firmName()) + '</b>' +
+    (co.gst ? '<div>GSTIN ' + esc(co.gst) + '</div>' : '') + '</div><div class="stmt-r"><b>STATEMENT OF ACCOUNT</b><div>As on ' + esc(fmtBillDate(todayISO())) + '</div></div></div>' +
+    '<div class="stmt-to"><small>To</small><b>' + esc(D.head.name || '') + '</b>' + (D.head.gstin ? '<div>GSTIN ' + esc(D.head.gstin) + '</div>' : '') + '</div>' +
+    '<table class="stmt-t"><thead><tr><th>Date</th><th>Particulars</th><th class="n">Debit</th><th class="n">Credit</th><th class="n">Balance</th></tr></thead><tbody>' +
+    (rows || '<tr><td colspan="5">No invoices since ' + esc(fmtBillDate(D.S.from)) + '.</td></tr>') + '</tbody>' +
+    '<tfoot><tr><td colspan="4"><b>Balance due</b></td><td class="n"><b>' + esc(money(D.balance)) + '</b></td></tr></tfoot></table>' +
+    (bankLines() ? '<pre class="stmt-bank">' + esc(bankLines()) + '</pre>' : '') + '</div>';
+}
+
+const STMT_CSS = 'body{font-family:Arial,sans-serif;color:#111;margin:18mm 14mm;font-size:12px}' +
+  '.stmt-h{display:flex;justify-content:space-between;border-bottom:2px solid #172B4D;padding-bottom:8px;margin-bottom:10px}' +
+  '.stmt-co{font-size:18px;color:#172B4D}.stmt-r{text-align:right}.stmt-to{margin:8px 0 12px}.stmt-to small{display:block;color:#666}' +
+  '.stmt-to b{font-size:14px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #bbb;padding:5px 7px;text-align:left}' +
+  'th{background:#EEF4FA}.n{text-align:right;white-space:nowrap}tfoot td{background:#f6f8fb}.stmt-bank{font-family:inherit;margin-top:14px}' +
+  '@page{size:A4;margin:0}';
+
+function openStatement(key) {
+  MONEY.stmtKey = key;
+  const D = statementData(key);
+  $('stmtTitle').textContent = 'Statement — ' + (D.head.name || 'customer');
+  $('stmtBody').innerHTML = statementHtml(D);
+  $('stmtDialog').hidden = false;
+}
+
+function printStatement() {
+  const D = statementData(MONEY.stmtKey);
+  const f = document.createElement('iframe');
+  f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  document.body.appendChild(f);
+  const d = f.contentWindow.document;
+  d.open();
+  d.write('<!doctype html><html><head><meta charset="utf-8"><title>Statement ' + esc(D.head.name || '') + '</title><style>' + STMT_CSS +
+    '</style></head><body>' + statementHtml(D) + '</body></html>');
+  d.close();
+  setTimeout(() => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { toast('Could not open printing', true); }
+    setTimeout(() => f.remove(), 60000); }, 250);
+}
+
+function waStatement() {
+  const D = statementData(MONEY.stmtKey);
+  const open = D.list.filter((x) => x.balance > 0);
+  const lines = ['Dear ' + (D.head.name || 'Sir/Madam') + ',', '', 'Statement of account as on ' + fmtBillDate(todayISO()) + ':'];
+  open.forEach((x) => lines.push('• ' + (x.q.number || '') + ' (' + fmtBillDate(x.q.date) + '): ' + money(x.balance) +
+    (x.status === 'overdue' ? ' — ' + x.late + ' days overdue' : '')));
+  lines.push('', 'Total balance due: ' + money(D.balance));
+  const bl = bankLines(); if (bl) lines.push('', bl);
+  lines.push('', 'Thank you,', firmName());
+  waOpen(D.head.phone, lines.join('\n'));
+}
+
+/* ---------- year-end files ---------- */
+function moneyRegisters(fy) {
+  const F = moneyFigures(fy);
+  const all = fy === 'all', from = all ? '0000' : fy, to = all ? '9999' : fyEndOf(fy);
+  const inP = (d) => String(d) >= from && String(d) < to;
+  const sales = [['Date', 'Document no.', 'Customer', 'GSTIN', 'Taxable value', 'CGST', 'SGST', 'IGST', 'Total', 'Received', 'Balance', 'Source']];
+  F.invoices.slice().sort((a, b) => String(a.q.date).localeCompare(String(b.q.date))).forEach((x) => {
+    const tx = taxSplit(x.q), c = moneyCustKey(x.q);
+    sales.push([fmtBillDate(x.q.date), x.q.number || '', c.name, c.gstin, round2(x.grand - x.tax), round2(tx.c), round2(tx.s), round2(tx.i),
+                round2(x.grand), round2(x.paid), round2(x.balance), 'SSV invoice']);
+  });
+  (DB.bills || []).filter((b) => b.kind === 'sale' && inP(b.date)).sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach((b) => {
+    sales.push([fmtBillDate(b.date), b.billNo || '', b.party, b.gstin || '', round2(billNet(b)), num(b.cgst), num(b.sgst), num(b.igst), num(b.total), '', '', 'Sale bill']);
+  });
+  const purch = [['Date', 'Bill no.', 'Party', 'GSTIN', 'Category', 'Paid by', 'Taxable value', 'CGST', 'SGST', 'IGST', 'Total', 'Note']];
+  (DB.bills || []).filter((b) => b.kind !== 'sale' && inP(b.date)).sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach((b) => {
+    purch.push([fmtBillDate(b.date), b.billNo || '', b.party, b.gstin || '', BILL_CATS[b.cat] || BILL_CATS.material, BILL_MODES[b.mode] || '',
+                round2(billNet(b)), num(b.cgst), num(b.sgst), num(b.igst), num(b.total), b.note || '']);
+  });
+  const pays = [['Date', 'Invoice', 'Customer', 'How', 'Amount', 'Note']];
+  const pl = [];
+  (DB.quotes || []).filter(isOwnInvoice).forEach((q) => paymentsOf(q).forEach((p) => { if (inP(p.date)) pl.push([p, q]); }));
+  pl.sort((a, b) => String(a[0].date).localeCompare(String(b[0].date)))
+    .forEach(([p, q]) => pays.push([fmtBillDate(p.date), q.number || '', moneyCustKey(q).name, PAY_MODES[p.mode] || p.mode || '', num(p.amount), p.note || '']));
+  const gst = [['Month', 'Taxable sales', 'Output CGST', 'Output SGST', 'Output IGST', 'Input GST', 'Net GST']];
+  const profit = [['Month', 'Sales (before GST)', 'Costs (before GST)', 'Profit']];
+  F.monthKeys.forEach((m) => {
+    const v = F.months[m];
+    const label = new Date(+m.slice(0, 4), +m.slice(5, 7) - 1, 1).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+    gst.push([label, round2(v.taxable), round2(v.c), round2(v.s), round2(v.i), round2(v.input), round2(v.c + v.s + v.i - v.input)]);
+    profit.push([label, round2(v.sales), round2(v.costs), round2(v.sales - v.costs)]);
+  });
+  const recv = [['Customer', 'GSTIN', 'Invoices', 'Billed', 'Received', 'Pending', 'Days late (oldest)']];
+  Object.values(F.groups).filter((g) => g.pending > 0.5).sort((a, b) => b.pending - a.pending)
+    .forEach((g) => recv.push([g.name, g.gstin || '', g.n, round2(g.billed), round2(g.paid), round2(g.pending), g.late]));
+  return { label: all ? 'all-years' : 'FY-' + fyLabelOf(fy), sales, purch, pays, gst, profit, recv };
+}
+
+function csvOf(rows) {
+  const q = (v) => (typeof v === 'number' ? String(v) : '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"');
+  return '﻿' + rows.map((r) => r.map(q).join(',')).join('\r\n');
+}
+function downloadCsv(kind) {
+  const R = moneyRegisters(MONEY.fy || dashFyStart(todayISO()));
+  const map = { sales: ['sales-register', R.sales], purch: ['purchase-register', R.purch], pays: ['payments', R.pays], gst: ['gst-summary', R.gst] };
+  const [n, rows] = map[kind];
+  download('ssv-' + n + '-' + R.label + '.csv', csvOf(rows), 'text/csv');
+  toast(n.replace(/-/g, ' ') + ' downloaded (' + (rows.length - 1) + ' rows)');
+}
+
+/* A real Excel workbook with one sheet per register, in the XML format Excel has read
+   since 2003 — no library needed. Excel may say the format and extension differ; Yes opens it. */
+function downloadYearBook() {
+  const R = moneyRegisters(MONEY.fy || dashFyStart(todayISO()));
+  const x = (v) => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const sheet = (name, rows) => '<Worksheet ss:Name="' + x(name) + '"><Table>' + rows.map((r, i) => '<Row>' + r.map((v) =>
+    typeof v === 'number' && isFinite(v)
+      ? '<Cell' + (i ? ' ss:StyleID="n"' : '') + '><Data ss:Type="Number">' + v + '</Data></Cell>'
+      : '<Cell' + (i ? '' : ' ss:StyleID="h"') + '><Data ss:Type="String">' + x(v) + '</Data></Cell>').join('') + '</Row>').join('') +
+    '</Table><WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel"><FreezePanes/><SplitHorizontal>1</SplitHorizontal>' +
+    '<TopRowBottomPane>1</TopRowBottomPane></WorksheetOptions></Worksheet>';
+  const xml = '<?xml version="1.0" encoding="UTF-8"?>\n<?mso-application progid="Excel.Sheet"?>\n' +
+    '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">' +
+    '<Styles><Style ss:ID="h"><Font ss:Bold="1"/><Interior ss:Color="#EEF4FA" ss:Pattern="Solid"/></Style>' +
+    '<Style ss:ID="n"><NumberFormat ss:Format="#,##0.00"/></Style></Styles>' +
+    sheet('Sales', R.sales) + sheet('Purchases', R.purch) + sheet('Payments', R.pays) + sheet('GST by month', R.gst) +
+    sheet('Profit by month', R.profit) + sheet('Who owes', R.recv) + '</Workbook>';
+  download('ssv-year-' + R.label + '.xls', xml, 'application/vnd.ms-excel');
+  toast('Year workbook downloaded — 6 sheets');
+}
+
+/* ---------- the editor's extra buttons ---------- */
+function updateEditorExtras() {
+  const mk = $('btnMakeInvoice'), py = $('btnPayments'), wa = $('btnWhatsApp');
+  if (!mk || !Q) return;
+  const saved = !!(Q.committed && DB.quotes.some((x) => x.id === Q.id && x.committed));
+  const key = template(Q).key;
+  mk.hidden = !(saved && (key === 'quotation' || key === 'proforma_invoice'));
+  py.hidden = !(saved && key === 'invoice');
+  wa.hidden = !saved;
+  if (!py.hidden) {
+    const rec = DB.quotes.find((x) => x.id === Q.id);
+    const st = rec ? invState(rec) : null;
+    py.textContent = !st ? 'Payments' : st.status === 'paid' ? 'Paid ✓' : st.status === 'settled' ? 'Payments'
+      : 'Payments · ' + dashMoney(st.balance) + ' due';
+  }
+}
+
+/** Quotation or proforma → GST invoice: a copy on the invoice form with today's date and
+    the next invoice number; the quotation is marked accepted and left as it was. */
+function makeInvoiceFrom(id) {
+  const src = DB.quotes.find((x) => x.id === id);
+  if (!src) return;
+  if (!confirm('Make a GST invoice from ' + (src.number || 'this document') + '?\n\nThe invoice gets today\'s date and the next invoice number. ' +
+               'The ' + (TYPE_LABEL[template(src).key] || 'document').toLowerCase() + ' itself is kept as it is and marked Accepted.')) return;
+  duplicateQuote(id, 'A');
+  if (!Q || Q.id === id || template(Q).key !== 'invoice') return;
+  Q.fromDoc = src.number || '';
+  if (!String(Q.reference || '').trim() && src.number) { Q.reference = src.number; if ($('q_reference')) $('q_reference').value = Q.reference; }
+  if (src.status !== 'accepted') {
+    src.status = 'accepted'; src.updatedAt = new Date().toISOString(); touchDoc(src.id); save();
+  }
+  refresh();
+  toast('Invoice ' + Q.number + ' made from ' + (src.number || 'the quotation') + ' — check it and press Save');
+}
+
+/* ---------- compressed backups ---------- */
+const canGzip = () => typeof CompressionStream !== 'undefined' && typeof DecompressionStream !== 'undefined';
+function gzipText(text) {
+  if (!canGzip()) return Promise.resolve(null);
+  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
+  return new Response(stream).arrayBuffer().then((b) => new Uint8Array(b));
+}
+function gunzipBytes(bytes) {
+  if (!canGzip()) return Promise.reject(new Error('This browser cannot open compressed backups'));
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Response(stream).text();
+}
+function bytesToB64(u8) {
+  let s = '';
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function b64ToBytes(b) {
+  const s = atob(b), u = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+  return u;
+}
+/** A backup file, compressed or not, as JSON text. */
+function readBackupFile(f) {
+  return f.arrayBuffer().then((buf) => {
+    const u = new Uint8Array(buf);
+    if (u[0] === 0x1f && u[1] === 0x8b) return gunzipBytes(u);
+    return new TextDecoder('utf-8').decode(u);
+  });
+}
+/** A cloud backup row's data, unpacked if it was stored compressed. */
+function unpackCloudData(data) {
+  if (data && typeof data._gz === 'string') return gunzipBytes(b64ToBytes(data._gz)).then((t) => JSON.parse(t));
+  return Promise.resolve(data);
+}
+/** What goes in a cloud backup row: compressed where the browser can, else as it was. */
+function packCloudData(payload, json) {
+  return gzipText(json).then((gz) => (gz ? { _gz: bytesToB64(gz), _format: 'gzip+base64 of the backup JSON', _bytes: json.length } : payload))
+    .catch(() => payload);
+}
+
+function exportBackupGz() {
+  if (mobile() || desktop() || !canGzip()) { exportBackup(); return; }
+  const json = JSON.stringify(backupPayload());
+  gzipText(json).then((gz) => {
+    const name = 'ssv-backup-' + todayISO() + '.json.gz';
+    const blob = new Blob([gz], { type: 'application/gzip' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    toast('Compressed backup downloaded — ' + Math.max(1, Math.round(gz.length / 1024)) + ' KB instead of ' + Math.round(json.length / 1024) + ' KB');
+  }, (e) => toast('Could not compress: ' + ((e && e.message) || e), true));
+}
+
+/* ---------- wiring ---------- */
+function bindMoney() {
+  const view = $('view-money');
+  if (!view) return;
+  $('moneyFy').addEventListener('change', (e) => { MONEY.fy = e.target.value; renderMoney(); });
+  $('payFilter').addEventListener('change', () => renderMoney());
+  $('btnPaySettings').addEventListener('click', () => { const b = $('paySettings'); b.hidden = !b.hidden; });
+  $('payTrackFrom').addEventListener('change', (e) => {
+    if (!e.target.value) return;
+    DB.settings.payTrackFrom = e.target.value; DB.settings.payTrackChosen = true; touchSettings(); save(); moneyRefresh();
+    toast('Payments are tracked for invoices from ' + fmtBillDate(e.target.value));
+  });
+  $('payCreditDays').addEventListener('change', (e) => {
+    DB.settings.creditDays = Math.max(0, Math.round(num(e.target.value))); touchSettings(); save(); moneyRefresh();
+  });
+  view.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.pay) return openPayDialog(b.dataset.pay);
+    if (b.dataset.wa) { const q = DB.quotes.find((x) => x.id === b.dataset.wa); if (q) waForDoc(q); return; }
+    if (b.dataset.stmt) return openStatement(b.dataset.stmt);
+  });
+  $('payBody').addEventListener('dblclick', (e) => {
+    const tr = e.target.closest('[data-pay-row]'); if (tr) openQuote(tr.getAttribute('data-pay-row'));
+  });
+  $('btnYearBook').addEventListener('click', downloadYearBook);
+  $('btnCsvSales').addEventListener('click', () => downloadCsv('sales'));
+  $('btnCsvPurch').addEventListener('click', () => downloadCsv('purch'));
+  $('btnCsvPay').addEventListener('click', () => downloadCsv('pays'));
+  $('btnCsvGst').addEventListener('click', () => downloadCsv('gst'));
+
+  /* the payment dialog */
+  const close = () => { $('payDialog').hidden = true; MONEY.payId = null; };
+  $('payClose').addEventListener('click', close);
+  $('payDialog').addEventListener('click', (e) => { if (e.target === $('payDialog')) close(); });
+  $('payAdd').addEventListener('click', () => addPayment($('payAmt').value));
+  $('payAmt').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addPayment($('payAmt').value); } });
+  $('payFull').addEventListener('click', () => {
+    const q = DB.quotes.find((x) => x.id === MONEY.payId); if (!q) return;
+    const st = invState(q), bal = round2(st.grand - st.paid);
+    if (!(bal > 0)) { toast('Already fully paid'); return; }
+    addPayment(bal);
+  });
+  $('payRemind').addEventListener('click', () => { const q = DB.quotes.find((x) => x.id === MONEY.payId); if (q) waForDoc(q); });
+  $('payList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-paydel]'); if (!b) return;
+    const q = DB.quotes.find((x) => x.id === MONEY.payId); if (!q) return;
+    const p = paymentsOf(q).find((x) => x.id === b.dataset.paydel);
+    if (!p || !confirm('Remove the payment of ' + money(p.amount) + ' on ' + fmtBillDate(p.date) + '?')) return;
+    setPayments(q.id, paymentsOf(q).filter((x) => x.id !== p.id));
+    renderPayDialog(); moneyRefresh(); toast('Payment removed');
+  });
+
+  /* the statement dialog */
+  $('stmtClose').addEventListener('click', () => { $('stmtDialog').hidden = true; });
+  $('stmtDialog').addEventListener('click', (e) => { if (e.target === $('stmtDialog')) $('stmtDialog').hidden = true; });
+  $('stmtPrint').addEventListener('click', printStatement);
+  $('stmtWa').addEventListener('click', waStatement);
+
+  /* the editor */
+  $('btnMakeInvoice').addEventListener('click', () => { if (Q) makeInvoiceFrom(Q.id); });
+  $('btnPayments').addEventListener('click', () => { if (Q) openPayDialog(Q.id); });
+  $('btnWhatsApp').addEventListener('click', () => { const q = Q && DB.quotes.find((x) => x.id === Q.id); if (q) waForDoc(q); });
+
+  /* Home's reminder */
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-go-money]')) showView('money'); });
+
+  const gz = $('btnExportGz');
+  if (gz) gz.addEventListener('click', exportBackupGz);
+}
+
+/* ---------------------------------------------------------
+   19. Boot
+   --------------------------------------------------------- */
+function bindChrome() {
+  $('tabs').addEventListener('click', (e) => {
+    const b = e.target.closest('.tab');
+    if (b) showView(b.dataset.view);
+  });
+
+  $('btnNewQuote').addEventListener('click', () => {
+    if (Q && !Q.committed && Q.customer.name.trim() &&
+        !confirm('The current document is not saved. Start a new one anyway?')) return;
+    /* Settings > New documents decides whether to ask. With a type chosen there the
+       chooser is skipped, and the strip at the top of the editor is still the obvious
+       way to move a draft onto another form. */
+    const pref = DB.settings.newDocDefault || 'ask';
+    /* A preference for a form this device does not make — the phone with "Always a GST
+       Invoice" set on the PC — falls through to the chooser rather than being ignored
+       silently or, worse, honoured. */
+    if (TEMPLATES[pref] && canIssueLayout(pref)) { startNewQuote(pref); return; }
+
+    const box = $('newDocChoices');
+    box.innerHTML = issuableLayouts().map((id) => {
+      const t = TEMPLATES[id];
+      return '<button type="button" class="newdoc-opt" data-layout="' + id + '">' +
+        '<b>' + esc(t.label) + '</b><small>' + esc(t.blurb) + '</small></button>';
+    }).join('');
+    $('newDocDialog').hidden = false;
+  });
+
+  $('btnSaveQuote').addEventListener('click', () => commitQuote());
+
+  /* The editor is a screen you enter, so it needs a way out. Documents is where you came
+     from in every case except a brand-new one, and it is where a person looks for what they
+     have just saved. Nothing is discarded: the draft is already in the store. */
+  const back = $('btnEditorBack');
+  if (back) back.addEventListener('click', () => showView('history'));
+
+  /* Home's buttons start a document of that form directly — the two taps the brief asks
+     for, with no chooser in between, because choosing IS the tap. */
+  const home = $('homeActions');
+  if (home) home.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-newlayout]');
+    if (!b) return;
+    if (Q && !Q.committed && Q.customer.name.trim() &&
+        !confirm('The current document is not saved. Start a new one anyway?')) return;
+    startNewQuote(b.dataset.newlayout);
+  });
+
+  /* Continue draft. Nothing is restored or recreated: the draft is already in Q and in the
+     store, and this only puts the editor back on screen. */
+  const draftCard = $('homeDraft');
+  if (draftCard) draftCard.addEventListener('click', (e) => {
+    if (e.target.closest('#btnHomeContinue')) showView('editor');
+  });
+
+  /* A recent row opens that document, through the same openQuote() the documents list
+     uses — one way in, so a document opened from Home behaves identically. */
+  const recent = $('homeRecent');
+  if (recent) recent.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-open]');
+    if (b) openQuote(b.dataset.open);
+  });
+
+  /* The round arrow on a KPI tile opens the list it counts, already filtered by type. */
+  const kpis = $('homeKpis');
+  if (kpis) kpis.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-go]');
+    if (!b) return;
+    if (b.dataset.go === 'history' && $('histType')) { $('histType').value = b.dataset.type || ''; resetShown('history'); }
+    showView(b.dataset.go);
+  });
+
+  const allDocs = $('homeAllDocs');
+  if (allDocs) allDocs.addEventListener('click', () => showView('history'));
+
+  /* Home's two shortcuts hand their text to the screen that already searches that kind of
+     record. There is no second search here and no second autocomplete: the text goes into
+     the existing filter field and the existing renderer draws the result, exactly as if it
+     had been typed there. Setting the value before the view changes means the list is
+     drawn once, already filtered, rather than drawn whole and then narrowed. */
+  const findFrom = (target) => {
+    const term = String(($('homeSearch') || {}).value || '').trim();
+    const field = target === 'items' ? $('itemSearch') : $('custSearch');
+    if (field) field.value = term;
+    if (target === 'items') resetShown('items'); else resetShown('customers');
+    showView(target);
+    /* With something to look at, leave the field alone: focusing it would reopen the phone
+       keyboard over the results it was just asked for. With nothing, typing is the next
+       thing anybody wants. */
+    if (!term && field) field.focus();
+  };
+  const findForm = $('homeFind');
+  if (findForm) {
+    findForm.addEventListener('submit', (e) => { e.preventDefault(); findFrom('customers'); });
+    findForm.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-find]');
+      if (b && b.type !== 'submit') findFrom(b.dataset.find);
+    });
+  }
+
+  /* Phones only (the button is display:none elsewhere). The A4 preview starts hidden
+     there because at 390px it can only be drawn at 45% and it pushes the form off the
+     screen. Showing it must re-run fitZoom(): while the pane is display:none its width
+     is 0, so the zoom computed at load time was the 35% floor, not a real fit. */
+  $('btnTogglePreview').addEventListener('click', () => {
+    const on = document.body.classList.toggle('show-preview');
+    $('btnTogglePreview').textContent = on ? 'Hide preview' : 'Preview';
+    if (!on) return;
+    renderDocument();
+    fitZoom();
+    $('panePreview').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+
+  $('btnPrint').addEventListener('click', () => {
+    showView('editor');                 // only the editor's preview pane is printable
+    renderDocument();
+    if (!Q.committed && Q.customer.name.trim()) commitQuote(true);
+    setTimeout(() => window.print(), 60);
+  });
+
+  /* the banner's own shortcut to the same backup as Settings → Download backup */
+  $('btnStorageBackup').addEventListener('click', () => exportBackup());
+
+  /* A debounced save must never lose the last keystroke if the window closes. Where
+     localStorage wrote synchronously and always completed, an IndexedDB write is
+     asynchronous and a browser is not obliged to wait for it at unload — so the real
+     safety net is visibilitychange, which fires reliably while the page is still alive. */
+  const flush = () => saveSoon.flush();
+  window.addEventListener('beforeunload', flush);
+  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const k = e.key.toLowerCase();
+    if (k === 's') { e.preventDefault(); commitQuote(); }
+    else if (k === 'p') { e.preventDefault(); $('btnPrint').click(); }
+    else if (k === 'enter') { e.preventDefault(); $('btnAddLine').click(); }
+  });
+}
+
+/* Opening a store and moving a database are asynchronous; everything after them is not.
+   Keeping the whole of init() synchronous is deliberate — it is the reason the four
+   templates, the totals, the type-ahead and the import needed no changes at all. */
+async function boot() {
+  try {
+    await load();
+  } catch (e) {
+    /* Nothing has been written at this point, so the safe move is to run on defaults
+       and say so, rather than start with a half-loaded database. */
+    storageOK = false;
+    DB = mergeDefaults(startingDB(), defaultDB());
+    normaliseDB();
+  }
+  await refreshImportBackupFlag();
+  init();
+}
+
+function init() {
+  Q = DB.working ? mergeDefaults(DB.working, newQuote()) : newQuote();
+  if (!Array.isArray(Q.lines) || !Q.lines.length) Q.lines = [blankLine()];
+
+  bindChrome();
+  bindEditor();
+  bindTemplates();
+  bindLines();
+  bindHistory();
+  bindItems();
+  bindCustomers();
+  bindBills();
+  bindMoney();
+  bindSettings();
+  bindMerge();
+  bindZoom();
+  bindAutocomplete();
+  attachCustomerTypeahead();
+
+  fillSettings();
+  refreshPickers();
+  fillEditor();
+  /* Home is what the app opens on: the question it answers — what do I want to do — is the
+     one a person has on launch. A document already being written is the exception. Putting
+     four new-document buttons in front of it would read as though it had been lost, so it
+     opens where it was left, and Home carries a Continue draft card as well. */
+  showView(draftInProgress() ? 'editor' : 'home');
+  fitZoom();
+
+  /* load() has already tried the store; tell the user straight away rather than at the
+     first failed keystroke */
+  if (!storageOK) warnNoStorage();
+  renderMigrationNote();
+  /* anything a previous merge left for a person to decide is still waiting */
+  refreshConflicts().then(() => { renderConflicts(); renderMergeInfo(); });
+}
+
+/* ---------------------------------------------------------
+   The device seam.
+
+   Everything else in this file is private to it. This is the one part the outside needs:
+   the sync phase has to know which installation it is running on, the Android build has
+   to know what this installation may issue, and both have to be able to ask whether the
+   numbering in force could produce the same number twice.
+
+   Read-only on purpose. Changing an identity or a label goes through the app, so that
+   the change is stored and shown rather than made behind the screen's back.
+   --------------------------------------------------------- */
+window.SSVDevice = {
+  id: () => deviceId(),
+  role: () => deviceRole(),
+  label: () => (DEVICE && DEVICE.deviceLabel) || '',
+  record: () => (DEVICE ? JSON.parse(JSON.stringify(DEVICE)) : null),
+  /* True when the identity cannot outlive this visit — see DEVICE_EPHEMERAL. */
+  ephemeral: () => DEVICE_EPHEMERAL,
+  canIssue: (key) => canIssue(key),
+  issuersOf: (key) => issuersOf(key).slice(),
+  strategies: () => JSON.parse(JSON.stringify(NUMBERING_STRATEGIES)),
+  strategy: () => numberingStrategy(),
+  /* What this device puts in a number of this type: '' on the PC, '-M' on the phone. */
+  marker: (key) => deviceMarker(key),
+  deviceScoped: (key) => deviceScopedType(key),
+  numberingSafety: (key) => numberingSafety(key),
+  knownDevices: () => knownDevices(),
+  numberCollisions: () => numberCollisions(),
+  nextNumber: (key) => nextNumber(todayISO(), key)
+};
+
+document.addEventListener('DOMContentLoaded', boot);
+})();
+
+
+/* =========================================================
+   Sidebar rail + sliding pill  (LedgerSight look, 2026-11-13)
+
+   Presentation only. It reads which tab is .active (set by showView) and never changes
+   routing, data or storage. Three things, matching LedgerSight's avocet.js / ui-plus.js:
+
+   1. #sideToggle collapses the desktop sidebar to an icon rail (body.side-mini). The choice
+      is remembered under its own localStorage key, which nothing else reads; the old
+      database keys are untouched. With nothing saved, a 701-1100px window starts collapsed.
+   2. In the rail, a small dark label appears beside the icon under the pointer or focus.
+   3. The white active pill glides between items. Its top and bottom edges are separate
+      springs: the edge in the direction of travel leads and the other follows, so the pill
+      stretches toward the new item and settles into it. LedgerSight drives this with the
+      Motion library; here it is a ~40-line spring so the app stays offline and small.
+      It snaps instead of gliding under prefers-reduced-motion, when it first appears, and
+      while the rail is opening or closing.
+   ========================================================= */
+(function sidebarRail() {
+  'use strict';
+  function init() {
+    const nav = document.getElementById('tabs');
+    if (!nav) return;
+    const toggle = document.getElementById('sideToggle');
+    const KEY = 'ssv.ui.sideMini';
+    const wide = window.matchMedia('(min-width:701px)');
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    /* ---- 1. collapse ---- */
+    let saved = null;
+    try { saved = window.localStorage.getItem(KEY); } catch (e) { /* storage blocked: default below */ }
+    let mini = saved === null ? window.matchMedia('(min-width:701px) and (max-width:1100px)').matches : saved === '1';
+    const apply = () => {
+      document.body.classList.toggle('side-mini', mini);
+      if (!toggle) return;
+      const t = mini ? 'Expand menu' : 'Collapse menu';
+      toggle.title = t; toggle.setAttribute('aria-label', t); toggle.setAttribute('aria-expanded', String(!mini));
+    };
+    apply();
+
+    /* ---- 2. labels beside rail icons ---- */
+    const tip = document.createElement('div');
+    tip.className = 'rail-tip'; tip.setAttribute('role', 'tooltip'); tip.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(tip);
+    const hideTip = () => tip.classList.remove('on');
+    const showTip = (tab) => {
+      const label = tab.querySelector('.tab-label');
+      if (!mini || !wide.matches || !label) { hideTip(); return; }
+      tip.textContent = label.textContent.trim();
+      const r = tab.getBoundingClientRect();
+      tip.style.left = Math.round(r.right + 14) + 'px';
+      tip.style.top = Math.round(r.top + r.height / 2) + 'px';
+      tip.classList.add('on');
+    };
+    nav.querySelectorAll('.tab').forEach((tb) => {
+      tb.addEventListener('mouseenter', () => showTip(tb));
+      tb.addEventListener('focus', () => { if (tb.matches(':focus-visible')) showTip(tb); });
+      tb.addEventListener('mouseleave', hideTip);
+      tb.addEventListener('blur', hideTip);
+      tb.addEventListener('click', hideTip);
+    });
+    nav.addEventListener('scroll', hideTip, { passive: true });
+    if (toggle) {
+      toggle.addEventListener('click', () => {
+        mini = !mini; hideTip(); apply();
+        try { window.localStorage.setItem(KEY, mini ? '1' : '0'); } catch (e) { /* not remembered; still works */ }
+      });
+    }
+
+    /* ---- 3. the sliding pill ---- */
+    const pill = document.createElement('span');
+    pill.className = 'nav-pill'; pill.setAttribute('aria-hidden', 'true');
+    nav.insertBefore(pill, nav.firstChild);
+    nav.classList.add('has-pill');
+
+    const cur = { x: 0, top: 0, bottom: 0, w: 0 };
+    const vel = { x: 0, top: 0, bottom: 0, w: 0 };
+    const goal = { x: 0, top: 0, bottom: 0, w: 0 };
+    const stiff = { x: 520, top: 520, bottom: 520, w: 520 };
+    /* stiffness k and damping ratio z: lead edge ~0.3s with a little bounce, trailing edge ~0.5s */
+    const LEAD = { k: 520, z: 0.86 }, TRAIL = { k: 190, z: 0.84 };
+    const ratio = { x: LEAD.z, top: LEAD.z, bottom: LEAD.z, w: LEAD.z };
+    let raf = 0, last = 0, moving = 0;
+
+    const paint = () => {
+      pill.style.transform = 'translate(' + cur.x + 'px,' + cur.top + 'px)';
+      pill.style.width = cur.w + 'px';
+      pill.style.height = Math.max(0, cur.bottom - cur.top) + 'px';
+    };
+    const snapTo = () => { Object.keys(cur).forEach((k) => { cur[k] = goal[k]; vel[k] = 0; }); cancelAnimationFrame(raf); raf = 0; paint(); };
+    const step = (t) => {
+      const dt = Math.min(1 / 30, last ? (t - last) / 1000 : 1 / 60); last = t;
+      let busy = false;
+      Object.keys(cur).forEach((k) => {
+        const kk = stiff[k], c = 2 * Math.sqrt(kk) * ratio[k];
+        vel[k] += ((goal[k] - cur[k]) * kk - vel[k] * c) * dt;
+        cur[k] += vel[k] * dt;
+        if (Math.abs(goal[k] - cur[k]) > 0.3 || Math.abs(vel[k]) > 0.3) busy = true; else { cur[k] = goal[k]; vel[k] = 0; }
+      });
+      paint();
+      raf = busy ? requestAnimationFrame(step) : 0;
+    };
+
+    function place(instant) {
+      const a = nav.querySelector('.tab.active');
+      if (!a || !a.offsetParent || !wide.matches) { pill.style.opacity = '0'; cur.w = 0; return; }
+      pill.style.opacity = '1';
+      const down = a.offsetTop >= cur.top;
+      goal.x = a.offsetLeft; goal.w = a.offsetWidth;
+      goal.top = a.offsetTop; goal.bottom = a.offsetTop + a.offsetHeight;
+      if (instant || reduced.matches || moving || !cur.w) { snapTo(); return; }
+      /* moving down: the bottom edge leads; moving up: the top edge leads */
+      stiff.top = down ? TRAIL.k : LEAD.k;  ratio.top = down ? TRAIL.z : LEAD.z;
+      stiff.bottom = down ? LEAD.k : TRAIL.k; ratio.bottom = down ? LEAD.z : TRAIL.z;
+      if (!raf) { last = 0; raf = requestAnimationFrame(step); }
+    }
+
+    place(true);
+    /* showView() toggles .active on the tabs: glide to the new one */
+    new MutationObserver(() => place(false)).observe(nav, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    /* the rail opening/closing changes the geometry under the pill: snap through it */
+    let settleT = 0;
+    new MutationObserver(() => {
+      moving = 1; place(true); clearTimeout(settleT);
+      settleT = setTimeout(() => { moving = 0; place(true); }, 480);
+    }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    if (window.ResizeObserver) {
+      let rq = 0;
+      new ResizeObserver(() => { cancelAnimationFrame(rq); rq = requestAnimationFrame(() => place(true)); }).observe(nav);
+    }
+    const onWide = () => { hideTip(); place(true); };
+    if (wide.addEventListener) wide.addEventListener('change', onWide); else if (wide.addListener) wide.addListener(onWide);
+    window.addEventListener('load', () => place(true));
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();

@@ -1,0 +1,15 @@
+{
+  "name": "ssv-quotations-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Windows desktop shell for the SSV quotation application. The application itself lives in ../quotation.html and ../assets; this package only builds the shell around it.",
+  "scripts": {
+    "stage": "node ../make-desktop-dist.mjs",
+    "dev": "npm run stage && tauri dev",
+    "build": "npm run stage && tauri build",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.11.4"
+  }
+}

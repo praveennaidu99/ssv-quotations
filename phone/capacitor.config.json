@@ -1,0 +1,12 @@
+{
+  "appId": "in.ssvengineeringworks.quotations",
+  "appName": "SSV Quotes",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": false
+  }
+}

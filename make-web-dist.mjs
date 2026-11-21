@@ -1,0 +1,93 @@
+/* =========================================================
+   make-web-dist.mjs — the website build (web/dist), for Cloudflare Pages or any static host.
+
+   The same application as the PC and the phone: this copies the files it needs, untouched,
+   with quotation.html served as index.html so the site's root address opens the app.
+
+   Deliberately LEFT OUT: assets/archive-data.js. It is the 199 historical documents with
+   customer names, GSTINs and amounts, used only for the one-off import, and a website's
+   files can be downloaded by anyone who can reach the address. Its script tag is removed
+   from the staged page, so nothing tries to load it (the Import screen already says so
+   when the archive is absent).
+
+   The signature image IS included, because every printed document needs it. That is one
+   reason the site must sit behind Cloudflare Access (only your email addresses can open
+   it) — see DEPLOY-WEB.md.
+
+       node make-web-dist.mjs
+   ========================================================= */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DIST = path.join(HERE, 'web', 'dist');
+
+const FILES = [
+  'assets/ui.css',
+  'assets/document.css',
+  'assets/storage.js',
+  'assets/merge.js',
+  'assets/app.js',
+  'assets/logo.png',
+  'assets/signature.png',
+  'assets/icon-180.png',
+  'assets/fonts/urbanist.woff2',
+  /* offline bill readers (Bills screen), loaded only when a bill is read */
+  'assets/vendor/pdfjs/pdf.min.js',
+  'assets/vendor/pdfjs/pdf.worker.min.js',
+  'assets/vendor/tesseract/tesseract.min.js',
+  'assets/vendor/tesseract/worker.min.js',
+  'assets/vendor/tesseract/core/tesseract-core-simd-lstm.wasm.js',
+  'assets/vendor/tesseract/core/tesseract-core-lstm.wasm.js',
+  'assets/vendor/tesseract/lang/eng.traineddata.gz',
+  'assets/vendor/pdfjs/LICENSE.txt',
+  'assets/vendor/tesseract/LICENSE.txt',
+  'assets/vendor/tesseract/core/LICENSE.txt',
+  'assets/vendor/README.txt'
+];
+
+if (fs.existsSync(DIST)) fs.rmSync(DIST, { recursive: true, force: true });
+fs.mkdirSync(DIST, { recursive: true });
+
+let bytes = 0;
+for (const f of FILES) {
+  const src = path.join(HERE, f);
+  if (!fs.existsSync(src)) throw new Error('missing source file: ' + f);
+  const dst = path.join(DIST, f);
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  fs.copyFileSync(src, dst);
+  bytes += fs.statSync(dst).size;
+}
+
+/* the page: quotation.html as index.html, minus the archive, plus an icon and no indexing */
+let html = fs.readFileSync(path.join(HERE, 'quotation.html'), 'utf8');
+const ARCHIVE_TAG = '<script src="assets/archive-data.js"></script>';
+if (!html.includes(ARCHIVE_TAG)) throw new Error('quotation.html no longer loads the archive the way this script expects — check it');
+html = html.split(ARCHIVE_TAG).join('<!-- archive-data.js is not published on the website (make-web-dist.mjs) -->');
+html = html.replace('</head>', () =>
+  '<link rel="icon" href="assets/icon-180.png">\n' +
+  '<link rel="apple-touch-icon" href="assets/icon-180.png">\n' +
+  '<meta name="robots" content="noindex, nofollow">\n' +
+  '<meta name="theme-color" content="#172B4D">\n' +
+  '</head>');
+
+/* every file the page points at must be in the build */
+const refs = [...html.matchAll(/(?:href|src)\s*=\s*["'](assets\/[^"']*)["']/g)].map((m) => m[1]);
+const missing = refs.filter((r) => !fs.existsSync(path.join(DIST, r)));
+if (missing.length) throw new Error('the page points at files the build does not have: ' + missing.join(', '));
+if (/archive-data/.test(html.replace(/<!--[\s\S]*?-->/g, ''))) throw new Error('the archive is still referenced');
+fs.writeFileSync(path.join(DIST, 'index.html'), html);
+bytes += Buffer.byteLength(html);
+
+/* Cloudflare Pages reads this: keep search engines out, never frame the app, send no referrer */
+fs.writeFileSync(path.join(DIST, '_headers'),
+  '/*\n' +
+  '  X-Robots-Tag: noindex, nofollow\n' +
+  '  X-Frame-Options: DENY\n' +
+  '  X-Content-Type-Options: nosniff\n' +
+  '  Referrer-Policy: no-referrer\n' +
+  '  Permissions-Policy: camera=(), microphone=(), geolocation=()\n');
+fs.writeFileSync(path.join(DIST, 'robots.txt'), 'User-agent: *\nDisallow: /\n');
+
+console.log('web/dist ready: ' + (FILES.length + 3) + ' files, ' + Math.round(bytes / 1024) + ' KB (archive left out)');

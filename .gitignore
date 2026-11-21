@@ -1,0 +1,35 @@
+# ---- private business data: never in git ----
+# the 199 archive documents (customer names, GSTINs, amounts)
+assets/archive-data.js
+# the single phone file can carry a snapshot of real data
+SSV-Quotations-phone.html
+# dated copies of files from before each change, and any backup files
+backups/
+*.json.gz
+ssv-backup-*.json
+
+# ---- build output: rebuilt from the sources ----
+web/dist/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+phone/www/
+phone/android/build/
+phone/android/app/build/
+phone/android/.gradle/
+phone/android/app/src/main/assets/public/
+*.apk
+*.aab
+*.msi
+
+# ---- tools ----
+node_modules/
+.gradle/
+.idea/
+.vscode/
+local.properties
+*.keystore
+*.jks
+.DS_Store
+Thumbs.db
+ARCHIVE-ANALYSIS.md

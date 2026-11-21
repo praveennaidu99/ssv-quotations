@@ -1,0 +1,22 @@
+{
+  "name": "ssv-quotations-phone",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Android shell for the SSV quotation application. The application itself is the generated SSV-Quotations-phone.html; this package only wraps it. No business logic lives here.",
+  "scripts": {
+    "stage": "node ../make-phone-file.mjs && node ../make-android-dist.mjs",
+    "sync": "npm run stage && cap sync android",
+    "apk": "npm run sync && node build-apk.mjs",
+    "cap": "cap"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/app": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/filesystem": "^7.0.0",
+    "@capacitor/share": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.0.0"
+  }
+}

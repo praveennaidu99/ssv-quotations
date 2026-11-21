@@ -1,0 +1,51 @@
+# Putting the app on the web — free, on Cloudflare
+
+Result: the app at a free address like `https://ssv-quotes.pages.dev` (and, if you want, your own
+`quotes.yourcompany.com`), which **only your allowed email addresses can open**.
+
+Cost: nothing. Cloudflare Pages (hosting) and Cloudflare Access (the login in front, up to 50 people)
+are both free.
+
+## 1. Build the website folder
+On the PC, in the project folder:
+```
+node make-web-dist.mjs
+```
+This makes `web/dist/` — only what the site needs. Your 199-document archive (`archive-data.js`) is
+**left out on purpose**: anything on a website can be downloaded by whoever reaches the address.
+Run this again after every change, then upload again (step 2).
+
+## 2. Upload it (Cloudflare Pages)
+1. **dash.cloudflare.com** → **Workers & Pages** → **Create** → **Pages** tab → **Upload assets**
+   (direct upload — no GitHub needed).
+2. Project name: `ssv-quotes` → **Create project**.
+3. Drag the **`web/dist` folder** (the folder itself, or all of its contents) onto the page → **Deploy site**.
+4. You get the free address: **`https://ssv-quotes.pages.dev`**.
+
+To update later: open the project → **Create deployment** → drag `web/dist` again.
+
+## 3. Lock it to your emails (Cloudflare Access) — do this straight away
+The site includes your signature image (every printed document needs it), so it must not be open to
+the public.
+1. In the Pages project → **Settings** → **General** → **Access policy** → **Enable** (this protects the
+   preview addresses).
+2. **Zero Trust** (left menu; choose the **Free** plan if asked) → **Access** → **Applications** →
+   **Add an application** → **Self-hosted**.
+   - Application name: `SSV Quotations`
+   - Domain: `ssv-quotes.pages.dev` (add a second one later for your own subdomain)
+   - Policy: name `Allowed people`, Action **Allow**, Include → **Emails** →
+     `gandhampraveen004@gmail.com`, `gandhamsatheesh111@gmail.com`
+   - Login method: **One-time PIN** (Cloudflare emails a code)
+   - **Save**.
+3. Open the address in a private window: it should ask for an email and a code before showing anything.
+
+## 4. Your own address (optional)
+Pages project → **Custom domains** → **Set up a custom domain** → `quotes.yourcompany.com` → follow the
+prompts (your domain is already on Cloudflare, so it is automatic). Then add `quotes.yourcompany.com`
+to the Access application from step 3.
+
+## Good to know
+- Each browser keeps its own copy of the data, exactly like the PC and phone today. Turn on
+  **More → Cloud backup** on the website so its work is backed up too, and use backups to move data
+  between devices until Step 2 (one shared database) is built.
+- The website cannot run the archive import (the archive is not uploaded). Do imports on the PC.

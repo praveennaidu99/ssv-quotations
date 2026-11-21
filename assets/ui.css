@@ -1,0 +1,2240 @@
+/* =========================================================
+   ui.css — the application interface (never printed).
+   The printed quotation is styled in document.css.
+   ========================================================= */
+
+:root{
+  --bg:#f4f5f7;
+  --panel:#ffffff;
+  --ink:#1a1d21;
+  --ink-soft:#5b6472;
+  --ink-faint:#8b94a3;
+  --line:#e2e6ec;
+  --line-strong:#cbd2dc;
+  --brand:#1f5fbf;
+  --brand-dark:#17498f;
+  --accent:#0e8a5f;
+  --danger:#c0392b;
+  --warn:#b06a00;
+  --radius:10px;
+  --shadow:0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.10);
+  --font:-apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  /* ---------- the design system, added in Phase 11 ----------
+     One set of numbers for the whole interface, so a button is the same height on every
+     screen and spacing does not drift from card to card. Anything new uses these. */
+
+  /* Control heights. 44px is the floor everywhere a finger can land — the phone measured
+     896 controls below it on the price list before this. --control is the ordinary size,
+     --control-lg is for the one or two actions a screen is really about. */
+  --control:40px;
+  --control-touch:44px;
+  --control-lg:52px;
+
+  /* Spacing scale. Four steps, not fifteen. */
+  --sp-1:4px;
+  --sp-2:8px;
+  --sp-3:12px;
+  --sp-4:16px;
+  --sp-5:24px;
+  --sp-6:32px;
+
+  --radius-sm:8px;
+  --radius-lg:14px;
+
+  /* Elevation, deliberately almost invisible: one step for chrome that floats over
+     content, and nothing heavier anywhere. */
+  --shadow-bar:0 -1px 0 rgba(16,24,40,.08);
+  --shadow-pop:0 8px 24px rgba(16,24,40,.12), 0 2px 6px rgba(16,24,40,.08);
+
+  /* Status colours, as surfaces rather than raw hues, so a warning can never be conveyed
+     by colour alone — every use pairs them with a word. */
+  --ok:#0e7c52;
+  --ok-bg:#eaf6f0;
+  --warn-bg:#fdf1e0;
+  --danger-bg:#fdf2f0;
+  --brand-bg:#e8eff9;
+
+  /* Focus ring. One ring, used by every control, visible against white and against brand. */
+  --focus:0 0 0 3px rgba(31,95,191,.35);
+
+  /* ---------- the safe area ----------
+     The phone draws behind the status bar and the camera cut-out. These four values are the
+     only place the app reads that, and every piece of chrome pads itself from them.
+
+     They are env() with a 0px fallback, so on a desktop browser — where env() is 0 or
+     undefined — the interface gets no extra gap at all. That was a real risk of this change
+     and it is why the insets are never added to a fixed height, only to padding.
+
+     env() reports 0 unless the page also carries viewport-fit=cover in its viewport meta;
+     the two go together and quotation.html says so. */
+  --sat:env(safe-area-inset-top, 0px);
+  --sab:env(safe-area-inset-bottom, 0px);
+  --sal:env(safe-area-inset-left, 0px);
+  --sar:env(safe-area-inset-right, 0px);
+
+  /* Chrome heights, named so main can reserve exactly the right room and nothing overlaps. */
+  --appbar-h:56px;
+  --navbar-h:60px;
+}
+
+*{box-sizing:border-box}
+
+/* =========================================================
+   THE hidden ATTRIBUTE MUST WIN.
+
+   This one rule exists because of a bug that survived three phases of testing. The storage
+   warning bar carried `hidden` and was still painted on every launch, because
+   `.nostore{display:flex}` is an author declaration and author declarations beat the
+   browser's own `[hidden]{display:none}` — specificity never even enters into it. The app
+   was telling its user it had lost their work while saving it perfectly well.
+
+   Every element in this application that appears and disappears does so through the
+   attribute: the views, the modals, the suggestion list, the notes, the warning. Guarding
+   them one class at a time is how the last one got missed, and how the next one would. So
+   the contract is stated once, here, and it is unconditional:
+
+       if an element carries `hidden`, it is not drawn.
+
+   `!important` is the point rather than a shortcut — nothing may override this, including a
+   rule written later by someone who has not read this comment. To show such an element,
+   remove the attribute, which is what the application already does.
+   ========================================================= */
+[hidden]{display:none !important}
+
+html,body{margin:0;padding:0}
+body{
+  font-family:var(--font);
+  font-size:14px;
+  color:var(--ink);
+  background:var(--bg);
+  -webkit-font-smoothing:antialiased;
+}
+button,input,select,textarea{font-family:inherit;font-size:inherit;color:inherit}
+
+/* =========================================================
+   THE APP SHELL  (Phase 11)
+
+   Desktop is a sidebar and a content column. The phone is a top bar, a scrolling page and
+   a navigation bar at the bottom under the thumb. Same markup, same router, same
+   components — the difference is where the navigation sits, which is the one thing that
+   should differ between a mouse and a thumb.
+   ========================================================= */
+.app{
+  display:grid;
+  grid-template-columns:232px 1fr;
+  grid-template-rows:auto auto 1fr;
+  grid-template-areas:
+    "nav  bar"
+    "nav  warn"
+    "nav  main";
+  height:100dvh;
+  overflow:hidden;
+}
+
+/* ---------- app bar ---------- */
+.topbar{
+  grid-area:bar;
+  display:flex;align-items:center;gap:var(--sp-4);
+  padding:0 var(--sp-4);
+  /* the inset is added to padding, never to the height, so a desktop browser reporting
+     0px gets exactly the height below and no empty band */
+  padding-top:var(--sat);
+  padding-right:calc(var(--sp-4) + var(--sar));
+  height:calc(var(--appbar-h) + var(--sat));
+  background:var(--panel);border-bottom:1px solid var(--line);
+  z-index:20;
+}
+.brand{display:flex;align-items:center;gap:var(--sp-2);font-weight:650;letter-spacing:-.01em}
+.brand-mark{
+  width:28px;height:28px;border-radius:var(--radius-sm);background:var(--brand);color:#fff;
+  display:grid;place-items:center;font-weight:700;font-size:15px;flex:0 0 auto;
+}
+.brand-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* the one application-wide action */
+.btn-new{margin-left:auto;height:var(--control-touch);display:flex;align-items:center;gap:var(--sp-2)}
+.btn-new-plus{font-size:18px;line-height:1;font-weight:600}
+
+/* ---------- navigation ----------
+   Five destinations. The two secondary ones are real router entries reached from elsewhere
+   in the interface, so they are not drawn in the bar. */
+.tabs{
+  grid-area:nav;
+  display:flex;flex-direction:column;gap:var(--sp-1);
+  padding:var(--sp-3);
+  padding-top:calc(var(--sp-3) + var(--sat));
+  padding-left:calc(var(--sp-3) + var(--sal));
+  background:var(--panel);border-right:1px solid var(--line);
+  overflow-y:auto;
+}
+.tab{
+  display:flex;align-items:center;gap:var(--sp-3);
+  border:0;background:transparent;color:var(--ink-soft);
+  min-height:var(--control-touch);
+  padding:0 var(--sp-3);border-radius:var(--radius-sm);
+  cursor:pointer;font-weight:550;font-size:14.5px;text-align:left;
+  transition:background .12s,color .12s;
+}
+.tab[data-primary="no"]{display:none}
+.tab:hover{background:#eef1f5;color:var(--ink)}
+.tab:focus-visible{outline:none;box-shadow:var(--focus)}
+.tab.active{background:var(--brand-bg);color:var(--brand-dark);font-weight:650}
+.tab-ico{
+  width:22px;text-align:center;font-size:16px;line-height:1;
+  flex:0 0 auto;opacity:.85;
+}
+/* Never an icon on its own: the glyphs are decoration beside a word, and screen readers
+   skip them (aria-hidden in the markup). */
+.tab-label{white-space:nowrap}
+
+/* ---------- a screen ----------
+   Every screen that is not the editor gets the same padding and the same maximum measure,
+   so nothing has to invent its own. */
+.screen{
+  display:flex;flex-direction:column;gap:var(--sp-4);
+  max-width:1100px;
+}
+.screen-head{
+  display:flex;align-items:center;gap:var(--sp-3);
+  padding:var(--sp-3) var(--sp-4);
+  background:var(--panel);border-bottom:1px solid var(--line);
+  flex:0 0 auto;
+}
+.screen-back{
+  width:var(--control-touch);height:var(--control-touch);
+  display:grid;place-items:center;font-size:26px;
+  color:var(--ink-soft);border-radius:var(--radius-sm);flex:0 0 auto;
+}
+.screen-back:hover{background:#eef1f5;color:var(--ink)}
+.screen-title{min-width:0;display:flex;flex-direction:column;gap:2px}
+.screen-title h1{margin:0;font-size:17px;font-weight:650;letter-spacing:-.01em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.screen-sub{
+  font-size:12.5px;color:var(--ink-faint);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.screen-sub:empty{display:none}
+
+/* ---------- a screen's own action bar ----------
+   The actions that belong to what is on screen, at the bottom, where a thumb is. On the
+   phone the navigation bar sits below it, so this pads itself clear of both. */
+.action-bar{
+  flex:0 0 auto;
+  display:flex;gap:var(--sp-3);
+  padding:var(--sp-3) var(--sp-4);
+  padding-bottom:calc(var(--sp-3) + var(--sab));
+  background:var(--panel);border-top:1px solid var(--line);
+  box-shadow:var(--shadow-bar);
+}
+.action-bar .btn{flex:1 1 0}
+
+/* ---------- home's primary actions ----------
+   A name and one line about it, so nobody has to remember what a proforma is. */
+.home-actions{display:grid;gap:var(--sp-3)}
+.btn-home{
+  display:flex;align-items:center;gap:var(--sp-3);
+  text-align:left;padding:var(--sp-3) var(--sp-4);
+  min-height:var(--control-lg);border-radius:var(--radius-lg);
+  background:var(--panel);
+}
+.btn-home:hover{background:var(--brand-bg);border-color:var(--brand)}
+.btn-home-plus{
+  flex:0 0 auto;width:30px;height:30px;border-radius:50%;
+  background:var(--brand-bg);color:var(--brand-dark);
+  display:grid;place-items:center;font-size:19px;font-weight:600;line-height:1;
+}
+.btn-home-text{display:flex;flex-direction:column;gap:1px;min-width:0}
+.btn-home-text b{font-size:15px;font-weight:650}
+.btn-home-text small{color:var(--ink-faint);font-weight:450;font-size:12.5px;line-height:1.35}
+
+/* ---------- home ----------
+   Two columns where there is room: what to do on the left, what has happened on the right.
+   One column on a phone, in the same order, so the actions come first on both. No new
+   colours, sizes or radii — everything here is a Phase 11.1 token. */
+.home{
+  display:grid;gap:var(--sp-4);align-items:start;
+  grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);
+}
+.home-col{display:flex;flex-direction:column;gap:var(--sp-4);min-width:0}
+
+/* A form this device cannot issue. Not a disabled button — nothing here is pressable, and
+   the dashed edge says so before the words do. */
+.home-locked{
+  display:flex;align-items:center;gap:var(--sp-3);
+  padding:var(--sp-3) var(--sp-4);min-height:var(--control-lg);
+  border:1px dashed var(--line-strong);border-radius:var(--radius-lg);
+  background:var(--bg);
+}
+.home-locked .btn-home-text b{color:var(--ink-soft)}
+
+/* ---------- continue draft ----------
+   The one card on Home that is about something already begun, marked with the warning
+   colour as a stripe and with the word "draft" — never colour alone. */
+.home-draft{border-left:3px solid var(--warn)}
+.home-draft-row{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap}
+.home-draft-row .btn{margin-left:auto;flex:0 0 auto}
+
+/* ---------- find ----------
+   A field and two destinations. The first button is the form's submit, so Enter and the
+   phone keyboard's search key both do the obvious thing without a keydown handler. */
+.home-find{display:flex;flex-direction:column;gap:var(--sp-3)}
+.home-find input{min-height:var(--control-touch);font-size:15px}
+.home-find-go{display:flex;gap:var(--sp-3)}
+.btn-find{flex:1 1 0;min-height:var(--control-touch);font-weight:600}
+
+/* ---------- recent documents ----------
+   A row is one button, the whole width, two lines: what it is and how much, then who it is
+   for and when. Nothing inside it is separately clickable, so there is only ever one thing
+   a finger can hit. */
+.home-docs{display:flex;flex-direction:column}
+.home-doc{
+  display:flex;flex-direction:column;gap:3px;width:100%;
+  padding:var(--sp-3) var(--sp-2);min-height:var(--control-lg);
+  background:transparent;border:0;border-top:1px solid var(--line);
+  border-radius:var(--radius-sm);
+  font:inherit;color:inherit;text-align:left;cursor:pointer;
+}
+.home-doc:first-child{border-top:0}
+.home-doc:hover{background:var(--brand-bg)}
+.home-doc:focus-visible{outline:none;box-shadow:var(--focus)}
+.home-doc-top,.home-doc-bot{display:flex;align-items:baseline;gap:var(--sp-3);min-width:0}
+.home-doc-no{font-size:14.5px;font-weight:650;letter-spacing:-.01em}
+.home-doc-amt{margin-left:auto;flex:0 0 auto;font-weight:650;font-variant-numeric:tabular-nums}
+.home-doc-cust{
+  font-size:13px;color:var(--ink-soft);min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.home-doc-when{
+  margin-left:auto;flex:0 0 auto;
+  font-size:12px;color:var(--ink-faint);white-space:nowrap;
+}
+/* Secondary, but still something a finger lands on: nothing on Home is below the
+   44px floor, including the way out of it. */
+#homeAllDocs{
+  min-height:var(--control-touch);padding:0 var(--sp-3);
+  border-color:transparent;background:transparent;color:var(--brand-dark);font-weight:600;
+}
+#homeAllDocs:hover{background:var(--brand-bg);border-color:transparent}
+.home-summary{margin-bottom:0}
+.home-summary .stat{flex:1 1 0}
+
+/* =========================================================
+   A LIST SCREEN  (Documents in Phase 11.3; the others follow)
+   ========================================================= */
+
+/* Six columns of real content want more than the reading measure a form wants. */
+/* A list of documents is the one screen that wants width: the customer name is the
+   longest thing in the application (68 characters in the archive) and it is what a person
+   scans for. Everything else on the row is a fixed size, so width goes to the name. */
+#view-history .screen{max-width:1600px}
+
+.list-head{display:flex;align-items:baseline;gap:var(--sp-4);flex-wrap:wrap}
+.list-head h1{margin:0;font-size:22px;font-weight:680;letter-spacing:-.02em}
+
+/* how many, worth how much, and anything to look at — one line, not five tiles */
+.hist-summary{
+  display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap;
+  font-size:13px;color:var(--ink-soft);
+}
+.hist-summary i{color:var(--line-strong);font-style:normal}
+.link-btn{
+  border:0;background:transparent;padding:0;font:inherit;cursor:pointer;
+  color:var(--warn);font-weight:600;text-decoration:underline;text-underline-offset:2px;
+}
+.link-btn:hover{color:#8a5300}
+.link-btn:focus-visible{outline:none;box-shadow:var(--focus);border-radius:4px}
+
+/* ---------- the controls above a list ---------- */
+.list-tools{display:flex;flex-direction:column;gap:var(--sp-3)}
+.list-search{width:100%;min-height:var(--control-touch);font-size:15px}
+.field-inline{display:flex;align-items:center;gap:var(--sp-2);font-size:13px;color:var(--ink-soft)}
+.field-inline select{min-height:var(--control);min-width:auto}
+/* Hidden with the attribute, so it carries its own guard — the global [hidden] rule
+   already wins, and a component that hides itself should not depend on that. */
+.list-more[hidden]{display:none}
+.list-more{
+  display:flex;gap:var(--sp-4);flex-wrap:wrap;
+  padding:var(--sp-3);border:1px solid var(--line);border-radius:var(--radius-sm);
+  background:var(--bg);
+}
+
+/* ---------- chips ----------
+   A press sets the filter and says so with a word, a background AND aria-pressed, so which
+   one is on never depends on colour alone. */
+.chips{display:flex;gap:var(--sp-2);flex-wrap:wrap}
+.chip{
+  min-height:var(--control-touch);padding:0 var(--sp-4);
+  border:1px solid var(--line-strong);border-radius:99px;background:var(--panel);
+  font:inherit;font-size:14px;font-weight:550;color:var(--ink-soft);cursor:pointer;
+}
+.chip:hover{border-color:var(--brand);color:var(--brand-dark)}
+.chip:focus-visible{outline:none;box-shadow:var(--focus)}
+.chip.on{
+  background:var(--brand);border-color:var(--brand);color:#fff;font-weight:650;
+}
+/* the last item in the strip is not a type but the way to the other filters, so it does not
+   look like one: no fill, softer ink, and a caret that turns over when the panel is open */
+.chip-more{
+  display:inline-flex;align-items:center;gap:6px;
+  border-color:var(--line);background:var(--bg);color:var(--ink-soft);font-weight:500;
+}
+.chip-more span{font-size:11px;line-height:1}
+.chip-more[aria-expanded="true"]{
+  background:var(--brand-bg);border-color:var(--brand);color:var(--brand-dark);
+}
+/* what is currently narrowing the list */
+.list-active{display:flex;gap:var(--sp-2);flex-wrap:wrap;align-items:center}
+.list-active:empty{display:none}
+.chip-clear{
+  display:inline-flex;align-items:center;gap:6px;
+  min-height:36px;padding:0 var(--sp-3);font-size:13px;
+  background:var(--brand-bg);border-color:#c5d5ee;color:var(--brand-dark);
+}
+.chip-clear span{font-size:15px;line-height:1}
+
+/* ---------- the table, on a wide screen ---------- */
+.list-table{table-layout:fixed}
+.list-table th{white-space:nowrap}
+.list-table td{padding:6px 8px;vertical-align:middle}
+/* Documents: a number is a fixed width and the CUSTOMER column keeps what is left. Scoped
+   to the table it was measured for — Products is eight columns and a different shape. */
+#histTable col, #histTable th:nth-child(1){width:184px}
+#histTable th:nth-child(3){width:122px}
+#histTable th:nth-child(4){width:98px}
+#histTable th:nth-child(5){width:112px}
+/* wide enough for a status word and two marks on ONE line: wrapping them was what made
+   an ordinary row 60px tall */
+#histTable th:nth-child(6){width:214px}
+#histTable th:nth-child(7){width:44px}
+/* Products: everything but the name is a known width, so the DESCRIPTION column keeps what
+   is left — 350px at 1280 and 950px at 1920, where the archive's longest name is 154
+   characters. */
+#itemsTable th:nth-child(2){width:112px}
+#itemsTable th:nth-child(3){width:74px}
+#itemsTable th:nth-child(4){width:114px}
+#itemsTable th:nth-child(5){width:96px}
+#itemsTable th:nth-child(6){width:64px}
+#itemsTable th:nth-child(7){width:150px}
+#itemsTable th:nth-child(8){width:44px}
+/* the customer keeps whatever is left, and a 68-character name wraps rather than being cut */
+.list-table td[data-c="cust"]{white-space:normal;line-height:1.3}
+.list-table td[data-c="type"], .list-table td[data-c="date"]{color:var(--ink-soft)}
+.list-table tbody tr.doc-row{cursor:pointer}
+.list-table tbody tr.doc-row:hover{background:var(--brand-bg)}
+.list-table tr.row-review{background:#fffdf7}
+.list-table tr.row-review:hover{background:#fdf1e0}
+
+/* the number is a real control, so the list is reachable by keyboard as well as by finger */
+.doc-open{
+  border:0;background:transparent;padding:0;font:inherit;
+  font-weight:650;color:var(--ink);text-align:left;cursor:pointer;
+  overflow-wrap:anywhere;
+}
+.doc-open:hover{color:var(--brand-dark);text-decoration:underline;text-underline-offset:2px}
+/* A product name is a sentence in the archive — the longest is 154 characters — so it wraps,
+   but never past two lines; the whole name is on the element for anyone who needs it. */
+#itemsTable .doc-open{
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+  white-space:normal;line-height:1.3;
+}
+.doc-open:focus-visible{outline:none;box-shadow:var(--focus);border-radius:4px}
+.doc-open.no-number{font-weight:500;font-style:italic;color:var(--ink-faint)}
+/* Two lines of the archive file name is enough to tell one from another; the whole name is
+   on the element itself for anyone who needs it. Without the cap, a long file name made a
+   row twice the height of its neighbours. */
+.doc-file{
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+  font-size:11.5px;color:var(--ink-faint);overflow-wrap:anywhere;line-height:1.35;
+}
+.muted{color:var(--ink-faint)}
+/* ---------- products ---------- */
+#view-items .screen{max-width:1600px}
+/* the title and the one action the screen is for, on one line at every width */
+.list-head-top{display:flex;align-items:center;gap:var(--sp-3);width:100%}
+.list-head-top h1{margin:0}
+.list-head-top .btn{margin-left:auto;flex:0 0 auto}
+/* a facet with nothing to choose from is not offered — and .field-inline sets display, so
+   it carries its own guard against the [hidden] attribute */
+.field-inline[hidden]{display:none}
+#itemsTable td[data-c="name"]{white-space:normal;line-height:1.3}
+#itemsTable td[data-c="hsn"], #itemsTable td[data-c="unit"],
+#itemsTable td[data-c="when"]{color:var(--ink-soft)}
+#itemsTable td[data-c="rate"], #itemsTable td[data-c="rates"]{
+  font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+#itemsTable td[data-c="rate"]{font-weight:650}
+#itemsTable tbody tr.prod-row{cursor:pointer}
+#itemsTable tbody tr.prod-row:hover{background:var(--brand-bg)}
+/* the count has a column of its own here; the phone card has no room for one, and reads it
+   in words instead */
+#itemsTable .tag.rates{display:none}
+/* "HSN" in front of the code is for the card, where there is no column heading to say so */
+.cell-k{display:none}
+/* has a rate / has none. 250 of the 447 came out of the archive with no rate, so "none" is
+   an ordinary state and must not read as an error. */
+.pill.hasrate{background:#e2f4ec;color:#0a6e4b}
+.pill.norate{background:#eef1f5;color:#5b6472}
+
+/* ---------- one product, in full ---------- */
+.prod-box{max-width:640px}
+.prod-fields{display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-3)}
+.prod-rates{margin-top:var(--sp-4)}
+.prod-rates-head{
+  display:flex;gap:var(--sp-4);flex-wrap:wrap;
+  padding:var(--sp-3);background:var(--bg);
+  border:1px solid var(--line);border-radius:var(--radius-sm);
+}
+.prod-rates-head > div{min-width:0}
+.prod-rates-head .k{
+  display:block;font-size:11px;font-weight:600;text-transform:uppercase;
+  letter-spacing:.04em;color:var(--ink-faint);
+}
+.prod-rates-head .v{font-size:15px;font-weight:650;font-variant-numeric:tabular-nums}
+.prod-rates h3{
+  margin:var(--sp-4) 0 0;font-size:12px;font-weight:600;text-transform:uppercase;
+  letter-spacing:.04em;color:var(--ink-faint);
+}
+.rate-list{list-style:none;margin:4px 0 0;padding:0}
+.rate-list li{
+  display:grid;grid-template-columns:auto auto minmax(0,1fr);
+  gap:var(--sp-3);align-items:baseline;
+  padding:8px 0;border-top:1px solid var(--line);
+}
+.rate-list b{font-size:15px;font-variant-numeric:tabular-nums}
+.rate-list span{font-size:12.5px;color:var(--ink-soft)}
+.rate-list small{
+  font-size:11.5px;color:var(--ink-faint);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;
+}
+.prod-alias{margin:var(--sp-3) 0 0;font-size:12.5px;color:var(--ink-soft)}
+/* The box scrolls, and a product with seven rates is taller than a phone. The two actions
+   stay against the bottom edge so neither of them is ever below a list of prices. */
+.prod-actions{
+  position:sticky;bottom:-20px;margin-top:var(--sp-4);
+  padding:var(--sp-3) 0;background:var(--panel);border-top:1px solid var(--line);
+}
+/* focused by script when the dialog opens, so that a phone does not throw the keyboard up
+   over the rates — a ring around the whole box would only ask "what is wrong with it?" */
+.prod-box:focus{outline:none;box-shadow:0 18px 50px rgba(16,24,40,.30)}
+/* words, not shouting: these sit beside a total and must not read as an alarm */
+.list-table .tag, .list-table .pill{text-transform:none;letter-spacing:0;font-size:11.5px}
+/* the cell is a flex row with its own gap; the tag’s own margin would double it */
+.list-table .tag{margin-left:0}
+td[data-c="marks"]{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+
+/* ---------- one row's other actions ---------- */
+td[data-c="act"]{position:relative;text-align:right}
+/* A mouse does not need 44px, and at 44px this one button was setting the height of every
+   row in the table. The phone rule below puts it back to a finger size. */
+.row-menu-btn{
+  width:32px;height:32px;
+  display:inline-grid;place-items:center;
+  font-size:20px;line-height:1;color:var(--ink-soft);border-radius:var(--radius-sm);
+}
+.row-menu-btn:hover{background:#eef1f5;color:var(--ink)}
+.row-menu-btn:focus-visible{outline:none;box-shadow:var(--focus)}
+.row-menu{
+  position:absolute;right:6px;top:calc(100% - 4px);z-index:40;min-width:210px;
+  display:flex;flex-direction:column;padding:6px;
+  background:var(--panel);border:1px solid var(--line-strong);
+  border-radius:var(--radius-sm);box-shadow:var(--shadow-pop);
+}
+.row-menu.up{top:auto;bottom:calc(100% - 4px)}
+.row-menu button{
+  min-height:var(--control-touch);padding:0 var(--sp-3);
+  border:0;background:transparent;border-radius:6px;
+  font:inherit;font-size:14px;text-align:left;color:var(--ink);cursor:pointer;white-space:nowrap;
+}
+.row-menu button:hover{background:var(--brand-bg)}
+.row-menu button:focus-visible{outline:none;box-shadow:var(--focus)}
+.row-menu button.danger{color:var(--danger)}
+.row-menu button.danger:hover{background:var(--danger-bg)}
+
+/* ---------- nothing to show ----------
+   An empty list says which kind of empty it is, and offers the way out of it. */
+.empty{
+  display:flex;flex-direction:column;align-items:center;gap:var(--sp-3);
+  padding:var(--sp-6) var(--sp-4);text-align:center;font-style:normal;
+}
+.empty b{font-size:16px;font-weight:650;color:var(--ink)}
+.empty small{font-size:13px;color:var(--ink-faint);max-width:36ch;line-height:1.45}
+.empty .btn{min-height:var(--control-touch);padding:0 var(--sp-5);font-weight:600}
+
+/* ---------- a label only a screen reader needs ----------
+   Used where a field's purpose is obvious from the buttons beside it but a control still
+   must carry a name. */
+.sr-only{
+  position:absolute;width:1px;height:1px;
+  overflow:hidden;clip-path:inset(50%);white-space:nowrap;
+}
+
+/* ---------- "and the rest" ----------
+   Long lists render what is on screen. This is how the rest is asked for: an ordinary
+   button, in the flow, keyboard reachable, saying exactly how many are not shown. */
+.more-row{padding:var(--sp-3) 0;text-align:center}
+.more-row td{padding:var(--sp-3) !important;text-align:center;background:var(--panel)}
+.btn-more{min-height:var(--control-touch);padding:0 var(--sp-5);font-weight:600;color:var(--brand-dark)}
+.btn-more:hover{background:var(--brand-bg);border-color:var(--brand)}
+
+/* ---------- buttons ---------- */
+.btn{
+  border:1px solid var(--line-strong);background:#fff;color:var(--ink);
+  padding:7px 14px;border-radius:8px;cursor:pointer;font-weight:550;
+  transition:background .12s, border-color .12s;
+}
+.btn:hover{background:#f6f8fa;border-color:#b6bfcc}
+.btn:active{transform:translateY(.5px)}
+.btn-primary{background:var(--brand);border-color:var(--brand);color:#fff}
+.btn-primary:hover{background:var(--brand-dark);border-color:var(--brand-dark)}
+.btn-accent{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn-accent:hover{background:#0a6e4b;border-color:#0a6e4b}
+.btn-ghost{background:transparent;border-color:transparent;color:var(--ink-soft)}
+.btn-ghost:hover{background:#eef1f5;border-color:transparent;color:var(--ink)}
+.btn-danger-ghost{color:var(--danger);border-color:#e8c4bf;background:#fff}
+.btn-danger-ghost:hover{background:#fdf2f0;border-color:#dda9a2}
+/* The size for an action a screen is actually about — a Save, a Preview. One height, from
+   the token, so two of them side by side always match. */
+.btn-lg{
+  min-height:var(--control-lg);
+  padding:0 var(--sp-4);border-radius:var(--radius-sm);
+  font-size:15.5px;font-weight:600;
+}
+.btn:focus-visible, .icon-btn:focus-visible{outline:none;box-shadow:var(--focus)}
+.btn-small{padding:5px 10px;border-radius:7px;font-size:13px}
+.btn-tiny{padding:2px 8px;border-radius:6px;font-size:13px;line-height:1.5}
+.icon-btn{
+  border:0;background:transparent;color:var(--ink-faint);cursor:pointer;
+  padding:3px 6px;border-radius:6px;font-size:15px;line-height:1;
+}
+.icon-btn:hover{background:#f0f2f5;color:var(--danger)}
+.drag-handle{cursor:grab;color:var(--ink-faint);text-align:center;user-select:none}
+
+/* ---------- layout ---------- */
+.main{grid-area:main;overflow:hidden;display:flex;min-height:0}
+.view{flex:1;overflow:auto;padding:var(--sp-5);padding-right:calc(var(--sp-5) + var(--sar))}
+/* the editor owns its whole area: its own header, the split, and its action bar */
+#view-editor{padding:0;overflow:hidden;display:flex;flex-direction:column;min-height:0}
+
+/* the editor is a column now — header, this, action bar — so the split takes the room that
+   is left rather than claiming the full height and pushing the bar off the bottom */
+.split{display:flex;flex:1 1 auto;min-height:0}
+.pane-form{flex:1 1 56%;min-width:520px;overflow-y:auto;padding:18px;display:flex;flex-direction:column;gap:14px}
+.pane-preview{
+  flex:1 1 44%;min-width:400px;border-left:1px solid var(--line);
+  background:#e7e9ee;display:flex;flex-direction:column;min-height:0;
+}
+.preview-bar{
+  flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;
+  padding:8px 14px;background:#dfe2e8;border-bottom:1px solid var(--line-strong);
+  font-size:12.5px;color:var(--ink-soft);font-weight:550;
+}
+.zoom{display:flex;align-items:center;gap:8px}
+.zoom span{min-width:38px;text-align:center;font-variant-numeric:tabular-nums}
+.preview-scroll{flex:1;overflow:auto;padding:20px;display:flex;justify-content:center;align-items:flex-start}
+.paper-shadow{
+  transform-origin:top center;
+  filter:drop-shadow(0 3px 14px rgba(16,24,40,.18));
+  flex:0 0 auto;
+  position:relative;          /* anchors the page-break guides */
+}
+
+/* Where the paper will actually be cut when printed. Screen only. */
+.page-guide{
+  position:absolute;left:0;right:0;height:0;
+  border-top:2px dashed #c0392b;pointer-events:none;z-index:5;
+}
+/* label on the left, over the narrow Sl.No. edge, not over the amounts */
+.page-guide span{
+  position:absolute;left:0;top:2px;
+  background:#c0392b;color:#fff;font-size:10px;font-weight:650;
+  padding:2px 7px;border-radius:0 0 5px 0;letter-spacing:.02em;
+  font-family:var(--font);white-space:nowrap;
+}
+
+/* ---------- cards & fields ---------- */
+.card{
+  background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+  padding:16px;box-shadow:var(--shadow);
+}
+.card-head{
+  display:flex;align-items:center;gap:12px;margin:-2px 0 14px;
+  padding-bottom:10px;border-bottom:1px solid var(--line);
+}
+.card-head h2{margin:0;font-size:14px;font-weight:650;letter-spacing:-.01em}
+.row-actions{margin-left:auto;display:flex;gap:8px;align-items:center}
+.row-actions.wrap{flex-wrap:wrap}
+
+.grid{display:grid;gap:12px}
+.grid-1{grid-template-columns:1fr}
+.grid-2{grid-template-columns:1fr 1fr}
+.grid-3{grid-template-columns:1fr 1fr 1fr}
+.span-2{grid-column:span 2}
+.span-3{grid-column:span 3}
+
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.field > span{font-size:12px;font-weight:600;color:var(--ink-soft)}
+.field > span small{font-weight:500;color:var(--ink-faint);font-size:11.5px}
+input[type=color]{padding:2px;height:32px;cursor:pointer}
+.field input, .field select, .field textarea, input[type=search], .inline-select{
+  border:1px solid var(--line-strong);border-radius:8px;padding:7px 10px;
+  background:#fff;width:100%;transition:border-color .12s, box-shadow .12s;
+}
+.field textarea{resize:vertical;line-height:1.45}
+.field input:focus, .field select:focus, .field textarea:focus,
+input[type=search]:focus, .inline-select:focus, .lines input:focus, .lines select:focus{
+  outline:0;border-color:var(--brand);box-shadow:0 0 0 3px rgba(31,95,191,.14);
+}
+.field.checkline{flex-direction:row;align-items:center;gap:8px}
+.field.checkline span{font-size:13px;font-weight:500;color:var(--ink)}
+input[type=checkbox]{width:16px;height:16px;accent-color:var(--brand);margin:0}
+.inline-select, input[type=search]{width:auto;min-width:190px}
+.hint{margin:10px 0 0;font-size:12px;color:var(--ink-faint);line-height:1.5}
+.hint code{background:#eef1f5;padding:1px 5px;border-radius:4px;font-size:11.5px}
+
+.pill{
+  font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.04em;
+  padding:3px 9px;border-radius:99px;background:#eef1f5;color:var(--ink-soft);
+}
+.pill.draft{background:#eef1f5;color:#5b6472}
+/* issued = went out, but before this app existed; see runMigrations() */
+.pill.issued{background:#ece7f6;color:#4b3b8f}
+.pill.sent{background:#e6effb;color:#1a4f9e}
+.pill.accepted{background:#e2f4ec;color:#0a6e4b}
+.pill.rejected{background:#fceceb;color:#a53024}
+.pill.expired{background:#fdf1e0;color:#8a5300}
+
+/* ---------- line items table ---------- */
+.lines-wrap{overflow-x:auto}
+.lines{width:100%;border-collapse:collapse}
+.lines th{
+  text-align:left;font-size:11.5px;font-weight:650;color:var(--ink-soft);
+  text-transform:uppercase;letter-spacing:.03em;
+  padding:0 6px 7px;border-bottom:1px solid var(--line);white-space:nowrap;
+}
+.lines td{padding:4px 3px;border-bottom:1px solid #f0f2f5;vertical-align:middle}
+.lines input, .lines select{
+  border:1px solid transparent;background:transparent;border-radius:6px;
+  padding:6px 7px;width:100%;
+}
+.lines input:hover, .lines select:hover{border-color:var(--line)}
+.lines tr.dragging{opacity:.4}
+.lines tr.drag-over td{border-top:2px solid var(--brand)}
+.lines .col-h{width:26px}
+.lines .col-n{width:92px}
+.lines .col-u{width:70px}
+.lines .col-hsn{width:84px}
+.lines .col-t{width:46px;text-align:center}
+.lines td.col-n input{text-align:right;font-variant-numeric:tabular-nums}
+.lines td.amount{
+  text-align:right;padding-right:9px;font-variant-numeric:tabular-nums;
+  font-weight:600;white-space:nowrap;
+}
+.lines td .desc-cell{display:flex;flex-direction:column}
+.lines td .desc-cell textarea{
+  border:1px solid transparent;background:transparent;border-radius:6px;
+  padding:6px 7px;width:100%;resize:vertical;min-height:32px;line-height:1.4;
+  font-family:inherit;
+}
+.lines td .desc-cell textarea:hover{border-color:var(--line)}
+.lines td .desc-cell textarea:focus{
+  outline:0;border-color:var(--brand);box-shadow:0 0 0 3px rgba(31,95,191,.14);background:#fff;
+}
+.empty-lines td{color:var(--ink-faint);padding:18px 6px;text-align:center;font-style:italic}
+
+/* ---------- totals preview ---------- */
+.totals-preview{
+  margin-top:14px;border-top:1px solid var(--line);padding-top:12px;
+  display:flex;flex-direction:column;gap:6px;font-variant-numeric:tabular-nums;
+}
+.totals-preview .tp-row{display:flex;justify-content:space-between;font-size:13px;color:var(--ink-soft)}
+.totals-preview .tp-row b{color:var(--ink);font-weight:600}
+.totals-preview .tp-row.grand{
+  font-size:16px;color:var(--ink);font-weight:700;
+  border-top:1px solid var(--line-strong);margin-top:5px;padding-top:9px;
+}
+
+/* ---------- generic data tables ---------- */
+.grid-table{width:100%;border-collapse:collapse}
+.grid-table th{
+  text-align:left;font-size:11.5px;font-weight:650;color:var(--ink-soft);
+  text-transform:uppercase;letter-spacing:.03em;
+  padding:0 8px 8px;border-bottom:1px solid var(--line);
+}
+.grid-table td{padding:5px 8px;border-bottom:1px solid #f0f2f5;vertical-align:middle}
+.grid-table tbody tr:hover{background:#fafbfc}
+.grid-table .col-n{text-align:right;width:120px}
+.grid-table td.col-n{font-variant-numeric:tabular-nums}
+.grid-table .col-a{width:200px;text-align:right}
+.grid-table .col-hsn{width:110px}
+.grid-table .col-u{width:90px}
+.grid-table .col-t{width:70px;text-align:center}
+.grid-table input, .grid-table select{
+  border:1px solid transparent;background:transparent;border-radius:6px;padding:5px 7px;width:100%;
+}
+.grid-table input:hover, .grid-table select:hover{border-color:var(--line)}
+.grid-table input:focus{outline:0;border-color:var(--brand);box-shadow:0 0 0 3px rgba(31,95,191,.14);background:#fff}
+.grid-table td.col-n input{text-align:right}
+.empty-row td{text-align:center;color:var(--ink-faint);font-style:italic;padding:22px 8px}
+
+.stats{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.stat{
+  border:1px solid var(--line);border-radius:9px;padding:9px 14px;background:#fafbfc;min-width:120px;
+}
+.stat .k{font-size:11px;font-weight:650;color:var(--ink-faint);text-transform:uppercase;letter-spacing:.04em}
+.stat .v{font-size:17px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:2px}
+
+/* ---------- customers ---------- */
+.cust-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.cust-card{border:1px solid var(--line);border-radius:9px;padding:12px 13px;background:#fafbfc;position:relative}
+.cust-card h3{margin:0 0 6px;font-size:13.5px;font-weight:650}
+.cust-card p{margin:0;font-size:12.5px;color:var(--ink-soft);line-height:1.5;white-space:pre-line}
+.cust-card .cust-actions{display:flex;gap:6px;margin-top:10px}
+
+/* ---------- settings ---------- */
+.settings-cols{columns:2;column-gap:16px;max-width:1500px}
+.settings-cols .card{break-inside:avoid;margin-bottom:16px}
+@media (max-width:1150px){ .settings-cols{columns:1} }
+
+.logo-box{display:flex;gap:16px;align-items:flex-start}
+.logo-preview{
+  width:190px;height:100px;border:1px dashed var(--line-strong);border-radius:9px;
+  display:grid;place-items:center;background:#fafbfc;overflow:hidden;flex:0 0 auto;
+}
+.logo-preview span{color:var(--ink-faint);font-size:12.5px}
+.logo-preview img{max-width:100%;max-height:100%;object-fit:contain}
+.logo-actions{display:flex;flex-direction:column;gap:9px;flex:1}
+
+/* ---------- template chooser ----------
+   Four printed forms, not four headings, so the choice is shown as labelled cards
+   rather than hidden in a dropdown. */
+.layout-strip{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px}
+.layout-opt{
+  text-align:left;cursor:pointer;font:inherit;
+  border:1px solid var(--line-strong);border-radius:9px;background:#fff;
+  padding:9px 11px;display:flex;flex-direction:column;gap:3px;
+  transition:border-color .12s, background .12s;
+}
+.layout-opt:hover{border-color:var(--brand);background:#f7faff}
+.layout-opt.active{border-color:var(--brand);background:#e8eff9;box-shadow:inset 0 0 0 1px var(--brand)}
+.layout-opt b{font-size:13px;font-weight:650;color:var(--ink)}
+/* the blurb is reference text, not something to read every time */
+.layout-opt small{
+  font-size:11.5px;line-height:1.35;color:var(--ink-faint);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+
+/* A saved document's form is fixed, so the three it is not are dimmed — picking one
+   makes a copy rather than changing this document. Dimmed, not disabled: the copy is a
+   real action and has to stay clickable. */
+.layout-strip.locked .layout-opt.dim{opacity:.5}
+.layout-strip.locked .layout-opt.dim:hover{opacity:1;border-color:var(--accent);background:#f7faff}
+.layout-lock-note{
+  grid-column:1/-1;margin:2px 0 0;font-size:11.5px;line-height:1.45;color:var(--ink-faint);
+}
+.layout-lock-note b{color:var(--ink);font-weight:650}
+
+/* ---------- imported document banner ---------- */
+.doc-source{
+  border:1px solid #d9c48c;background:#fdf8ec;border-radius:9px;
+  padding:9px 11px;margin-bottom:12px;font-size:12px;line-height:1.5;
+}
+.doc-source[hidden]{display:none}
+.ds-head{display:flex;align-items:center;gap:8px;font-size:12.5px}
+.ds-src{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;color:var(--ink-faint);
+  margin-top:3px;word-break:break-all}
+.ds-note{margin-top:5px;color:#7a5a12}
+.ds-issues{margin:6px 0 0;padding-left:18px;color:#7a5a12}
+.ds-issues li{margin:2px 0}
+
+/* ---------- provenance tags in History ---------- */
+.tag{
+  display:inline-block;margin-left:6px;padding:1px 6px;border-radius:20px;
+  font-size:10px;font-weight:650;text-transform:uppercase;letter-spacing:.03em;vertical-align:1px;
+}
+.tag.imported{background:#eef1f5;color:#5b6472}
+.tag.review{background:#fdf1e0;color:#8a5300}
+.tag.ok{background:#e2f4ec;color:#0a6e4b}
+/* The review tint belongs to the ROW — see .list-table tr.row-review and the phone card
+   rule. Painting it on the cells left the card padding a different colour from the cells. */
+tr.row-review td{background:transparent}
+
+/* ---------- import / reconciliation ---------- */
+.imp-h{margin:18px 0 8px;font-size:13px;font-weight:650}
+.imp-h small{font-weight:450;color:var(--ink-faint)}
+.imp-fail{margin:0 0 8px;padding-left:18px;font-size:12px;color:#a53024}
+.series-preview{display:flex;flex-wrap:wrap;gap:14px;margin-top:6px;font-size:12px;color:var(--ink-faint)}
+.series-preview b{color:var(--ink);font-weight:650;margin-right:4px}
+.imp-review details{border:1px solid var(--line);border-radius:9px;margin-bottom:6px;background:#fff}
+.imp-review summary{
+  cursor:pointer;padding:8px 11px;font-size:12.5px;display:flex;align-items:center;gap:8px;
+}
+.imp-review summary span{
+  margin-left:auto;background:#eef1f5;border-radius:20px;padding:1px 8px;
+  font-size:11px;font-weight:650;color:var(--ink-faint);
+}
+.imp-review ul{margin:0;padding:2px 11px 10px 30px;font-size:12px;line-height:1.55}
+.imp-review li{margin:5px 0}
+.imp-review code{font-size:10.5px;color:var(--ink-faint);word-break:break-all}
+
+/* ---------- the one-way move to IndexedDB ---------- */
+.migration-note{
+  margin:8px 0 0;padding:9px 11px;border-radius:8px;
+  font-size:12px;line-height:1.5;
+}
+.migration-note[hidden]{display:none}
+.migration-note.ok{background:#f0f6f2;border:1px solid #cfe3d7;color:#2c5c45}
+.migration-note.bad{background:#fdf4f2;border:1px solid #e8c4bf;color:#8a2e22}
+.migration-note.bad .btn{margin-left:6px}
+
+/* ---------- the number under the Number field ----------
+   Says whether the number has been issued or is only being held. Quiet by default and
+   only slightly warmer while the document is a draft — it is a statement of fact, not a
+   warning, and the field it sits under is used on every document. */
+.number-note{display:block;margin:4px 0 0;font-size:11px;line-height:1.45;color:var(--ink-faint)}
+.number-note[hidden]{display:none}
+.number-note.draft{color:var(--warn)}
+.number-note b{font-weight:600;color:var(--ink-soft)}
+#deviceInfo code,#deviceOrigin code{
+  background:#eef1f5;padding:1px 5px;border-radius:4px;font-size:11px;word-break:break-all;
+}
+
+/* ---------- type-ahead ----------
+   Fixed to the viewport and sized by JS (acPlace), which is what keeps it inside a
+   360px screen and out of the way of the on-screen keyboard. Compact on purpose: two
+   short lines per suggestion, because the list is read at a glance while typing. */
+.ac-panel{
+  position:fixed;z-index:300;
+  background:var(--panel);border:1px solid var(--line-strong);border-radius:9px;
+  box-shadow:0 10px 28px rgba(16,24,40,.18);
+  overflow-y:auto;-webkit-overflow-scrolling:touch;
+  padding:4px;
+}
+.ac-panel[hidden]{display:none}
+.ac-head{
+  padding:6px 9px 5px;font-size:11px;font-weight:650;color:var(--ink-faint);
+  text-transform:uppercase;letter-spacing:.03em;border-bottom:1px solid var(--line);
+  margin-bottom:3px;
+}
+.ac-opt{
+  padding:7px 9px;border-radius:7px;cursor:pointer;
+  display:flex;flex-direction:column;gap:1px;min-height:40px;justify-content:center;
+}
+.ac-opt b{font-size:13px;font-weight:600;line-height:1.3}
+.ac-opt small{font-size:11.5px;color:var(--ink-faint);line-height:1.35}
+.ac-opt.active{background:#e8eff9}
+.ac-opt:hover{background:#f0f4fa}
+.ac-opt.active b{color:var(--brand-dark)}
+/* a missing price is information, so it reads as words rather than as a blank */
+.ac-norate{font-style:normal;color:var(--warn);font-weight:600}
+.ac-action b{color:var(--brand);font-weight:650}
+
+/* the past-rates button, tucked against the right edge of the price box */
+.price-cell{position:relative;display:flex;align-items:center}
+.price-cell input{flex:1;min-width:0}
+.rate-hist{
+  position:absolute;right:2px;top:50%;transform:translateY(-50%);
+  border:0;background:transparent;color:var(--brand);cursor:pointer;
+  font-size:14px;line-height:1;padding:3px 4px;border-radius:5px;
+}
+.rate-hist:hover{background:#e8eff9}
+
+/* ---------- modal ---------- */
+.modal{
+  position:fixed;inset:0;z-index:200;background:rgba(16,24,40,.45);
+  display:flex;align-items:center;justify-content:center;padding:20px;
+}
+.modal[hidden]{display:none}
+.modal-box{
+  background:var(--panel);border-radius:14px;padding:18px 20px 20px;
+  width:min(660px,100%);max-height:90vh;overflow:auto;
+  box-shadow:0 18px 50px rgba(16,24,40,.30);
+}
+.modal-head{display:flex;align-items:center;gap:12px;margin-bottom:2px}
+.modal-head h2{margin:0;font-size:16px;font-weight:650}
+.modal-head .icon-btn{margin-left:auto;font-size:20px}
+.modal-sub{margin:0 0 14px;font-size:12.5px;color:var(--ink-soft)}
+.newdoc-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.newdoc-opt{
+  text-align:left;cursor:pointer;font:inherit;
+  border:1px solid var(--line-strong);border-radius:10px;background:#fff;
+  padding:13px 14px;display:flex;flex-direction:column;gap:5px;
+  transition:border-color .12s, background .12s;
+}
+.newdoc-opt:hover{border-color:var(--brand);background:#f7faff}
+.newdoc-opt b{font-size:14px;font-weight:650}
+.newdoc-opt small{font-size:12px;line-height:1.45;color:var(--ink-soft)}
+
+/* a section-heading row in the line editor */
+.lines tr.section-row td{background:#f3f6fa}
+.lines .section-input{
+  font-weight:650;letter-spacing:.02em;text-transform:uppercase;
+  border-color:var(--line-strong);background:#fff;
+}
+.lines .col-rx{width:132px}
+/* a column that does not apply to the current template */
+.lines td.layout-off, .lines th.layout-off{display:none}
+
+/* ---------- "this browser is not saving" banner ----------
+   Deliberately not a toast: a toast disappears, and this condition lasts the whole
+   session. It stays on screen so the warning cannot be missed. */
+.nostore{
+  grid-area:warn;
+  flex:0 0 auto;display:flex;align-items:center;gap:12px;
+  padding:10px 16px;background:#fdf1e0;color:#7a4a00;
+  border-bottom:1px solid #e8cfa4;font-size:13px;line-height:1.45;
+}
+/* A display declaration on a class BEATS the browser's own [hidden] rule, so without this
+   line the bar is painted on every launch of every build — whatever the app does with the
+   attribute — and the app is left telling its user it is losing their work while it is
+   saving it perfectly well. That is what happened: the bar was reported as a first-launch
+   storage fault, and the storage was never at fault.
+
+   Every other element here that hides itself through the attribute already carries this
+   guard (.modal, .ac-panel, .number-note, .migration-note, .doc-source). This one was the
+   only one missing it. Anything added below that sets `display` and is hidden with the
+   attribute needs the same line, and phase11-test.mjs checks for exactly that by measuring
+   COMPUTED VISIBILITY rather than the attribute — which is the mistake that let this
+   survive three phases of "no banner" assertions. */
+.nostore[hidden]{display:none}
+.nostore-text{flex:1}
+.nostore b{display:block;font-size:13.5px}
+.nostore .btn{flex:0 0 auto;background:#fff;border-color:#d9b877;color:#7a4a00}
+
+/* ---------- toast ---------- */
+.toast{
+  position:fixed;left:50%;bottom:26px;transform:translateX(-50%);
+  background:#1a1d21;color:#fff;padding:10px 18px;border-radius:9px;
+  font-weight:550;box-shadow:0 6px 22px rgba(0,0,0,.25);z-index:100;
+  animation:toastIn .16s ease-out;
+}
+.toast.err{background:var(--danger)}
+@keyframes toastIn{from{opacity:0;transform:translate(-50%,8px)}to{opacity:1;transform:translate(-50%,0)}}
+
+/* ---------- narrow screens (tablet) ---------- */
+@media (max-width:1080px){
+  .split{flex-direction:column;overflow:auto}
+  .pane-form{min-width:0;overflow:visible}
+  .pane-preview{border-left:0;border-top:1px solid var(--line);min-height:520px}
+  /* The company name used to be dropped here, because the bar also held six tabs and four
+     buttons and there was no room for it. The bar now holds the name and one action, so
+     there is room, and an application that does not say whose it is looks unfinished. */
+}
+
+/* The preview toggle is meaningless on a desktop, where the preview is always on
+   screen. This must stay ABOVE the phone block: same specificity, so whichever rule
+   comes last in the file wins, media query or not. */
+.btn-phone-only{display:none}
+
+/* =========================================================
+   PHONES  (<= 700px)
+
+   Four things have to change for a phone, and only one of them is cosmetic:
+
+   1. THE PAGE ITSELF SCROLLS. On a desktop the app is a fixed 100vh frame with
+      scrolling panes inside it. On a phone that fights the browser: the address bar
+      resizes the viewport, and nested scroll containers lose the momentum-scroll
+      behaviour people expect. So the frame is undone here — .app grows as tall as its
+      content and the document scrolls — with the topbar sticky so Save and PDF stay
+      reachable. This is also why 100dvh, not 100vh: 100vh on iOS Safari counts the
+      space behind the address bar, putting the bottom of the app out of reach.
+
+   2. SAVE AND PDF MUST BE ON SCREEN. At 390px the topbar's single row pushed the
+      action buttons 293px off the right edge, so the app could not be saved or printed
+      at all. The bar now wraps to two rows: brand + buttons, then the tab strip.
+
+   3. NOTHING MAY BE UNDER ~44px, AND INPUTS MUST BE 16px. 44px is the tap-target size
+      both Apple and Google publish; 61 of 70 controls were under 40px. The 16px font
+      size on inputs is not cosmetic either — iOS Safari zooms the whole page in when
+      you focus an input whose text is smaller than 16px, and does not zoom back out.
+
+   4. THE LINE-ITEM TABLE CANNOT BE A TABLE. Nine columns need 623px. Each row becomes
+      a labelled card instead, using the data-label attributes renderLines() puts on
+      the cells. Reordering by dragging the handle is a mouse gesture, so the handle is
+      hidden — the rows can still be reordered on a computer.
+   ========================================================= */
+@media (max-width:700px){
+
+  /* --- 1. let the document scroll --- */
+  /* The sidebar grid is a desktop idea. On a phone the app is one column that scrolls, with
+     the app bar pinned to the top and the navigation pinned to the bottom. */
+  .app{
+    display:block;
+    height:auto;min-height:100dvh;overflow:visible;
+    /* room for the navigation bar, which is fixed and therefore out of the flow. Without
+       this the last row of every list sits underneath it. */
+    padding-bottom:calc(var(--navbar-h) + var(--sab));
+  }
+  .main{overflow:visible;display:block}
+  .view{padding:12px;padding-right:calc(12px + var(--sar))}
+  #view-editor{padding:0;overflow:visible;display:block}
+  .split{display:block;height:auto;overflow:visible}
+  .pane-form{min-width:0;overflow:visible;padding:12px;gap:12px}
+
+  /* --- 2. the app bar: pinned, and clear of the status bar and the camera ---
+     This is the fix for the overlap. The bar's HEIGHT is unchanged; the inset is added as
+     padding above its contents, so on the phone the brand sits below the cut-out and on a
+     desktop browser — where the inset is 0 — nothing moves at all. */
+  .topbar{
+    height:calc(var(--appbar-h) + var(--sat));
+    padding:var(--sat) var(--sp-3) 0;
+    padding-left:calc(var(--sp-3) + var(--sal));
+    padding-right:calc(var(--sp-3) + var(--sar));
+    gap:var(--sp-2);
+    position:sticky;top:0;
+    /* it floats over content once the page scrolls, so it needs to be opaque and above */
+    z-index:30;
+  }
+  .brand-text{font-size:15px}
+  .btn-new{height:var(--control-touch);padding:0 var(--sp-3)}
+  /* the label would push the bar over 390px next to a long company name; the plus alone is
+     unambiguous next to it, and the accessible name comes from the label text still in the
+     DOM for screen readers */
+  .btn-new-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+
+  /* --- 2b. navigation: a bar at the bottom, under the thumb ---
+     Five equal destinations, so nothing scrolls sideways and nothing is pushed off screen —
+     which is what happened to Import and Settings when six tabs shared a strip. */
+  .tabs{
+    position:fixed;left:0;right:0;bottom:0;z-index:30;
+    flex-direction:row;gap:0;
+    padding:0;
+    padding-bottom:var(--sab);
+    padding-left:var(--sal);padding-right:var(--sar);
+    height:calc(var(--navbar-h) + var(--sab));
+    background:var(--panel);
+    border-right:0;border-top:1px solid var(--line);
+    box-shadow:0 -1px 3px rgba(16,24,40,.06);
+    overflow:visible;
+  }
+  .tab{
+    flex:1 1 0;min-width:0;
+    flex-direction:column;justify-content:center;gap:2px;
+    min-height:var(--navbar-h);padding:0 2px;border-radius:0;
+    font-size:11.5px;font-weight:600;text-align:center;
+  }
+  .tab.active{background:transparent;color:var(--brand)}
+  /* the active destination is marked by more than colour — a bar above it — so it does not
+     depend on colour vision */
+  .tab.active::before{
+    content:"";position:absolute;top:0;left:50%;transform:translateX(-50%);
+    width:28px;height:3px;border-radius:0 0 3px 3px;background:var(--brand);
+  }
+  .tab{position:relative}
+  .tab-ico{width:auto;font-size:19px;opacity:1}
+  .tab-label{font-size:11.5px;letter-spacing:.01em}
+
+  /* --- 2c. the editor's own chrome --- */
+  .screen-head{
+    position:sticky;top:calc(var(--appbar-h) + var(--sat));z-index:25;
+    padding:var(--sp-2) var(--sp-3);
+  }
+  /* The actions sit at the bottom of the editor, ABOVE the navigation bar — which is fixed
+     and 60px tall, so bottom:0 would put Save underneath it. Sticky rather than fixed so it
+     belongs to the editor and not to every screen. The safe-area inset is already carried by
+     the navigation bar below it, so it is not added twice here. */
+  .action-bar{
+    position:sticky;bottom:calc(var(--navbar-h) + var(--sab));z-index:25;
+    padding:var(--sp-3);
+    padding-bottom:var(--sp-3);
+  }
+
+  /* --- 3. tap targets and iOS-proof input sizing --- */
+  .btn{min-height:44px;padding:11px 15px}
+  .btn-small{min-height:40px;padding:9px 12px;font-size:14px}
+  .btn-tiny{min-height:34px;padding:6px 11px}
+  .icon-btn{min-width:40px;min-height:40px;font-size:19px}
+  .field input, .field select, .field textarea,
+  input[type=search], .inline-select,
+  .lines input, .lines select, .lines td .desc-cell textarea,
+  .grid-table input, .grid-table select{
+    font-size:16px;      /* under 16px and iOS Safari zooms in on focus — do not lower */
+    min-height:44px;
+  }
+  .field textarea{min-height:80px}
+  .lines td .desc-cell textarea{min-height:44px}
+  input[type=checkbox]{width:22px;height:22px}
+  input[type=color]{height:44px}          /* the four colour pickers in Settings */
+  .field.checkline{min-height:44px}
+
+  /* --- everything goes to one column --- */
+  .grid-2, .grid-3{grid-template-columns:1fr}
+  /* four template cards side by side are unreadable at 390px */
+  .layout-strip{grid-template-columns:1fr 1fr;gap:6px}
+  .layout-opt{padding:8px 10px}
+  .layout-opt small{-webkit-line-clamp:3}
+  .newdoc-grid{grid-template-columns:1fr}
+  .modal{padding:10px;align-items:flex-start}
+  .modal-box{padding:14px 15px 16px;max-height:94vh}
+  .span-2, .span-3{grid-column:auto}
+  .settings-cols{columns:1}
+  .card{padding:13px;border-radius:12px}
+  .card-head{flex-wrap:wrap;gap:8px}
+  /* card-head action clusters drop below the heading and fill the width */
+  .row-actions{margin-left:0;width:100%;flex-wrap:wrap;gap:8px}
+  .row-actions > *{flex:1 1 auto}
+  .inline-select, input[type=search]{width:100%;min-width:0}
+  .logo-box{flex-direction:column}
+  .logo-preview{width:100%}
+  .stat{flex:1 1 45%;min-width:0}
+  .toast{left:12px;right:12px;transform:none;text-align:center}
+  @keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+  /* --- 4. line items become one card per row --- */
+  .lines-wrap{overflow:visible}
+  .lines, .lines tbody, .lines tr, .lines td{display:block;width:auto}
+  .lines thead{display:none}
+  .lines tr{
+    position:relative;background:#fafbfc;
+    border:1px solid var(--line);border-radius:11px;
+    padding:8px 10px 10px;margin-bottom:10px;
+  }
+  .lines td{
+    border:0;padding:3px 0;
+    display:grid;grid-template-columns:7.4em 1fr;align-items:center;gap:10px;
+  }
+  /* The desktop column widths (col-n 92px, col-u 70px, col-hsn 84px, col-t 46px) are
+     narrower than the label column, which squeezed every input down to ~30px — wide
+     enough to type into but too narrow to read the value back. One field per row now,
+     so the widths and the centring both have to go. */
+  .lines .col-h, .lines .col-n, .lines .col-u, .lines .col-hsn, .lines .col-t{
+    width:auto;text-align:left;
+  }
+  .lines td::before{
+    content:attr(data-label);
+    font-size:12.5px;font-weight:600;color:var(--ink-soft);
+  }
+  /* description gets the full width — it is the long one */
+  .lines td[data-label="Description"]{grid-template-columns:1fr;gap:4px}
+  /* pad the LABEL, not the cell, so the text box still spans the card while the label
+     stays clear of the × delete button parked in the corner */
+  .lines td[data-label="Description"]::before{padding-right:30px}
+  /* the row is a card, so its controls need visible edges of their own */
+  .lines input, .lines select, .lines td .desc-cell textarea{
+    border-color:var(--line-strong);background:#fff;
+  }
+  .lines td[data-label="Tax"]{grid-template-columns:7.4em 1fr}
+  .lines td.amount{
+    text-align:left;padding:7px 0 0;margin-top:5px;
+    border-top:1px solid var(--line);font-size:15px;
+  }
+  .lines .drag-handle{display:none}        /* dragging to reorder needs a mouse */
+  /* the delete button sits in the card's top-right corner */
+  .lines td.col-x{position:absolute;top:5px;right:5px;padding:0}
+  .lines td.col-x::before{content:none}
+  .empty-lines td{padding:16px 6px}
+
+  /* The price list still scrolls sideways inside its card until its own phase; the
+     documents list does not — see below, where every row becomes a card. */
+  .grid-table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .grid-table td, .grid-table th{white-space:nowrap}
+
+  /* --- a document list on a phone ---
+     The same markup, placed differently: one <tr> is one card, and each cell is put where
+     it belongs by name. Nothing is duplicated for the small screen and nothing scrolls
+     sideways.
+
+           ┌────────────────────────────────┐
+           │ SER/021/26-27        ₹4,88,827 │
+           │ SAMPLE CUSTOMER NAME           │
+           │ Invoice            13 Aug 2026 │
+           │ [Issued] [Imported]        [⋯] │
+           └────────────────────────────────┘                                          */
+  #histTable{display:block;overflow:visible;border-collapse:separate}
+  #histTable thead{display:none}
+  #histTable tbody{display:block}
+  #histTable tr{
+    /* The menu sits in the card’s top-right corner, beside the amount, rather than on a
+       line of its own at the bottom: a 44px button down there added a whole line to every
+       card and made a no-number card 177px tall. */
+    display:grid;grid-template-columns:minmax(0,1fr) auto auto;
+    grid-template-areas:"doc amt act" "cust cust cust" "type date date" "marks marks marks";
+    align-items:center;column-gap:var(--sp-3);
+    background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:var(--sp-2) var(--sp-3);margin-bottom:var(--sp-3);
+  }
+  #histTable td{
+    display:block;border:0;padding:0;white-space:normal;min-width:0;
+    /* .col-n and .col-a carry fixed widths for the desktop table; inside a card the grid
+       decides, and a 200px actions column would take half the width of the phone. */
+    width:auto;
+  }
+  #histTable td[data-c="doc"]{grid-area:doc}
+  #histTable td[data-c="cust"]{grid-area:cust;font-size:13.5px;color:var(--ink-soft)}
+  #histTable td[data-c="type"]{grid-area:type;font-size:12.5px}
+  #histTable td[data-c="date"]{grid-area:date;font-size:12.5px;text-align:right}
+  #histTable td[data-c="amt"]{grid-area:amt;text-align:right;font-weight:650;
+    font-variant-numeric:tabular-nums;white-space:nowrap}
+  #histTable td[data-c="marks"]{grid-area:marks;padding-top:6px}
+  #histTable td[data-c="act"]{grid-area:act}
+  /* The CARD is the tap target — a press anywhere on it opens the document — so the number
+     inside it does not need to be finger-sized as well. Giving it 44px of its own added a
+     quarter of a card's height to every row, for a target nobody has to hit. */
+  #histTable .doc-open{display:flex;align-items:center;width:100%;font-size:15px;padding:2px 0}
+  #histTable .doc-open.no-number{font-size:14px}
+  /* one line here: the card has 363px to work with and the whole name is on the element */
+  #histTable .doc-file{-webkit-line-clamp:1}
+  #histTable tr.row-review{background:#fffdf7;border-left:3px solid var(--warn)}
+  /* the menu opens against the card's right edge */
+  #histTable .row-menu-btn{width:var(--control-touch);height:var(--control-touch)}
+  #histTable .row-menu{right:0;min-width:200px}
+  /* an empty list, and the "and the rest" button, are not cards */
+  #histTable tr.empty-row, #histTable tr.more-row{
+    display:block;background:transparent;border:0;padding:0;margin:0;
+  }
+  #histTable tr.empty-row td, #histTable tr.more-row td{padding:0 !important}
+
+  /* ---------- one product, as a card ----------
+           ┌────────────────────────────────┐
+           │ HR PLATE                   [⋯] │
+           │ HSN 720852  Kg          ₹57.90 │
+           │ [Has rate] [6 saved rates]  Aug 2026 │
+           └────────────────────────────────┘                                          */
+  #itemsTable{display:block;overflow:visible;border-collapse:separate}
+  #itemsTable thead{display:none}
+  #itemsTable tbody{display:block}
+  #itemsTable tr{
+    /* The rate goes beside the name, not on a line of its own: 357 of the 447 products have
+       no HSN and not one has a unit, so that middle line is empty for most of them — and an
+       empty line still 24px tall is 24px taken off the next product. With nothing in it the
+       row collapses to nothing and the card is three lines instead of four. */
+    display:grid;grid-template-columns:minmax(0,1fr) auto auto;
+    grid-template-areas:"name rate act" "hsn unit unit" "marks marks when";
+    align-items:center;column-gap:var(--sp-2);
+    background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:var(--sp-2) var(--sp-3);margin-bottom:var(--sp-3);
+  }
+  #itemsTable td{
+    display:block;border:0;padding:0;white-space:normal;min-width:0;width:auto;
+  }
+  #itemsTable td[data-c="name"]{grid-area:name}
+  #itemsTable td[data-c="hsn"]{grid-area:hsn;font-size:12.5px;white-space:nowrap}
+  #itemsTable td[data-c="unit"]{grid-area:unit;font-size:12.5px}
+  #itemsTable td[data-c="rate"]{grid-area:rate;text-align:right;font-size:15px}
+  /* under the rate, so the right-hand edge reads as a column: rate, unit, when */
+  #itemsTable td[data-c="unit"]{text-align:right}
+  #itemsTable td[data-c="when"]{grid-area:when;text-align:right;font-size:12px}
+  #itemsTable td[data-c="marks"]{grid-area:marks;padding-top:6px}
+  #itemsTable td[data-c="act"]{grid-area:act}
+  /* the count has no column here, so the mark says it in words */
+  #itemsTable td[data-c="rates"]{display:none}
+  #itemsTable .tag.rates{display:inline-flex}
+  /* there is no column heading on a card to say what the number is */
+  #itemsTable .cell-k{display:inline;margin-right:4px;color:var(--ink-faint)}
+  #itemsTable td[data-c="unit"]:not(:empty)::before{content:"\00b7 ";color:var(--ink-faint)}
+  /* The CARD is the tap target, so the name inside it does not need to be finger-sized as
+     well — the same trade as the Documents card. */
+  #itemsTable .doc-open{width:100%;font-size:15px;padding:2px 0}
+  #itemsTable .row-menu-btn{width:var(--control-touch);height:var(--control-touch)}
+  #itemsTable .row-menu{right:0;min-width:200px}
+  #itemsTable tr.empty-row, #itemsTable tr.more-row{
+    display:block;background:transparent;border:0;padding:0;margin:0;
+  }
+  #itemsTable tr.empty-row td, #itemsTable tr.more-row td{padding:0 !important}
+  /* one field to a line, and the three figures wrap rather than squeeze */
+  .prod-fields{grid-template-columns:1fr}
+  /* the way out of a dialog is a finger target like everything else — .icon-btn's 40px is a
+     mouse size, and this one is the only way to close the product without the system button */
+  .prod-box .modal-head .icon-btn{width:var(--control-touch);height:var(--control-touch)}
+  .prod-rates-head{gap:var(--sp-3)}
+  .rate-list li{grid-template-columns:auto minmax(0,1fr);row-gap:2px}
+  .rate-list small{grid-column:1 / -1;text-align:left}
+
+  /* the controls above the list stay in the flow — a filter bar that floats would sit on
+     top of the documents it is filtering */
+  /* the heading and the count share a line where they fit; the tool rows sit closer
+     together, because every pixel here is a pixel of document list */
+  .list-head{gap:var(--sp-2)}
+  .list-head h1{font-size:19px}
+  .hist-summary{font-size:12.5px}
+  .list-tools{gap:var(--sp-2)}
+  .list-more{flex-direction:column;gap:var(--sp-3)}
+  .field-inline{justify-content:space-between}
+  /* a dropdown and the review shortcut are both things a finger lands on, so both get the
+     floor here — 40px is a mouse size */
+  .field-inline select{flex:1 1 auto;min-width:0;min-height:var(--control-touch)}
+  .link-btn{min-height:var(--control-touch);display:inline-flex;align-items:center}
+  .chips{gap:6px}
+  .chip{padding:0 var(--sp-3);font-size:13.5px}
+  /* 8px on Products only. Its four chips came to 361px of a 336px screen at 360px wide, so one
+     button — More filters — sat alone on a second row and cost the list 50px; at 8px they come
+     to 329px and the row holds all four. Documents keeps 12px deliberately: its five type
+     chips are 445px and wrap either way, and at 8px they reflow into a different (equally
+     tall) shape than the one that screen was measured and approved with. Nothing is hidden on
+     either screen, and every pill is still 44px tall. */
+  #itemChips .chip{padding:0 8px}
+
+  /* --- the A4 preview is hidden until asked for; see #btnTogglePreview --- */
+  .pane-preview{
+    border-left:0;border-top:1px solid var(--line);
+    min-height:0;display:none;
+  }
+  body.show-preview .pane-preview{display:flex}
+  .preview-bar{flex-wrap:wrap;gap:6px}
+  .preview-scroll{padding:10px}
+  .btn-phone-only{display:inline-flex;align-items:center}
+
+  /* --- import summary ---
+     The stat tiles are flex with a 120px floor, which at 390px lets a wide label such
+     as PROFORMA INVOICES push the row past the screen. Two fixed columns instead, and
+     every long string in this screen — review headings, archive paths — is told it may
+     break mid-word, because file names here have no spaces to break at. */
+  .stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .stat{min-width:0;padding:8px 10px}
+  .stat .k{font-size:10px;letter-spacing:.02em}
+  .stat .v{font-size:16px}
+  .card-head{flex-wrap:wrap}
+  .row-actions{margin-left:0;flex-wrap:wrap}
+  .imp-review summary{flex-wrap:wrap;padding:10px 11px}
+  .imp-review summary b, .imp-review li{min-width:0;overflow-wrap:anywhere}
+  .imp-review summary span{margin-left:0}
+  .imp-review ul{padding-left:22px}
+  .hint code, .doc-source .ds-src{overflow-wrap:anywhere}
+
+  /* --- type-ahead on a phone ---
+     The width and the flip above/below the field are computed in acPlace(); what is
+     left here is making each suggestion a comfortable tap and letting a long product
+     name wrap instead of pushing the panel wider than the screen. */
+  .ac-opt{min-height:48px;padding:9px 11px}
+  .ac-opt b{font-size:14px;overflow-wrap:anywhere}
+  .ac-opt small{font-size:12px;overflow-wrap:anywhere}
+  /* the price box stacks full width down here, so the button sits at its right edge */
+  .price-cell{width:100%}
+  .rate-hist{min-width:40px;min-height:40px;font-size:17px}
+
+  /* --- home on a phone ---
+     One column, actions first. A recent row goes to three lines rather than squeezing a
+     customer name and a date onto one: at 390px "CASTWELL FOUNDRIES · Delivery Challan ·
+     18 Aug 2026" cannot share a line with anything. */
+  .home{grid-template-columns:1fr;gap:var(--sp-3)}
+  .home-doc{padding:var(--sp-3) var(--sp-1)}
+  .home-doc-bot{flex-wrap:wrap;gap:2px}
+  .home-doc-when{margin-left:0;width:100%}
+  /* three counts, three columns — the two-column rule above is for the import screen's
+     long labels, and would leave one of these three on a row of its own */
+  .home-summary{grid-template-columns:repeat(3,1fr)}
+  /* the two find buttons keep their words rather than shrinking below a comfortable tap */
+  .home-find-go{gap:var(--sp-2)}
+  .btn-find{padding:0 var(--sp-2);font-size:14px}
+}
+
+/* =========================================================
+   PRINT — hide the whole app, show only the sheet.
+   (Sheet geometry itself lives in document.css)
+   ========================================================= */
+@media print{
+  /* #acPanel is a sibling of .app, so it needs naming here or a suggestion list left
+     open when Ctrl+P is pressed would print on top of the document */
+  .app > .topbar, .app > .toast, .app > .nostore, .pane-form, .preview-bar,
+  .page-guide, #acPanel{display:none !important}
+  .app{height:auto;display:block}
+  .main{display:block}
+  .view{padding:0}
+  .split{display:block;height:auto}
+  /* !important because the phone layout hides this pane until the Preview button is
+     pressed (.pane-preview{display:none} and body.show-preview .pane-preview) — and
+     printing must produce the page whether or not it happens to be on screen. */
+  .pane-preview{border:0;background:#fff;display:block !important;min-width:0}
+  .preview-scroll{padding:0;display:block}
+
+  /* Nothing above the sheet may clip it. #view-editor sets overflow:hidden with an
+     ID, which outranks .view, so list every ancestor explicitly — miss one and the
+     page gets cut off part-way down. */
+  .app, .main, .view, #view-editor, .split, .pane-preview, .preview-scroll,
+  .paper-shadow{overflow:visible !important}
+
+  /* The preview zoom is a screen-only affordance: JS writes an inline transform and
+     a matching NEGATIVE margin-bottom on #paperShadow to collapse the scaled height.
+     Carried into print, that negative margin shortens the page box and the bottom of
+     the document is lost. !important is required here because an important author
+     rule is the only thing that outranks a style attribute. */
+  #paperShadow{
+    transform:none !important;
+    margin:0 !important;
+    filter:none !important;
+  }
+}
+
+/* ---------------------------------------------------------
+   Bringing work in from another device (merge preview, conflicts)
+
+   Deliberately built out of what is already here — cards, hints, the modal box, the
+   existing button classes — so that adding a merge did not turn into restyling the app.
+   --------------------------------------------------------- */
+.merge-danger{
+  margin-top:.75rem;
+  padding:.6rem .75rem;
+  border:1px solid var(--line, #d9dee7);
+  border-radius:8px;
+  background:#fff8f5;
+}
+.merge-danger summary{cursor:pointer;font-weight:600;color:#8a3b12}
+.merge-danger p{margin:.5rem 0 .6rem}
+
+.mg-cols{display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin:.25rem 0 .75rem}
+#mergePreview h3{
+  margin:.9rem 0 .35rem;font-size:.82rem;text-transform:uppercase;
+  letter-spacing:.04em;color:#5b6472;
+}
+#mergePreview .mg-cols h3{margin-top:0}
+.mg-row{
+  display:flex;justify-content:space-between;gap:1rem;
+  padding:.25rem 0;border-bottom:1px dotted var(--line, #e3e7ee);
+}
+.mg-row b{font-variant-numeric:tabular-nums}
+.mg-warn{color:#8a5b00}
+.mg-bad{color:#a11}
+
+.cf-row{
+  padding:.7rem .8rem;margin:.6rem 0;
+  border:1px solid var(--line, #d9dee7);border-radius:8px;background:#fcfcfd;
+}
+.cf-head{display:flex;gap:.5rem;align-items:baseline;flex-wrap:wrap}
+.cf-head small{color:#6b7280;text-transform:uppercase;letter-spacing:.03em;font-size:.7rem}
+.cf-sides{display:grid;grid-template-columns:1fr 1fr;gap:.9rem;margin:.5rem 0 .6rem}
+.cf-sides h4{margin:0 0 .2rem;font-size:.78rem;color:#5b6472}
+.cf-sides h4 small{font-weight:400;color:#8b93a1}
+.cf-sides p{margin:0;word-break:break-word}
+
+/* one column on a phone, where two would be unreadable */
+@media (max-width:560px){
+  .mg-cols,.cf-sides{grid-template-columns:1fr}
+}
+
+
+/* =====================================================================================
+   LEDGERSIGHT LOOK (2026-11-13). Presentation only, screen only: the printed document is
+   document.css and is not touched. Applied last so older layers cannot win.
+
+   Borrowed from LedgerSight's design rules (v7), with SSV's own name and mark:
+     Floating rounded panels: a powder-blue sidebar, a translucent top bar, soft off-white page.
+     1 Card: white, no border, soft shadow, 24px corners.
+     2 Box inside a card: tinted fill, no border, no shadow, 16px corners.
+     3 Status: a pill badge, never a coloured stripe on a box's edge.
+     4 Buttons: pills. Main action: navy-to-blue gradient. Secondary: outline.
+     5 Fields: 42px tall, 12px corners; search fields are pills.
+     6 Badges and chips: pills.   7 Tables: no outer frame, hairlines between rows only.
+     Type: Urbanist (bundled in assets/fonts, SIL Open Font License), tabular figures for numbers.
+   To undo the whole look, delete from this comment to the end of the file.
+   ===================================================================================== */
+@font-face{font-family:"Urbanist";src:url("fonts/urbanist.woff2") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+
+@media screen{
+:root{
+  --font:"Urbanist","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
+  /* LedgerSight palette mapped onto SSV's own token names, so every older rule recolours */
+  --bg:#F6F8FB; --panel:#FFFFFF;
+  --ink:#172033; --ink-soft:#3A4659; --ink-faint:#56647C;
+  --line:#E5EAF2; --line-strong:#D6DDE9;
+  --brand:#356AE6; --brand-dark:#22448F; --brand-bg:#EDF3FF;
+  --accent:#16A36A; --danger:#C03D3D; --warn:#9A6210;
+  --ok:#0F7F52; --ok-bg:#E8F7F0; --warn-bg:#FDF5E7; --danger-bg:#FDEEEE;
+  --focus:0 0 0 4px rgba(53,106,230,.18);
+  --radius:24px; --radius-lg:20px; --radius-sm:12px;
+  --control:42px; --control-touch:44px; --control-lg:48px;
+
+  --ls-navy:#172B4D;
+  --ls-grad:linear-gradient(135deg,#172B4D 0%,#22448F 52%,#356AE6 100%);
+  --ls-side:#DFEBF6;          /* sidebar panel */
+  --ls-inset:#EEF4FA;         /* box inside a card */
+  --ls-shadow:0 1px 2px rgba(23,43,77,.04),0 12px 32px -24px rgba(23,43,77,.28);
+  --ls-shadow-hover:0 14px 30px -14px rgba(23,43,77,.25),0 2px 6px rgba(23,43,77,.06);
+  --ls-ease:cubic-bezier(.22,1,.36,1);
+}
+body{font-family:var(--font);font-size:14.5px;letter-spacing:.005em;background:var(--bg)}
+td,.stat .v,.home-doc-amt,.totals-preview{font-variant-numeric:tabular-nums}
+h1,h2,h3{color:var(--ls-navy)}
+
+/* scrollbars hidden; boxes still scroll by wheel, touch and keyboard */
+*{scrollbar-width:none}
+*::-webkit-scrollbar{width:0;height:0}
+
+/* ---------- shell: three floating panels (desktop) ---------- */
+@media (min-width:701px){
+  .app{
+    grid-template-columns:264px minmax(0,1fr);
+    grid-template-rows:auto auto minmax(0,1fr);
+    column-gap:16px;padding:16px;background:var(--bg);
+  }
+  .tabs{
+    background:var(--ls-side);border:0;border-radius:26px;
+    padding:22px 14px 16px;gap:4px;
+  }
+  .topbar{
+    height:auto;min-height:72px;padding:12px 14px 12px 22px;margin-bottom:16px;
+    background:color-mix(in srgb,var(--panel) 72%,transparent);
+    backdrop-filter:saturate(1.6) blur(14px);-webkit-backdrop-filter:saturate(1.6) blur(14px);
+    border:0;border-radius:24px;box-shadow:var(--ls-shadow);
+  }
+  .topbar .brand{display:none}               /* the sidebar carries the name on desktop */
+  .nostore{border-radius:18px;border:0;margin-bottom:16px}
+}
+
+/* sidebar identity */
+.side-brand{display:flex;align-items:center;gap:12px;padding:2px 6px 18px}
+.side-mark,.brand-mark{
+  width:40px;height:40px;border-radius:50%;flex:0 0 auto;display:grid;place-items:center;
+  background:var(--ls-grad);color:#fff;font-weight:800;font-size:18px;letter-spacing:-.02em;
+  box-shadow:0 8px 18px -10px rgba(34,68,143,.8);
+}
+.brand-mark{width:34px;height:34px;font-size:15px}
+.side-brand-t{display:flex;flex-direction:column;min-width:0;line-height:1.2}
+.side-brand-t b{font-size:15.5px;font-weight:750;letter-spacing:-.02em;color:var(--ls-navy);line-height:1.15;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.side-brand-t small{font-size:12px;color:var(--ink-faint);font-weight:550;margin-top:2px}
+.navlabel{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-faint);
+  font-weight:650;margin:10px 14px 8px}
+
+/* navigation */
+.tab{
+  font-size:15px;font-weight:550;padding:0 14px;border-radius:14px;gap:14px;
+  color:#4A5568;transition:background .2s var(--ls-ease),color .2s;
+}
+.tab-ico{width:22px;height:22px;display:grid;place-items:center;opacity:.8}
+.tab-ico svg{width:20px;height:20px;display:block}
+.tab:hover{background:color-mix(in srgb,#FFFFFF 55%,transparent);color:var(--ls-navy)}
+.tab:hover .tab-ico{opacity:1}
+.tab.active{
+  background:#FFFFFF;color:var(--ls-navy);font-weight:700;position:relative;
+  box-shadow:0 1px 2px rgba(23,43,77,.05),0 8px 18px -12px rgba(23,43,77,.3);
+}
+.tab.active .tab-ico{opacity:1;color:var(--brand)}
+@media (min-width:701px){
+  .tab.active::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:4px;
+    border-radius:0 4px 4px 0;background:var(--ls-navy)}
+}
+
+/* top bar */
+.topbar-hello{display:none;flex-direction:column;min-width:0;line-height:1.25}
+.topbar-hello b{font-size:19px;font-weight:750;letter-spacing:-.02em;color:var(--ls-navy)}
+.topbar-hello small{font-size:13px;color:var(--ink-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (min-width:701px){ .topbar-hello{display:flex} }
+.brand-text{font-weight:700;color:var(--ls-navy);letter-spacing:-.01em}
+
+/* ---------- views ---------- */
+@media (min-width:701px){ .view{padding:4px 4px 32px} }
+.screen{gap:16px}
+.list-head h1,.list-head-top h1{font-size:26px;font-weight:750;letter-spacing:-.025em;color:var(--ls-navy)}
+
+/* ---------- 1 cards ---------- */
+.card,.modal-box{
+  background:var(--panel);border:0;border-radius:var(--radius);
+  padding:22px 24px;box-shadow:var(--ls-shadow);
+}
+.card-head{border-bottom:0;padding-bottom:0;margin:0 0 16px}
+.card-head h2{font-size:16.5px;font-weight:700;letter-spacing:-.015em;color:var(--ls-navy)}
+.modal{background:rgba(23,32,51,.32);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+.modal-head h2{font-size:18px;font-weight:750;color:var(--ls-navy)}
+
+/* ---------- 2 boxes inside a card ---------- */
+.stat,.cust-card,.list-more,.logo-preview,.imp-review details,.layout-opt,.home-locked{
+  border:0;border-radius:16px;background:var(--ls-inset);box-shadow:none;
+}
+.stat{padding:14px 16px}
+.stat .k{font-size:11px;letter-spacing:.09em;color:var(--ink-faint)}
+.stat .v{font-size:22px;font-weight:750;letter-spacing:-.02em;color:var(--ls-navy);margin-top:4px}
+.cust-card{padding:14px 16px;transition:transform .25s var(--ls-ease),box-shadow .25s,background .2s}
+.cust-card:hover{transform:translateY(-2px);box-shadow:var(--ls-shadow-hover);background:#fff}
+.logo-preview,.home-locked{outline:1.5px dashed var(--line-strong);outline-offset:-1.5px}
+.layout-opt{padding:12px 14px;transition:background .2s,box-shadow .2s}
+.layout-opt:hover{background:#E3ECF8;border:0}
+.layout-opt.active{background:var(--brand-bg);border:0;box-shadow:inset 0 0 0 2px var(--brand)}
+.doc-source{border:0;border-radius:16px;background:var(--warn-bg);padding:12px 16px}
+
+/* home: the "new document" choices are inset rows with a round gradient plus */
+.btn.btn-home{
+  border:0;border-radius:18px;background:var(--ls-inset);min-height:60px;padding:12px 16px;
+  justify-content:flex-start;color:var(--ink);
+  transition:transform .25s var(--ls-ease),box-shadow .25s,background .2s;
+}
+.btn.btn-home:not(:disabled):hover{color:var(--ink);background:#fff;border:0;box-shadow:var(--ls-shadow-hover);transform:translateY(-2px)}
+.btn-home-plus{width:38px;height:38px;background:var(--ls-grad);color:#fff;font-size:20px;
+  box-shadow:0 8px 16px -10px rgba(34,68,143,.9)}
+.btn-home-text b{color:var(--ls-navy)}
+.home-doc{border-radius:14px;padding:12px}
+.home-doc:hover{background:var(--ls-inset)}
+.home-doc-no{color:var(--ls-navy)}
+
+/* ---------- 3 status: no edge stripes ---------- */
+.home-draft{border-left:0;background:var(--warn-bg)}
+
+/* ---------- 4 buttons: pills ---------- */
+/* LedgerSight .secondary: navy outline that fills navy on hover. Every button lifts 1px on
+   hover and presses to 97% on click (LedgerSight "light motion on every button"). */
+.btn{
+  min-height:var(--control);padding:0 20px;border-radius:999px;
+  border:1.5px solid var(--ls-navy);background:transparent;color:var(--ls-navy);
+  font-weight:650;letter-spacing:.005em;
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  transition:transform .18s var(--ls-ease),box-shadow .2s,background .2s,color .2s,border-color .2s,filter .2s;
+}
+.btn:not(:disabled):hover{background:var(--ls-navy);color:#fff;border-color:var(--ls-navy);transform:translateY(-1px)}
+.btn:not(:disabled):active{transform:translateY(0) scale(.97);box-shadow:none}
+.btn:disabled{filter:grayscale(.4) opacity(.55);cursor:not-allowed}
+/* LedgerSight .primary: the gradient brightens and its glow grows on hover */
+.btn-primary{
+  background:var(--ls-grad);border:0;color:#fff;
+  box-shadow:0 12px 24px -14px rgba(23,43,77,.7);
+}
+.btn-primary:not(:disabled):hover{background:var(--ls-grad);color:#fff;filter:brightness(1.08);
+  box-shadow:0 14px 28px -14px rgba(53,106,230,.75)}
+/* LedgerSight .ok (approve / the green action) */
+.btn-accent{background:#16A36A;border:0;color:#fff;box-shadow:0 12px 24px -14px rgba(22,163,106,.75)}
+.btn-accent:not(:disabled):hover{background:#16A36A;color:#fff;filter:brightness(1.08);
+  box-shadow:0 14px 28px -14px rgba(22,163,106,.85)}
+.btn-ghost{border-color:transparent;background:transparent;color:var(--ink-soft)}
+.btn-ghost:not(:disabled):hover{background:var(--ls-inset);border-color:transparent;color:var(--ls-navy)}
+/* LedgerSight .no / .danger: red outline */
+.btn-danger-ghost{border-color:var(--danger);color:var(--danger);background:transparent}
+.btn-danger-ghost:not(:disabled):hover{background:var(--danger);border-color:var(--danger);color:#fff}
+/* the one app-wide action gets LedgerSight's "Ask" sheen: a light sweep across on hover */
+.btn-new{position:relative;overflow:hidden}
+.btn-new::before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.28) 48%,transparent 66%);transform:translateX(-120%)}
+.btn-new:hover::before{animation:lsSheen .9s ease}
+@keyframes lsSheen{to{transform:translateX(120%)}}
+.btn-new-plus{transition:transform .35s cubic-bezier(.34,1.56,.64,1)}
+.btn-new:hover .btn-new-plus{transform:rotate(90deg) scale(1.08)}
+.btn-small{min-height:34px;padding:0 14px;border-radius:999px;font-size:13.5px}
+.btn-tiny{min-height:30px;min-width:30px;padding:0 10px;border-radius:999px}
+.btn-lg{min-height:var(--control-lg);border-radius:999px;font-size:15.5px}
+/* .btn above sets display, which would otherwise un-hide the phone-only Preview button */
+.btn-phone-only{display:none}
+@media (max-width:700px){ .btn-phone-only{display:inline-flex} }
+.btn-more,#homeAllDocs{border-radius:999px}
+.btn-new{height:46px;padding:0 20px 0 8px}
+.btn-new-plus{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;
+  background:rgba(255,255,255,.18);font-size:19px}
+.icon-btn{border-radius:50%;min-width:30px;min-height:30px}
+.screen-back{border-radius:50%}
+.screen-back:hover{background:var(--ls-inset)}
+.link-btn{color:var(--brand-dark)}
+
+/* chips (filters) */
+.chip{border-radius:999px;border:0;background:#fff;box-shadow:0 1px 2px rgba(23,43,77,.08);
+  color:var(--ink-soft);font-weight:600}
+.chip:hover{color:var(--ls-navy);box-shadow:0 0 0 2px var(--brand-bg)}
+.chip.on{background:var(--ls-navy);color:#fff;box-shadow:none}
+.chip-more{background:transparent;box-shadow:none}
+.chip-more[aria-expanded="true"]{background:var(--brand-bg);color:var(--brand-dark)}
+.chip-clear{border:0;background:var(--brand-bg)}
+
+/* ---------- 5 fields ---------- */
+.field > span{font-size:12.5px;font-weight:650;color:var(--ink-soft)}
+.field input,.field select,.field textarea,input[type=search],.inline-select{
+  border:1.5px solid var(--line);border-radius:12px;background:#fff;padding:8px 12px;
+}
+.field input,.field select,.inline-select{min-height:var(--control)}
+.field input:focus,.field select:focus,.field textarea:focus,input[type=search]:focus,.inline-select:focus,
+.lines input:focus,.lines select:focus,.lines td .desc-cell textarea:focus,.grid-table input:focus{
+  border-color:var(--brand);box-shadow:var(--focus);
+}
+/* any other box inside a card (e.g. the tax-row inputs in Settings). :where() keeps this at zero
+   specificity, so the item-table cells and every rule above still win. */
+:where(.card) :where(input:not([type=checkbox]):not([type=radio]):not([type=color]):not([type=file]),select,textarea){
+  border:1.5px solid var(--line);border-radius:12px;background:#fff;
+}
+input[type=search],.list-search,.home-find input{border-radius:999px;padding:0 18px;min-height:46px}
+.lines input,.lines select,.lines td .desc-cell textarea,.grid-table input,.grid-table select{border-radius:10px}
+.lines input:hover,.lines select:hover,.lines td .desc-cell textarea:hover{background:var(--ls-inset);border-color:transparent}
+
+/* ---------- 6 badges ---------- */
+.pill,.tag{border-radius:999px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 8px;letter-spacing:.05em}
+.pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.85}
+
+/* ---------- 7 tables ---------- */
+.lines th,.grid-table th,.list-table th{
+  font-size:11px;letter-spacing:.09em;color:var(--ink-faint);font-weight:700;
+  border-bottom:1px solid var(--line);
+}
+.list-table th{background:var(--ls-inset);border-bottom:0;padding-top:10px;padding-bottom:10px}
+.list-table th:first-child{border-radius:12px 0 0 12px}
+.list-table th:last-child{border-radius:0 12px 12px 0}
+.list-table td{border-bottom:1px solid var(--line)}
+.list-table tbody tr.doc-row:hover,#itemsTable tbody tr.prod-row:hover,.grid-table tbody tr:hover{background:var(--ls-inset)}
+.doc-open{color:var(--ls-navy)}
+.totals-preview{border-top:0;background:var(--ls-inset);border-radius:16px;padding:14px 16px}
+.totals-preview .tp-row.grand{color:var(--ls-navy)}
+
+/* ---------- editor ---------- */
+.screen-head{background:transparent;border-bottom:0;padding:4px 8px 12px}
+.screen-title h1{font-size:22px;font-weight:750;letter-spacing:-.02em;color:var(--ls-navy)}
+@media (min-width:701px){
+  .pane-form{padding:4px 16px 24px 4px;gap:16px}
+  .pane-preview{background:#E6ECF4;border-left:0;border-radius:24px;overflow:hidden}
+  .action-bar{border-radius:22px;margin-top:12px}
+}
+.preview-bar{background:transparent;border-bottom:0;padding:12px 16px;color:var(--ink-soft)}
+.action-bar{background:color-mix(in srgb,var(--panel) 82%,transparent);border-top:0;
+  backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:var(--ls-shadow)}
+
+/* ---------- warning bar, toast ---------- */
+.nostore{background:var(--warn-bg);color:#7A4A00;border-bottom:0}
+.nostore .btn{border-color:#E9C98E;color:#7A4A00}
+.toast{background:var(--ls-navy);border-radius:999px;padding:12px 22px;
+  box-shadow:0 16px 32px -14px rgba(23,43,77,.6)}
+
+/* ---------- phone ---------- */
+@media (max-width:700px){
+  .side-brand,.navlabel{display:none}
+  .topbar{background:color-mix(in srgb,var(--bg) 86%,transparent);
+    backdrop-filter:saturate(1.6) blur(14px);-webkit-backdrop-filter:saturate(1.6) blur(14px);border-bottom:0}
+  .tabs{background:#fff;border-top:0;box-shadow:0 -10px 30px -18px rgba(23,43,77,.35);
+    border-radius:22px 22px 0 0}
+  .tab{border-radius:16px;color:#5A6578}
+  .tab.active{background:transparent;box-shadow:none;color:var(--ls-navy)}
+  .tab.active::before{background:var(--ls-navy)}
+  .tab.active .tab-ico{background:var(--brand-bg);border-radius:999px;width:52px;height:30px}
+  .tab-ico svg{width:21px;height:21px}
+  .card{padding:16px;border-radius:20px}
+  .btn-new{padding:0 8px}
+  .action-bar{border-radius:20px 20px 0 0}
+}
+@media (prefers-reduced-motion:reduce){
+  .btn,.tab,.cust-card,.btn-home,.layout-opt{transition:none}
+}
+}
+
+
+/* =====================================================================================
+   LEDGERSIGHT MOTION + COLLAPSIBLE RAIL (2026-11-13). Screen only, desktop rail only.
+   Matches LedgerSight's avocet.css / ui-plus.js:
+     - menu items: the icon nudges right and grows on a springy curve, the label slides 2px
+     - the white active pill glides between items (driven by the "sidebar rail" block in app.js)
+     - the round toggle collapses the sidebar to a 76px icon rail; the page slides aside
+       (animated grid column) and a dark label appears beside an icon under the pointer
+     - chips press like buttons; cards rise one after another when a screen opens
+   Everything here is switched off under prefers-reduced-motion.
+   ===================================================================================== */
+@media screen{
+
+/* ---------- menu item micro-motion ---------- */
+@media (min-width:701px){
+  .tab .tab-ico svg{transition:transform .3s cubic-bezier(.34,1.56,.64,1)}
+  .tab:hover .tab-ico svg{transform:translateX(2px) scale(1.08)}
+  .tab:active .tab-ico svg{transform:scale(.92)}
+  .tab .tab-label{transition:transform .25s var(--ls-ease)}
+  .tab:hover .tab-label{transform:translateX(2px)}
+}
+
+/* ---------- the sliding active pill ---------- */
+.nav-pill{display:none}
+@media (min-width:701px){
+  .tabs{position:relative}
+  .tabs .tab{position:relative;z-index:1}
+  .nav-pill{
+    display:block;position:absolute;left:0;top:0;z-index:0;pointer-events:none;opacity:0;
+    background:#FFFFFF;border-radius:14px;
+    box-shadow:0 1px 2px rgba(23,43,77,.05),0 8px 18px -12px rgba(23,43,77,.3);
+    will-change:transform,width,height;
+  }
+  .nav-pill::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:4px;
+    border-radius:0 4px 4px 0;background:var(--ls-navy)}
+  .tabs.has-pill .tab.active,.tabs.has-pill .tab.active:hover{background:transparent;box-shadow:none}
+  .tabs.has-pill .tab.active::before{content:none}
+}
+
+/* ---------- collapse toggle ---------- */
+.side-toggle{
+  margin-left:auto;flex:0 0 auto;width:34px;height:34px;padding:0;border-radius:50%;
+  display:grid;place-items:center;cursor:pointer;
+  background:#FFFFFF;border:1px solid var(--line);color:var(--ink-soft);
+  transition:transform .35s cubic-bezier(.34,1.56,.64,1),background .2s,color .2s;
+}
+.side-toggle svg{width:16px;height:16px}
+.side-toggle:hover{background:var(--ls-inset);color:var(--ls-navy)}
+.side-toggle:focus-visible{outline:none;box-shadow:var(--focus)}
+@media (max-width:700px){ .side-toggle{display:none} }
+
+/* ---------- the icon rail (desktop) ---------- */
+@media (min-width:701px){
+  .app{transition:grid-template-columns .45s var(--ls-ease)}
+  body.side-mini .app{grid-template-columns:76px minmax(0,1fr)}
+  body.side-mini .tabs{padding:18px 10px 14px}
+  body.side-mini .side-brand{flex-direction:column;gap:12px;padding:2px 0 12px}
+  body.side-mini .side-brand-t{display:none}
+  body.side-mini .side-toggle{margin:0;transform:rotate(180deg)}
+  body.side-mini .navlabel{font-size:0;height:1px;background:var(--line-strong);margin:4px 10px 12px}
+  body.side-mini .tab{justify-content:center;padding:0;gap:0}
+  /* the label stays readable to screen readers; it is only taken out of sight */
+  body.side-mini .tab .tab-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  body.side-mini .nav-pill::before{left:-10px}
+}
+/* label beside a rail icon (pointer or keyboard focus) */
+.rail-tip{position:fixed;left:0;top:0;z-index:300;transform:translate(-6px,-50%);opacity:0;pointer-events:none;
+  background:var(--ls-navy);color:#fff;font-size:13px;font-weight:650;letter-spacing:.005em;padding:7px 12px;border-radius:10px;
+  white-space:nowrap;box-shadow:0 10px 24px -10px rgba(23,43,77,.55);
+  transition:opacity .16s ease,transform .2s var(--ls-ease)}
+.rail-tip.on{opacity:1;transform:translate(0,-50%)}
+body:not(.side-mini) .rail-tip{display:none}
+
+/* ---------- chips press like buttons ---------- */
+.chip{transition:transform .18s var(--ls-ease),background .2s,color .2s,box-shadow .2s}
+.chip:hover{transform:translateY(-1px)}
+.chip:active{transform:scale(.96)}
+.icon-btn,.screen-back{transition:transform .2s var(--ls-ease),background .2s,color .2s}
+.icon-btn:hover,.screen-back:hover{transform:translateY(-1px)}
+.icon-btn:active,.screen-back:active{transform:scale(.94)}
+.layout-opt{transition:background .2s,box-shadow .2s,transform .18s var(--ls-ease)}
+.layout-opt:hover{transform:translateY(-1px)}
+.layout-opt:active{transform:scale(.98)}
+.home-doc{transition:background .2s,transform .18s var(--ls-ease)}
+.home-doc:active{transform:scale(.99)}
+
+/* ---------- screen entrance: the title rises from under its line, then the cards one by one ---------- */
+/* A view goes from display:none to shown each time it is opened, which restarts these. */
+@keyframes lsRise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@keyframes lsTitle{from{opacity:0;transform:translateY(.6em);clip-path:inset(0 0 100% 0)}to{opacity:1;transform:none;clip-path:inset(0 0 -20% 0)}}
+.view .list-head h1,.view .list-head-top h1,.view .screen-title h1{animation:lsTitle .5s var(--ls-ease) both}
+.view .card{animation:lsRise .5s var(--ls-ease) both}
+.view .card:nth-child(2){animation-delay:.05s}
+.view .card:nth-child(3){animation-delay:.1s}
+.view .card:nth-child(4){animation-delay:.15s}
+.view .card:nth-child(5){animation-delay:.2s}
+.view .card:nth-child(n+6){animation-delay:.25s}
+.home > .home-col:nth-child(2) > .card{animation-delay:.08s}
+.home > .home-col:nth-child(2) > .card + .card{animation-delay:.16s}
+
+@media (prefers-reduced-motion:reduce){
+  .app,.tab .tab-ico svg,.tab .tab-label,.side-toggle,.rail-tip,.chip,.icon-btn,.screen-back,.layout-opt,.home-doc,
+  .btn,.btn-new-plus{transition:none !important}
+  .view .card,.view .list-head h1,.view .list-head-top h1,.view .screen-title h1,.btn-new:hover::before{animation:none !important}
+}
+}
+
+/* Cloud backup card (Settings) */
+@media screen{
+.cloud-who{margin:0 0 4px;font-size:14px;color:var(--ink-soft)}
+.cloud-who b{color:var(--ls-navy)}
+.cloud-list{margin-top:16px;max-height:420px;overflow:auto}
+.cloud-table td{vertical-align:middle;font-size:13.5px}
+.cloud-table td .muted{font-size:12px}
+.cloud-table .col-a{white-space:nowrap;width:auto}
+#cloudCard .card-head .pill{margin-left:auto}
+}
+@media screen{ #cloudCard > .hint{margin:0 0 16px} #cloudOn .hint{margin:0 0 12px} }
+
+/* The real SSV logo as the sidebar / top-bar mark (2026-11-14). make-phone-file.mjs inlines it. */
+@media screen{
+.side-mark,.brand-mark{background:url("logo.png") center/contain no-repeat;box-shadow:none;border-radius:0;color:transparent;font-size:0}
+.side-mark{width:46px;height:46px;filter:drop-shadow(0 6px 10px rgba(23,43,77,.22))}
+.brand-mark{width:36px;height:36px}
+body.side-mini .side-mark{width:44px;height:44px}
+.logo-preview.logo-fixed{outline:0;background:var(--ls-inset)}
+}
+
+
+/* =====================================================================================
+   HOME DASHBOARD (2026-11-14) — LedgerSight overview: KPI tiles with round arrows, a
+   bento grid of chart cards, capsule bars, a donut and an icon-tile list.
+   ===================================================================================== */
+@media screen{
+#view-home .screen.home-dash{max-width:1500px;gap:18px}
+.dash-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.dash-title{margin:0;font-size:30px;font-weight:750;letter-spacing:-.03em;color:var(--ls-navy);animation:lsTitle .5s var(--ls-ease) both}
+.dash-sub{margin:4px 0 0;font-size:14px;color:var(--ink-faint)}
+.dash-head .home-find{flex-direction:row;align-items:center;gap:8px;flex:0 1 560px;min-width:280px}
+.dash-head .home-find input{flex:1 1 auto;min-width:0;background:#fff;border-color:transparent;box-shadow:var(--ls-shadow)}
+.dash-head .home-find-go{flex:0 0 auto;gap:8px}
+.dash-head .btn-find{flex:0 0 auto;min-height:46px}
+.ch-sub{margin:-10px 0 12px;font-size:13.5px;color:var(--ink-faint)}
+
+/* ---------- KPI tiles ---------- */
+.kw-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px}
+.kw{background:#fff;border-radius:24px;box-shadow:var(--ls-shadow);padding:22px 24px;display:flex;flex-direction:column;min-height:184px;
+  animation:lsRise .5s var(--ls-ease) both}
+.kw:nth-child(2){animation-delay:.05s}.kw:nth-child(3){animation-delay:.1s}.kw:nth-child(4){animation-delay:.15s}
+.kw-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.kw-k{font-size:16.5px;font-weight:650;letter-spacing:-.01em;color:var(--ls-navy)}
+.kw-v{font-size:44px;font-weight:550;letter-spacing:-.045em;line-height:1.05;color:var(--ls-navy);margin-top:14px;
+  font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kw-v small{font-size:22px;font-weight:500;color:var(--ink-faint);letter-spacing:-.02em}
+.kw-s{margin-top:auto;padding-top:12px;font-size:13px;color:var(--ink-faint)}
+.kw-trend{display:inline-flex;align-items:center;gap:9px;flex-wrap:wrap}
+.kt-n{display:inline-flex;align-items:center;border:1.5px solid currentColor;border-radius:999px;padding:0 8px;line-height:20px;
+  font-weight:700;font-size:12.5px;color:var(--ls-navy)}
+.kw-go{flex:none;width:46px;height:46px;border-radius:50%;border:1.5px solid var(--ls-navy);background:transparent;color:var(--ls-navy);
+  display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;
+  transition:transform .3s cubic-bezier(.34,1.56,.64,1),background .2s,color .2s}
+.kw-go svg{width:18px;height:18px;transition:transform .3s cubic-bezier(.34,1.56,.64,1)}
+.kw-go:hover{transform:rotate(45deg);background:var(--ls-navy);color:#fff}
+.kw-go:hover svg{transform:translate(2px,-2px)}
+.kw-go:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.kw-hero{background:var(--ls-grad);color:#fff;box-shadow:0 22px 40px -24px rgba(23,43,77,.75)}
+.kw-hero .kw-k,.kw-hero .kw-v,.kw-hero .kt-n{color:#fff}
+.kw-hero .kw-v small,.kw-hero .kw-s{color:rgba(255,255,255,.82)}
+.kw-hero .kw-go{background:#fff;border-color:#fff;color:var(--ls-navy)}
+.kw-hero .kw-go:hover{background:#EDF3FF;color:var(--ls-navy)}
+
+/* ---------- bento grid ---------- */
+.dash-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;align-items:stretch;
+  grid-template-areas:"flow flow flow new" "types top recent recent"}
+.dash-grid > .card{margin:0;min-width:0}
+.dash-flow{grid-area:flow}.dash-new{grid-area:new}.dash-types{grid-area:types}.dash-top{grid-area:top}.dash-recent{grid-area:recent}
+.dash-new .home-actions{gap:10px}
+.dash-new .btn.btn-home{min-height:54px;padding:8px 12px}
+.dash-new .btn-home-plus{width:34px;height:34px}
+.dash-legend{margin-left:auto;display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-faint);font-weight:600}
+.dash-legend i,.cap-tip i{display:inline-block;width:10px;height:10px;border-radius:999px;margin-left:6px}
+.lg-inv{background:var(--ls-grad)}
+.lg-qtn{background:#A9C4F5}
+
+/* ---------- capsule bar chart ---------- */
+.cap-chart{position:relative}
+.cap-plot{position:relative;height:250px;margin:6px 0 0 54px}
+.cap-grid{position:absolute;left:0;right:0;height:0;border-top:1px dashed var(--line)}
+.cap-grid span{position:absolute;right:calc(100% + 10px);top:-8px;font-size:11px;color:var(--ink-faint);white-space:nowrap;font-variant-numeric:tabular-nums}
+.cap-cols{position:absolute;inset:0;display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:6px}
+.cap-col{position:relative;display:flex;flex-direction:column;align-items:center;min-width:0;cursor:default}
+.cap-bars{flex:1;width:100%;display:flex;align-items:flex-end;justify-content:center;gap:4px}
+.cap{width:min(14px,40%);border-radius:999px;transform-origin:bottom;animation:capGrow .7s var(--ls-ease) both;animation-delay:calc(var(--i) * 35ms)}
+.cap-inv{background:linear-gradient(180deg,#356AE6,#172B4D)}
+.cap-qtn{background:#A9C4F5}
+@keyframes capGrow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+.cap-x{position:absolute;top:calc(100% + 8px);font-size:11.5px;color:var(--ink-faint);font-weight:600}
+.cap-col.now .cap-x{color:var(--ls-navy);font-weight:750}
+.cap-col::before{content:"";position:absolute;inset:-6px -3px -4px;border-radius:14px;background:var(--ls-inset);opacity:0;transition:opacity .2s;z-index:-1}
+.cap-col:hover::before{opacity:1}
+.cap-tip{position:absolute;bottom:calc(100% + 6px);left:50%;transform:translate(-50%,6px);opacity:0;pointer-events:none;z-index:5;
+  background:var(--ls-navy);color:#fff;border-radius:12px;padding:8px 12px;font-size:12px;white-space:nowrap;display:grid;gap:2px;
+  box-shadow:0 12px 24px -12px rgba(23,43,77,.6);transition:opacity .15s,transform .2s var(--ls-ease)}
+.cap-tip i{margin:0 6px 0 0}
+.cap-col:hover .cap-tip{opacity:1;transform:translate(-50%,0)}
+.cap-col:first-child .cap-tip,.cap-col:nth-child(2) .cap-tip{left:0;transform:translate(0,6px)}
+.cap-col:first-child:hover .cap-tip,.cap-col:nth-child(2):hover .cap-tip{transform:none}
+.cap-col:last-child .cap-tip,.cap-col:nth-child(11) .cap-tip{left:auto;right:0;transform:translate(0,6px)}
+.cap-col:last-child:hover .cap-tip,.cap-col:nth-child(11):hover .cap-tip{transform:none}
+.cap-chart{padding-bottom:28px}
+.cap-empty{position:absolute;left:54px;right:0;top:40%;text-align:center;margin:0;font-size:13.5px;color:var(--ink-faint)}
+
+/* ---------- donut ---------- */
+.donut-wrap{display:flex;flex-direction:column;align-items:center;gap:14px}
+.donut{width:170px;height:170px}
+.dn-arc{transition:stroke-dasharray .8s var(--ls-ease)}
+.dn-n{font-size:28px;font-weight:750;fill:var(--ls-navy);letter-spacing:-.03em}
+.dn-l{font-size:11px;fill:var(--ink-faint);font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+.dn-legend{list-style:none;margin:0;padding:0;width:100%;display:grid;gap:6px}
+.dn-legend li{display:grid;grid-template-columns:12px 1fr auto;align-items:center;gap:10px;font-size:13.5px;padding:6px 10px;border-radius:12px;background:var(--ls-inset)}
+.dn-legend i{width:10px;height:10px;border-radius:50%}
+.dn-legend b{color:var(--ls-navy);font-variant-numeric:tabular-nums}
+
+/* ---------- top customers ---------- */
+.tc-list{list-style:none;margin:0 -8px;padding:0;display:grid;gap:2px}
+.tc-row{display:grid;grid-template-columns:44px minmax(0,1fr);gap:14px;align-items:center;padding:10px 8px;border-radius:16px;transition:background .15s}
+.tc-row:hover{background:var(--ls-inset)}
+.tc-ico{width:44px;height:44px;border-radius:14px;display:inline-flex;align-items:center;justify-content:center;
+  background:var(--brand-bg);color:var(--brand);font-weight:800;font-size:17px}
+.tc-row:nth-child(1) .tc-ico{background:var(--ls-grad);color:#fff}
+.tc-h{display:flex;justify-content:space-between;align-items:baseline;gap:8px;min-width:0}
+.tc-h b{font-size:14px;font-weight:650;color:var(--ls-navy);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tc-amt{font-weight:700;font-size:13.5px;color:var(--ls-navy);white-space:nowrap;font-variant-numeric:tabular-nums}
+.tc-bar{height:6px;border-radius:999px;background:var(--ls-inset);margin:7px 0 4px;overflow:hidden}
+.tc-bar span{display:block;height:100%;border-radius:inherit;background:var(--ls-grad);transform-origin:left;animation:barGrow .8s var(--ls-ease) both}
+@keyframes barGrow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.tc-sub{font-size:12px;color:var(--ink-faint)}
+
+/* ---------- smaller screens ---------- */
+@media (max-width:1280px){
+  .kw-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dash-grid{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"flow flow" "new types" "top recent"}
+}
+@media (max-width:760px){
+  .dash-title{font-size:24px}
+  .dash-head .home-find{flex-basis:100%;flex-wrap:wrap;min-width:0}
+  .dash-head .home-find input{flex-basis:100%}
+  .dash-head .home-find-go{flex:1 1 100%}
+  .dash-head .btn-find{flex:1 1 0}
+  .kw-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .kw{padding:16px;min-height:150px;border-radius:20px}
+  .kw-v{font-size:30px}.kw-v small{font-size:16px}
+  .kw-k{font-size:14px}
+  .kw-go{width:38px;height:38px}
+  .kw-s{font-size:12px}
+  .dash-grid{grid-template-columns:1fr;grid-template-areas:"new" "flow" "types" "top" "recent";gap:12px}
+  .cap-plot{height:200px;margin-left:44px}
+  .cap-cols{gap:2px}
+  .cap{width:min(8px,40%)}
+  .cap-x{font-size:10px}
+}
+@media (prefers-reduced-motion:reduce){
+  .kw,.cap,.tc-bar span,.dash-title{animation:none !important}
+  .kw-go,.kw-go svg,.dn-arc{transition:none !important}
+}
+}
+@media screen{ .tc-h b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.25} }
+
+
+/* =====================================================================================
+   BILLS & RECEIPTS (2026-11-17) — upload, check, ledger. Same system as the dashboard.
+   ===================================================================================== */
+@media screen{
+#view-bills .screen.bills-screen{max-width:1500px;gap:18px}
+.bills-screen .kw-go{display:none}
+.cap-pur{background:linear-gradient(180deg,#F3C06B,#E9A23B)}
+.lg-pur{background:#E9A23B}
+
+/* upload */
+.bill-upload{padding:18px}
+.bill-drop{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:22px;border-radius:20px;cursor:pointer;
+  background:var(--ls-inset);outline:1.5px dashed var(--line-strong);outline-offset:-1.5px;transition:background .2s,outline-color .2s}
+.bill-drop:hover,.bill-drop.over{background:var(--brand-bg);outline-color:var(--brand)}
+.bill-drop:focus-visible{box-shadow:var(--focus)}
+.bill-drop-ico{width:52px;height:52px;border-radius:16px;display:grid;place-items:center;background:var(--ls-grad);color:#fff;flex:0 0 auto;
+  box-shadow:0 10px 20px -12px rgba(34,68,143,.9)}
+.bill-drop-ico svg{width:24px;height:24px}
+.bill-drop-t{flex:1 1 260px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.bill-drop-t b{font-size:16px;color:var(--ls-navy)}
+.bill-drop-t small{font-size:13px;color:var(--ink-faint);line-height:1.45}
+.bill-drop .row-actions{margin-left:0}
+
+/* review queue */
+.bill-queue{display:grid;gap:14px}
+.bq{background:#fff;border-radius:24px;box-shadow:var(--ls-shadow);padding:18px 22px;animation:lsRise .45s var(--ls-ease) both}
+.bq-head{display:flex;align-items:center;gap:10px;margin-bottom:12px;min-width:0}
+.bq-head b{font-size:15px;color:var(--ls-navy);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.bq-head .pill{margin-left:auto;flex:0 0 auto}
+.bq-prog{height:8px;border-radius:999px;background:var(--ls-inset);overflow:hidden}
+.bq-prog span{display:block;height:100%;border-radius:inherit;background:var(--ls-grad);transition:width .3s var(--ls-ease)}
+.bq-reading .hint{margin:8px 0 0}
+.bq-err{color:var(--danger)}
+.bq-body{display:grid;grid-template-columns:auto minmax(0,1fr);gap:18px;align-items:start}
+.bq-thumb{width:150px;max-height:220px;object-fit:contain;object-position:top;border-radius:14px;background:var(--ls-inset);box-shadow:0 1px 2px rgba(23,43,77,.08)}
+.bq-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 12px}
+.bq-party,.bq-note{grid-column:span 2}
+.bq-f.is-check input,.bq-f.is-check select{border-color:#E9C98E;background:#FFFBF2}
+.bq-f.is-calc input{border-color:var(--accent-line, #C9D9FB);background:#F6F9FF}
+.bq-tag{display:inline-block;margin-left:4px;padding:0 7px;border-radius:999px;font-size:10.5px;font-weight:700;letter-spacing:.03em;
+  background:var(--warn-bg);color:#8A5300;vertical-align:1px}
+.bq-tag.calc{background:var(--brand-bg);color:var(--brand-dark)}
+.bq-total input{font-weight:750;color:var(--ls-navy)}
+.bq-foot{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px}
+.bq-checkline{flex:1 1 300px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.bq-check{font-size:13px;font-weight:600}
+.bq-check.ok{color:var(--ok)}
+.bq-check.bad{color:#8A5300}
+.bq-foot .row-actions{margin-left:auto}
+.bq-text{margin:12px 0 0;max-height:240px;overflow:auto;white-space:pre-wrap;font-size:12px;line-height:1.45;background:var(--ls-inset);
+  border-radius:14px;padding:12px 14px;color:var(--ink-soft)}
+
+/* ledger */
+.bill-tools{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.bill-tools input[type=search]{flex:1 1 260px;min-width:0}
+.bill-table td{vertical-align:middle;font-size:13.5px}
+.bill-table .bt-party b{color:var(--ls-navy);font-weight:650}
+.bill-table .bt-party .muted{font-size:11.5px}
+.bill-table .col-a{white-space:nowrap;width:1%}
+.bill-table tbody tr[data-bill]{cursor:pointer}
+#view-bills .card-head .muted{font-size:13px}
+
+@media (max-width:900px){
+  .bq-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .bq-body{grid-template-columns:1fr}
+  .bq-thumb{width:100%;max-height:200px}
+}
+@media (max-width:560px){
+  .bq{padding:14px}
+  .bq-grid{grid-template-columns:1fr 1fr}
+  .bill-drop{padding:16px}
+  .bill-table th:nth-child(3),.bill-table td:nth-child(3),.bill-table th:nth-child(5),.bill-table td:nth-child(5){display:none}
+}
+@media (prefers-reduced-motion:reduce){ .bq{animation:none} .bq-prog span{transition:none} }
+}
+
+/* PRINT: only the document (2026-11-17). The sidebar, the editor's own header and its action
+   bar are screen chrome; without this they printed above and below the invoice. */
+@media print{
+  .tabs, .side-brand, .navlabel, .nav-pill, .rail-tip, .screen-head, .action-bar, .toast, .modal,
+  .bill-queue{display:none !important}
+  html, body{background:#fff !important}
+}
+
+/* ---- card heads: the heading never wraps word by word, and the picker + button
+   beside it wrap below instead of running past the card's edge (2026-11-20) ---- */
+@media screen{
+  .card-head{flex-wrap:wrap;gap:10px 12px}
+  .card-head h2{white-space:nowrap}
+  .card-head .row-actions{flex-wrap:wrap;min-width:0;max-width:100%}
+  .card-head .inline-select{max-width:100%;min-width:0;flex:1 1 200px}
+}
+
+
+/* =========================================================
+   MONEY — the financial assistant screen (2026-11-20)
+   ========================================================= */
+@media screen{
+  .money-screen{display:flex;flex-direction:column;gap:16px}
+  .money-fy{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-soft)}
+  .money-fy .inline-select{min-width:150px}
+  .money-two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+  .money-two > .card{margin:0}
+
+  /* the reminder banner, on Home and on Money */
+  .due-banner{display:flex;align-items:center;gap:14px;padding:14px 18px;border-radius:20px;
+    background:var(--ls-inset);color:var(--ls-navy);margin:0 0 4px}
+  .due-banner.is-late{background:var(--danger-bg)}
+  .due-ico{flex:none;width:36px;height:36px;border-radius:50%;display:grid;place-items:center;font-weight:800;
+    background:var(--ls-navy);color:#fff;font-size:16px}
+  .due-banner.is-late .due-ico{background:var(--danger)}
+  .due-t{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+  .due-t b{font-size:14.5px}
+  .due-t small{font-size:12.5px;color:var(--ink-soft)}
+  .due-banner .btn{flex:none}
+
+  .pay-settings{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:12px;
+    background:var(--ls-inset);border-radius:16px;padding:12px 14px;margin:0 0 14px}
+  .recv-table td,.pay-table td,.gst-table td{vertical-align:middle}
+  .gst-table tr.gst-total td{background:var(--ls-inset)}
+  .pay-table .col-a,.recv-table .col-a{white-space:nowrap}
+
+  /* where the money goes */
+  .exp-bars{display:flex;flex-direction:column;gap:12px}
+  .exp-k{display:flex;justify-content:space-between;gap:10px;font-size:13.5px;margin-bottom:5px}
+  .exp-k b{font-variant-numeric:tabular-nums}
+  .exp-k small{color:var(--ink-faint);font-weight:600;margin-left:4px}
+  .exp-bar{height:10px;border-radius:99px;background:var(--ls-inset);overflow:hidden}
+  .exp-bar span{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#E8A33D,#F2C26B);
+    transition:width .6s var(--ls-ease)}
+
+  /* WhatsApp green */
+  .btn.btn-wa{border-color:#1FA855;color:#128C4A}
+  .btn.btn-wa:not(:disabled):hover{background:#1FA855;border-color:#1FA855;color:#fff}
+
+  /* the payments dialog */
+  .pay-list{margin:0 0 12px}
+  .pay-mini td{padding:8px 10px}
+  .pay-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}
+  .pay-actions{justify-content:flex-end;margin-top:14px;gap:8px}
+
+  /* the statement */
+  .modal-box.modal-wide{width:min(820px,100%)}
+  .stmt-body{background:#fff;border:1px solid #E3E9F2;border-radius:14px;padding:18px;margin-top:10px}
+  .stmt-h{display:flex;justify-content:space-between;gap:12px;border-bottom:2px solid var(--ls-navy);padding-bottom:8px;margin-bottom:10px;font-size:13px}
+  .stmt-co{font-size:17px;color:var(--ls-navy)}
+  .stmt-r{text-align:right}
+  .stmt-to{margin:6px 0 12px;font-size:13px}
+  .stmt-to small{display:block;color:var(--ink-faint)}
+  .stmt-to b{font-size:14.5px}
+  .stmt-t{width:100%;border-collapse:collapse;font-size:12.5px}
+  .stmt-t th,.stmt-t td{border:1px solid #D5DEEA;padding:6px 8px;text-align:left}
+  .stmt-t th{background:var(--ls-inset)}
+  .stmt-t .n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .stmt-t tfoot td{background:#F6F8FB}
+  .stmt-bank{font-family:inherit;font-size:12.5px;margin:12px 0 0;white-space:pre-wrap}
+
+  /* the editor's action bar now holds up to five buttons */
+  #editorActions{flex-wrap:wrap}
+}
+@media screen and (max-width:900px){
+  .money-two{grid-template-columns:minmax(0,1fr)}
+}
+@media screen and (max-width:700px){
+  .pay-settings,.pay-form{grid-template-columns:minmax(0,1fr)}
+  .due-banner{flex-wrap:wrap}
+  .money-fy{width:100%}
+  .money-fy .inline-select{flex:1}
+  #editorActions .btn{flex:1 1 40%}
+}
+@media print{
+  .due-banner{display:none !important}
+}

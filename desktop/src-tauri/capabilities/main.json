@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The least the window needs. The application is a plain HTML/CSS/JS page that talks to nothing outside itself: no filesystem plugin is exposed to the page, no shell, no http, no process. The only native things it can reach are the three commands in main.rs, and each of those opens a dialog the user has to answer before a single byte is read or written.",
+  "windows": ["main", "*"],
+  "permissions": [
+    "core:default"
+  ]
+}

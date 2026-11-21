@@ -1,0 +1,1254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- viewport-fit=cover is what makes env(safe-area-inset-*) report anything other than 0.
+     Without it the insets are always 0px and the app draws under the camera and the status
+     bar, which is exactly what it was doing. It is required for the safe-area handling in
+     ui.css to work at all, so the two belong together and neither is useful alone. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SSV Quotation &amp; Invoice Builder</title>
+<link rel="stylesheet" href="assets/ui.css">
+<link rel="stylesheet" href="assets/document.css">
+</head>
+<body>
+
+<!-- ============ APP CHROME (not printed) ============ -->
+<div class="app" id="app">
+
+  <!-- ============================================================
+       THE APP BAR
+
+       What was here before: six tabs and four large action buttons, all competing for the
+       same strip. At 390px the last two tabs were pushed off the screen entirely, and the
+       four actions (New / Preview / Save / PDF) belonged to the document being edited
+       rather than to the application, so they shouted from every screen including the price
+       list. They now live where they apply: on the editor itself.
+
+       What is left here is identity and one primary action.
+       ============================================================ -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-text">SSV Engineering Works</span>
+    </div>
+    <!-- The one action that belongs to the whole application rather than to a screen. -->
+    <div class="topbar-hello" aria-hidden="true"><b>Welcome back</b><small>Quotations, challans, proformas and GST invoices</small></div>
+    <button class="btn btn-primary btn-new" id="btnNewQuote">
+      <span class="btn-new-plus" aria-hidden="true">+</span>
+      <span class="btn-new-label">New document</span>
+    </button>
+  </header>
+
+  <!-- ============================================================
+       NAVIGATION  —  and the router
+
+       #tabs is BOTH: it is the visible navigation and it is the only way anything in the
+       application changes screen. Every button carries data-view, showView() reads it, and
+       the click handler in app.js is bound to this one element.
+
+       Five destinations are primary and appear in the bar:
+           Home · Documents · Customers · Products · More
+       Two are secondary — the document editor and the archive import. They are reached the
+       way a person actually reaches them (the New button, tapping a document, More → Data)
+       rather than from a permanent tab, but they stay here because they ARE destinations and
+       this element is the router. data-primary="no" keeps them out of the bar; it does not
+       make them any less real, and app.js and the test suites drive them exactly as before.
+       ============================================================ -->
+  <nav class="tabs" id="tabs" aria-label="Main">
+    <!-- Sidebar identity (desktop only; the phone shows the brand in the top bar instead).
+         Not a .tab, so the router's click handler ignores it. -->
+    <div class="side-brand">
+      <span class="side-mark" aria-hidden="true"></span>
+      <span class="side-brand-t" aria-hidden="true"><b>SSV Engineering Works</b><small>Quotations &amp; Invoices</small></span>
+      <!-- Collapses the sidebar to an icon rail (desktop). Not a .tab, so the router ignores it;
+           the behaviour is the "sidebar rail" block at the end of app.js. -->
+      <button type="button" class="side-toggle" id="sideToggle" aria-label="Collapse menu" title="Collapse menu" aria-expanded="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m11 17-5-5 5-5M18 17l-5-5 5-5"/></svg></button>
+    </div>
+    <div class="navlabel" aria-hidden="true">Workspace</div>
+    <button class="tab" data-view="home">
+      <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span><span class="tab-label">Home</span>
+    </button>
+    <button class="tab" data-view="history">
+      <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg></span><span class="tab-label">Documents</span>
+    </button>
+    <button class="tab" data-view="bills">
+      <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/></svg></span><span class="tab-label">Bills</span>
+    </button>
+    <button class="tab" data-view="money">
+      <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="13" rx="2.5"/><path d="M2.5 10h19M16 14.5h2.5"/><path d="M6 6V4.5A1.5 1.5 0 0 1 7.5 3h9A1.5 1.5 0 0 1 18 4.5V6"/></svg></span><span class="tab-label">Money</span>
+    </button>
+    <button class="tab" data-view="customers">
+      <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/></svg></span><span class="tab-label">Customers</span>
+    </button>
+    <button class="tab" data-view="items">
+      <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></svg></span><span class="tab-label">Products</span>
+    </button>
+    <button class="tab" data-view="settings">
+      <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></span><span class="tab-label">More</span>
+    </button>
+    <button class="tab" data-view="editor" data-primary="no">Document</button>
+    <button class="tab" data-view="import" data-primary="no">Import</button>
+  </nav>
+
+  <!-- Shown only if the browser refuses to store anything — which is what iOS Safari
+       does with a file opened from the Files app, and what any browser does in private
+       mode. Without this the work simply vanishes on close with no explanation. -->
+  <div class="nostore" id="storageWarning" hidden>
+    <div class="nostore-text">
+      <b>This browser is not saving your work.</b>
+      Everything you type will be lost when this page closes. Take a backup before you finish,
+      and load it again next time.
+    </div>
+    <button class="btn btn-small" id="btnStorageBackup">Backup now</button>
+  </div>
+
+  <!-- Which form to start on. Shown by New; the four entries are generated from the
+       template registry in app.js so a new template appears here automatically. -->
+  <div class="modal" id="newDocDialog" hidden>
+    <div class="modal-box">
+      <div class="modal-head">
+        <h2>Create new document</h2>
+        <button class="icon-btn" id="newDocClose" title="Close">×</button>
+      </div>
+      <p class="modal-sub">Each one is a different printed form, not just a different heading.</p>
+      <div class="newdoc-grid" id="newDocChoices"></div>
+    </div>
+  </div>
+
+  <!-- ---------------- PRODUCT DETAILS ----------------
+       One product: what it is, what it is sold by, what it last went out at, and every
+       distinct rate it has ever gone out at. The fields are the record's own fields and
+       save as they are typed, through the same path the price list always used. -->
+  <div class="modal" id="prodDialog" hidden>
+    <div class="modal-box prod-box" tabindex="-1" role="dialog" aria-modal="true"
+         aria-labelledby="prodTitle">
+      <div class="modal-head">
+        <h2 id="prodTitle">Product</h2>
+        <button class="icon-btn" id="prodClose" title="Close" aria-label="Close">×</button>
+      </div>
+      <p class="modal-sub" id="prodSub"></p>
+
+      <div class="prod-fields" id="prodFields">
+        <label class="field span-2"><span>Description</span>
+          <input data-f="description" placeholder="HR PLATE"></label>
+        <label class="field"><span>HSN/SAC</span>
+          <input data-f="hsn" placeholder="Not recorded"></label>
+        <label class="field"><span>Unit</span>
+          <input data-f="unit" placeholder="Not recorded"></label>
+        <label class="field"><span>Price list rate</span>
+          <input type="number" step="any" min="0" data-f="unitPrice" placeholder="No rate"></label>
+        <label class="field checkline"><input type="checkbox" data-f="taxable">
+          <span>GST applies to this product</span></label>
+      </div>
+      <p class="hint" id="prodRateNote" hidden></p>
+
+      <div class="prod-rates" id="prodRates"></div>
+
+      <div class="row-actions prod-actions">
+        <button class="btn btn-primary" id="prodUse">Add to the document</button>
+        <button class="btn btn-danger-ghost" id="prodDelete">Delete…</button>
+      </div>
+    </div>
+  </div>
+
+  <main class="main">
+
+    <!-- ---------------- EDITOR ---------------- -->
+    <!-- ---------------- HOME ----------------
+         The shell reserves the screen and the navigation slot; the dashboard itself is the
+         next step. Until then this is not left blank — the actions a person opens the app
+         to perform are here, so nothing is unreachable at any point. -->
+    <section class="view" id="view-home" hidden>
+      <!-- HOME as a dashboard (2026-11-14, LedgerSight overview look): KPI tiles, monthly
+           billing, documents by type, top customers, plus the actions that were here before
+           (new document, continue draft, find, recent). Figures: renderHomeSummary() and
+           renderHomeCharts() in app.js. Only SAVED documents count towards money. -->
+      <div class="screen home-dash">
+
+        <div class="dash-head">
+          <div class="dash-titles">
+            <h1 class="dash-title">Overview</h1>
+            <p class="dash-sub" id="dashSub"></p>
+          </div>
+          <!-- A form, so the phone keyboard shows a search key and Enter has a defined
+               meaning: the first button. The text is handed to the screen that already
+               searches that kind of record. -->
+          <form class="home-find" id="homeFind" autocomplete="off">
+            <label class="sr-only" for="homeSearch">Search customers and products</label>
+            <input type="search" id="homeSearch" enterkeyhint="search" placeholder="Find a customer or a product…">
+            <div class="home-find-go">
+              <button type="submit" class="btn btn-find" data-find="customers">Customer</button>
+              <button type="button" class="btn btn-find" data-find="items">Product</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Only when a started document has not been saved. Built by renderHome(). -->
+        <div class="card home-draft" id="homeDraft" hidden></div>
+        <div class="due-banner" id="homeDue" hidden></div>
+
+        <div class="kw-row" id="homeKpis"></div>
+
+        <div class="dash-grid">
+          <div class="card dash-flow">
+            <div class="card-head">
+              <h2>Monthly billing</h2>
+              <span class="dash-legend"><i class="lg-inv"></i>Invoiced <i class="lg-qtn"></i>Quoted</span>
+            </div>
+            <p class="ch-sub" id="chartMonthlySub"></p>
+            <div class="cap-chart" id="chartMonthly"></div>
+          </div>
+
+          <div class="card dash-new">
+            <div class="card-head"><h2>New document</h2></div>
+            <div class="home-actions" id="homeActions"></div>
+          </div>
+
+          <div class="card dash-types">
+            <div class="card-head"><h2>Documents this year</h2></div>
+            <div class="donut-wrap" id="chartTypes"></div>
+          </div>
+
+          <div class="card dash-top">
+            <div class="card-head"><h2>Top customers</h2></div>
+            <p class="ch-sub">Invoiced this financial year</p>
+            <div class="top-cust" id="homeTopCust"></div>
+          </div>
+
+          <div class="card dash-recent">
+            <div class="card-head">
+              <h2>Recent documents</h2>
+              <button type="button" class="btn btn-small" id="homeAllDocs">All documents</button>
+            </div>
+            <div class="home-docs" id="homeRecent"></div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ---------------- DOCUMENT EDITOR ---------------- -->
+    <section class="view" id="view-editor">
+
+      <!-- The editor is a screen you ENTER, not a tab you sit on: it gets its own header
+           with a way back and the name of what you are working on, and its actions sit in a
+           bar at the bottom where a thumb reaches them. -->
+      <div class="screen-head">
+        <button class="icon-btn screen-back" id="btnEditorBack" aria-label="Back to documents">
+          <span aria-hidden="true">‹</span>
+        </button>
+        <div class="screen-title">
+          <h1 id="editorTitle">Document</h1>
+          <span class="screen-sub" id="editorSubtitle"></span>
+        </div>
+      </div>
+
+      <div class="split">
+
+        <div class="pane pane-form">
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Document details</h2>
+              <span class="pill" id="quoteStatusPill">Draft</span>
+            </div>
+            <!-- Which of the four real SSV forms this document is printed on. The
+                 layout drives the structure; the heading below is only wording. -->
+            <!-- Only for documents read out of the archive: where this one came from
+                 and anything about it that did not add up. Hidden otherwise. -->
+            <div class="doc-source" id="docSource" hidden></div>
+
+            <div class="layout-strip" id="layoutStrip"></div>
+
+            <div class="grid grid-3">
+              <label class="field">
+                <span>Heading printed on the page</span>
+                <select id="q_docType">
+                  <option value="QUOTATION">QUOTATION</option>
+                  <option value="PROFORMA INVOICE">PROFORMA INVOICE</option>
+                  <option value="INVOICE">INVOICE</option>
+                  <option value="ESTIMATE">ESTIMATE</option>
+                  <option value="DELIVERY CHALLAN">DELIVERY CHALLAN</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Number</span>
+                <input type="text" id="q_number" placeholder="auto">
+                <!-- A draft has always SHOWN its number without taking it — the counter
+                     moves on the first save and nowhere else. This says so, because a
+                     number sitting in the field otherwise looks issued. -->
+                <span class="hint number-note" id="numberNote" hidden></span>
+              </label>
+              <label class="field">
+                <span>Date</span>
+                <input type="date" id="q_date">
+              </label>
+              <label class="field" data-layouts="A B">
+                <span>Work type <small>(box under the date)</small></span>
+                <input type="text" id="q_category" placeholder="e.g. BOILER SERVICE">
+              </label>
+              <label class="field" data-layouts="A B C C2">
+                <span>Valid until <small>(blank = hide)</small></span>
+                <input type="date" id="q_validUntil">
+              </label>
+              <!-- layout B only: the TRANSFER box beside the challan number -->
+              <label class="field" data-layouts="B">
+                <span>Transfer <small>(box above the number)</small></span>
+                <input type="text" id="q_transfer" placeholder="TRANSFER">
+              </label>
+              <!-- layouts C and C2: the project band above the item table -->
+              <label class="field span-2" data-layouts="C C2">
+                <span>Project title <small>— printed above the table</small></span>
+                <input type="text" id="q_projectTitle" placeholder="e.g. 6-TONE BOILER ERECTION">
+              </label>
+              <label class="field">
+                <span>Status <small>(your own tracking)</small></span>
+                <select id="q_status">
+                  <option value="draft">Draft</option>
+                  <!-- Historical: this document was issued, but not by this app. Set on
+                       imported invoices and delivery challans so the app never claims
+                       to have created them. -->
+                  <option value="issued">Issued (historical)</option>
+                  <option value="sent">Sent</option>
+                  <option value="accepted">Accepted</option>
+                  <option value="rejected">Rejected</option>
+                  <option value="expired">Expired</option>
+                </select>
+              </label>
+              <label class="field span-3">
+                <span>Reference <small>(blank = hide)</small></span>
+                <input type="text" id="q_reference" placeholder="e.g. your PO / enquiry no.">
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Billing address</h2>
+              <div class="row-actions">
+                <select id="q_customerPicker" class="inline-select">
+                  <option value="">— pick a saved customer —</option>
+                </select>
+                <button class="btn btn-small" id="btnSaveCustomer">Save as customer</button>
+              </div>
+            </div>
+            <div class="grid grid-2">
+              <label class="field span-2">
+                <span>Customer name</span>
+                <input type="text" id="c_name" placeholder="Customer name">
+              </label>
+              <label class="field span-2">
+                <span>Address <small>(one line per line)</small></span>
+                <textarea id="c_address" rows="3" placeholder="Poosala (V),&#10;Sulthanabad (M),&#10;Peddapalli (D),"></textarea>
+              </label>
+              <label class="field"><span>Pin</span><input type="text" id="c_pin" placeholder="505 185"></label>
+              <label class="field"><span>State</span><input type="text" id="c_state" placeholder="Telangana"></label>
+              <label class="field"><span>Cell</span><input type="text" id="c_phone" placeholder="92480 99907"></label>
+              <label class="field"><span>GSTIN</span><input type="text" id="c_gstin" placeholder="36ABCDE1234F1Z5"></label>
+              <label class="field"><span>Contact person <small>(optional)</small></span><input type="text" id="c_contact"></label>
+              <label class="field"><span>Email <small>(optional)</small></span><input type="text" id="c_email"></label>
+            </div>
+          </div>
+
+          <!-- only the grid forms print a shipping box -->
+          <div class="card" data-layouts="A B">
+            <div class="card-head">
+              <h2>Shipping address</h2>
+              <label class="field checkline" style="margin-left:auto">
+                <input type="checkbox" id="sh_same" checked>
+                <span>Same as billing</span>
+              </label>
+            </div>
+            <div class="grid grid-2" id="shipFields">
+              <label class="field span-2"><span>Name</span><input type="text" id="sh_name"></label>
+              <label class="field span-2"><span>Address</span><textarea id="sh_address" rows="3"></textarea></label>
+              <label class="field"><span>Pin</span><input type="text" id="sh_pin"></label>
+              <label class="field"><span>State</span><input type="text" id="sh_state"></label>
+              <label class="field"><span>Cell</span><input type="text" id="sh_phone"></label>
+              <label class="field"><span>GSTIN</span><input type="text" id="sh_gstin"></label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Items / work</h2>
+              <div class="row-actions">
+                <select id="itemPicker" class="inline-select">
+                  <option value="">— add from price list —</option>
+                </select>
+                <button class="btn btn-small" id="btnAddLine">+ Blank line</button>
+                <!-- layout C groups its table with bands like NON-IBR FLANGES -->
+                <button class="btn btn-small" id="btnAddSection" data-layouts="C" title="A heading band across the item table, e.g. NON-IBR FLANGES">+ Section heading</button>
+                <button class="btn btn-small" id="btnClearEmpty" title="Delete rows with no description and nothing to charge">Clear blank rows</button>
+              </div>
+            </div>
+
+            <div class="lines-wrap">
+              <table class="lines" id="linesTable">
+                <thead>
+                  <tr>
+                    <th class="col-h">#</th>
+                    <th>Description of work</th>
+                    <th class="col-hsn" data-layouts="A B C2">HSN/SAC</th>
+                    <th class="col-n" data-layouts="A B">Quantity</th>
+                    <th class="col-u" data-layouts="A B">Unit</th>
+                    <th class="col-n" data-layouts="A B C C2">Unit price</th>
+                    <th class="col-rx" data-layouts="C">Rate expression</th>
+                    <th class="col-n" data-layouts="A B">Disc %</th>
+                    <th class="col-t" data-layouts="A B C C2">Tax</th>
+                    <th class="col-n">Amount</th>
+                    <th class="col-h"></th>
+                  </tr>
+                </thead>
+                <tbody id="linesBody"></tbody>
+              </table>
+            </div>
+            <p class="hint">Drag the ⠿ handle to reorder. <b>Disc %</b> and <b>Tax</b> only appear on the printed page if you actually use them.</p>
+            <p class="hint" data-layouts="C"><b>Rate expression</b> prints exactly as you type it and works out the amount by
+              multiplying the numbers in it — <code>01 x 1,800 x 40</code> prints as written and gives 72,000.
+              Leave it blank to use a plain unit price instead.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Taxes &amp; total</h2>
+              <div class="row-actions">
+                <select id="t_taxPreset" class="inline-select">
+                  <option value="">— apply a preset —</option>
+                  <option value="cgst_sgst">CGST 9% + SGST 9% (inside Telangana)</option>
+                  <option value="igst">IGST 18% (other state)</option>
+                  <option value="cgst_igst">CGST 9% + IGST 9% (as on your old invoice)</option>
+                  <option value="none">No tax</option>
+                </select>
+              </div>
+            </div>
+            <div class="grid grid-3">
+              <label class="field checkline"><input type="checkbox" id="t_tax1On"><span>Tax row 1</span></label>
+              <label class="field"><span>Label</span><input type="text" id="t_tax1Label" placeholder="CGST"></label>
+              <label class="field"><span>Rate %</span><input type="number" id="t_tax1Rate" step="0.01"></label>
+              <label class="field checkline"><input type="checkbox" id="t_tax2On"><span>Tax row 2</span></label>
+              <label class="field"><span>Label</span><input type="text" id="t_tax2Label" placeholder="SGST"></label>
+              <label class="field"><span>Rate %</span><input type="number" id="t_tax2Rate" step="0.01"></label>
+              <label class="field">
+                <span>Discount <small>(blank = hide)</small></span>
+                <select id="t_discountMode">
+                  <option value="none">No discount</option>
+                  <option value="pct">Percent of net total</option>
+                  <option value="amount">Fixed amount</option>
+                </select>
+              </label>
+              <label class="field"><span>Discount value</span><input type="number" id="t_discountValue" step="0.01" value="0"></label>
+              <label class="field checkline"><input type="checkbox" id="t_roundTotal"><span>Round grand total to whole ₹</span></label>
+            </div>
+            <div class="totals-preview" id="totalsPreview"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>Extra boxes on the page</h2></div>
+            <div class="grid grid-2">
+              <label class="field" data-layouts="A B">
+                <span>Note beside the totals <small>(bold)</small></span>
+                <input type="text" id="q_sideNote" placeholder="BOILER ACCESSORIES">
+              </label>
+              <label class="field" data-layouts="A B">
+                <span>Vehicle number</span>
+                <input type="text" id="q_vehicle" placeholder="TS 03 UB 3700">
+              </label>
+              <label class="field span-2" data-layouts="A B">
+                <span>Quantity beside NET TOTAL <small>(blank = add up every line automatically)</small></span>
+                <input type="text" id="q_qtyTotal" placeholder="e.g. 867.90 Kgs — use this when a line is a charge, not material">
+              </label>
+              <!-- layout C2 prints a NOTE: scope list under the summary table -->
+              <label class="field span-2" data-layouts="C2">
+                <span>NOTE / scope list <small>(blank = hide)</small></span>
+                <textarea id="q_scopeNote" rows="4" placeholder="Customer scope or Armtec Scope&#10;* Insulation&#10;* After Steam Hyder Steam Valves and Steam Pipeline"></textarea>
+              </label>
+              <label class="field span-2" data-layouts="A B C">
+                <span>Notes row <small>(blank = hide)</small></span>
+                <textarea id="q_notes" rows="3"></textarea>
+              </label>
+              <label class="field span-2">
+                <span>Terms &amp; conditions row <small>(blank = hide)</small></span>
+                <textarea id="q_terms" rows="5"></textarea>
+              </label>
+              <div class="row-actions span-2">
+                <button class="btn btn-small" id="btnResetTerms">Load default terms</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="pane pane-preview" id="panePreview">
+          <div class="preview-bar">
+            <span class="preview-what">A4 · <b id="pageCount">1 page</b></span>
+            <div class="zoom">
+              <button class="btn btn-tiny" data-zoom="-" aria-label="Zoom out">−</button>
+              <span id="zoomLabel">75%</span>
+              <button class="btn btn-tiny" data-zoom="+" aria-label="Zoom in">+</button>
+            </div>
+            <!-- Moved here from the app bar. Printing acts on the page you are looking at,
+                 so it belongs beside the page and not in a strip of four buttons at the top
+                 of every screen in the application. -->
+            <button class="btn btn-accent btn-small" id="btnPrint">PDF / Print</button>
+          </div>
+          <div class="preview-scroll" id="previewScroll">
+            <div class="paper-shadow" id="paperShadow">
+              <div id="sheet" class="sheet"></div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- The editor's own actions, at the bottom, above the navigation. Two of them, not
+           four: look at it, or keep it. Printing lives with the preview; starting a new
+           document lives in the app bar. -->
+      <div class="action-bar" id="editorActions">
+        <!-- phone only: on a wide screen the A4 page is already beside the form, so a
+             button to reveal it would do nothing -->
+        <button class="btn btn-lg btn-ghost btn-phone-only" id="btnTogglePreview">Preview</button>
+        <button class="btn btn-lg" id="btnMakeInvoice" hidden>Make GST invoice</button>
+        <button class="btn btn-lg" id="btnPayments" hidden>Payments</button>
+        <button class="btn btn-lg btn-wa" id="btnWhatsApp" hidden>WhatsApp</button>
+        <button class="btn btn-lg btn-primary" id="btnSaveQuote">Save</button>
+      </div>
+    </section>
+
+    <!-- ---------------- DOCUMENTS ----------------
+         A list, not a database dump. One row per document at every width: a table on a wide
+         screen, the same rows laid out as cards on a phone (see ui.css — the markup does not
+         change, only the placement), so "one document is one <tr>" stays true everywhere.
+
+         The type filter is a row of chips. #histType below is still the one place the filter
+         is READ from — the chips only set it — because that select is what the renderer and
+         the existing suites both drive. It is hidden rather than removed for that reason. -->
+    <section class="view" id="view-history" hidden>
+      <div class="screen">
+
+        <div class="list-head">
+          <h1>Documents</h1>
+          <div class="hist-summary" id="histStats"></div>
+        </div>
+
+        <div class="list-tools">
+          <input type="search" id="histSearch" class="list-search" enterkeyhint="search"
+                 placeholder="Number, customer, GSTIN, phone, work…"
+                 aria-label="Search documents">
+
+          <!-- The five types and the way to the rest of the filters share one wrapping
+               strip. A 363px screen needs two rows for five type names, and giving the
+               disclosure a row of its own cost 52px of document list for one button; here it
+               simply follows Proforma on the row that already exists. #btnHistMore is drawn
+               by renderHistTypeChips() so that it sits at the end of that flow. -->
+          <div class="chips" id="histTypeChips" role="group" aria-label="Filter documents"></div>
+
+          <div class="list-more" id="histMoreFilters" hidden>
+            <label class="field-inline">
+              <span>Sort</span>
+              <select id="histSort" class="inline-select">
+                <option value="updated">Recently updated</option>
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="amount">Largest amount</option>
+              </select>
+            </label>
+            <label class="field-inline">
+              <span>Status</span>
+              <select id="histStatus" class="inline-select">
+                <option value="">Any status</option>
+                <option value="draft">Draft</option>
+                <option value="issued">Issued</option>
+                <option value="sent">Sent</option>
+                <option value="accepted">Accepted</option>
+                <option value="rejected">Rejected</option>
+                <option value="expired">Expired</option>
+              </select>
+            </label>
+            <label class="field-inline">
+              <span>Source</span>
+              <select id="histSource" class="inline-select">
+                <option value="">Anywhere</option>
+                <option value="imported">Imported</option>
+                <option value="created">Created here</option>
+                <option value="review">Needs review</option>
+              </select>
+            </label>
+          </div>
+
+          <!-- what is currently narrowing the list, and the one way to undo all of it -->
+          <div class="list-active" id="histActive"></div>
+
+          <!-- Read by renderHistory() and set by the chips. Hidden, never removed. -->
+          <select id="histType" hidden aria-hidden="true" tabindex="-1">
+            <option value="">All types</option>
+            <option value="invoice">Invoices</option>
+            <option value="quotation">Quotations</option>
+            <option value="delivery_challan">Delivery challans</option>
+            <option value="proforma_invoice">Proforma invoices</option>
+          </select>
+        </div>
+
+        <table class="grid-table list-table" id="histTable">
+          <thead>
+            <tr>
+              <th>Document</th><th>Customer</th><th>Type</th><th>Date</th>
+              <th class="col-n">Amount</th><th>Status</th><th class="col-a"><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody id="histBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ---------------- PRODUCTS ----------------
+         The price list is the product master: what a thing is called, what it is sold by,
+         what it last went out at, and what it went out at before that. One <tr> per
+         product — a table on a wide screen, the same row as a card on a phone. Editing
+         happens in #prodDialog, so there is one place where a product is changed and one
+         place where the learning behaviour is preserved. -->
+    <!-- ---------------- BILLS & RECEIPTS (2026-11-17) ----------------
+         Upload purchase bills, sales bills and cash receipts; the app reads the figures
+         (offline: pdf.js for PDFs, Tesseract.js for photos), you check them, and the
+         ledger adds them up. Images are never kept. Logic: "Bills & receipts" in app.js. -->
+    <section class="view" id="view-bills" hidden>
+      <div class="screen bills-screen">
+        <div class="dash-head">
+          <div class="dash-titles">
+            <h1 class="dash-title">Bills &amp; receipts</h1>
+            <p class="dash-sub" id="billsSub"></p>
+          </div>
+          <div class="chips" id="billPeriod" role="group" aria-label="Period">
+            <button type="button" class="chip" data-period="month" aria-pressed="false">This month</button>
+            <button type="button" class="chip on" data-period="fy" aria-pressed="true">This year</button>
+            <button type="button" class="chip" data-period="all" aria-pressed="false">All</button>
+          </div>
+        </div>
+
+        <div class="kw-row" id="billKpis"></div>
+
+        <div class="card bill-upload">
+          <input type="file" id="billFile" accept="application/pdf,image/*" multiple hidden>
+          <input type="file" id="billCamera" accept="image/*" capture="environment" hidden>
+          <div class="bill-drop" id="billDrop" role="button" tabindex="0" aria-label="Upload bills">
+            <span class="bill-drop-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7 9l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></span>
+            <div class="bill-drop-t">
+              <b>Drop bills here, or choose files</b>
+              <small>PDF invoices, photos of bills and cash receipts. Several at once is fine. The images are read and then
+                discarded — only the figures are kept.</small>
+            </div>
+            <div class="row-actions wrap">
+              <button type="button" class="btn btn-primary" id="btnBillUpload">Upload bills</button>
+              <button type="button" class="btn btn-phone-only" id="btnBillCamera">Take a photo</button>
+              <button type="button" class="btn" id="btnBillHand">Add by hand</button>
+            </div>
+          </div>
+          <p class="hint" id="billReaderNote" hidden></p>
+        </div>
+
+        <!-- readings waiting to be checked -->
+        <div class="bill-queue" id="billQueue" hidden></div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Sales and purchases by month</h2>
+            <span class="dash-legend"><i class="lg-inv"></i>Sales <i class="lg-pur"></i>Purchases</span>
+          </div>
+          <div class="cap-chart" id="billChart"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Ledger</h2><span class="muted" id="billCount"></span>
+            <div class="row-actions"><button type="button" class="btn btn-small" id="btnBillCsv">Export for accountant (.csv)</button></div>
+          </div>
+          <div class="bill-tools">
+            <input type="search" id="billSearch" placeholder="Party, GSTIN, bill no.…" aria-label="Search bills">
+            <select id="billKind" class="inline-select" aria-label="Type"><option value="">Sales &amp; purchases</option><option value="purchase">Purchases</option><option value="sale">Sales</option></select>
+            <select id="billMode" class="inline-select" aria-label="Paid by"><option value="">Any payment</option><option value="cash">Cash</option><option value="bank">Bank / UPI</option><option value="credit">Credit (unpaid)</option></select>
+          </div>
+          <div class="lines-wrap">
+            <table class="grid-table bill-table">
+              <thead><tr><th>Date</th><th>Party</th><th>Bill no.</th><th>Type</th><th>Paid by</th><th class="col-n">GST</th><th class="col-n">Total</th><th class="col-a"></th></tr></thead>
+              <tbody id="billBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------------- MONEY ----------------
+         The financial assistant: who owes what, profit, GST to pay, where the money goes,
+         and the year-end files for the accountant. Everything here is worked out from the
+         documents and the bills already saved; nothing is typed twice. -->
+    <section class="view" id="view-money" hidden>
+      <div class="screen money-screen">
+        <div class="dash-head">
+          <div class="dash-titles">
+            <h1 class="dash-title">Money</h1>
+            <p class="dash-sub" id="moneySub"></p>
+          </div>
+          <label class="field-inline money-fy"><span>Financial year</span>
+            <select id="moneyFy" class="inline-select" aria-label="Financial year"></select></label>
+        </div>
+
+        <div class="due-banner" id="moneyDue" hidden></div>
+        <div class="kw-row" id="moneyKpis"></div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Who owes you</h2><span class="muted" id="recvCount"></span>
+            <div class="row-actions"><button type="button" class="btn btn-small" id="btnPaySettings">Payment settings</button></div>
+          </div>
+          <div class="pay-settings" id="paySettings" hidden>
+            <label class="field"><span>Track payments from <small>— invoices before this date count as settled</small></span>
+              <input type="date" id="payTrackFrom"></label>
+            <label class="field"><span>Payment due after <small>(days)</small></span>
+              <input type="number" id="payCreditDays" min="0" step="1" inputmode="numeric"></label>
+          </div>
+          <div class="lines-wrap">
+            <table class="grid-table recv-table">
+              <thead><tr><th>Customer</th><th class="col-n">Invoices</th><th class="col-n">Billed</th><th class="col-n">Received</th><th class="col-n">Pending</th><th>Oldest due</th><th class="col-a"></th></tr></thead>
+              <tbody id="recvBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Invoices and payments</h2><span class="muted" id="payCount"></span>
+            <div class="row-actions">
+              <select id="payFilter" class="inline-select" aria-label="Show">
+                <option value="open">Not fully paid</option><option value="overdue">Overdue</option>
+                <option value="paid">Paid</option><option value="">All invoices</option></select>
+            </div>
+          </div>
+          <div class="lines-wrap">
+            <table class="grid-table pay-table">
+              <thead><tr><th>Date</th><th>Invoice</th><th>Customer</th><th class="col-n">Total</th><th class="col-n">Received</th><th class="col-n">Balance</th><th>Status</th><th class="col-a"></th></tr></thead>
+              <tbody id="payBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Profit by month</h2>
+            <span class="dash-legend"><i class="lg-inv"></i>Sales <i class="lg-pur"></i>Costs</span>
+          </div>
+          <p class="hint">Before GST. Sales are your invoices and sale bills; costs are your purchase bills and expenses.</p>
+          <div class="cap-chart" id="profitChart"></div>
+        </div>
+
+        <div class="money-two">
+          <div class="card">
+            <div class="card-head"><h2>Where the money goes</h2><span class="muted" id="expTotal"></span></div>
+            <div id="expBars" class="exp-bars"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Year-end files for your CA</h2></div>
+            <p class="hint">One workbook with every sheet, or each register on its own.</p>
+            <div class="row-actions wrap">
+              <button type="button" class="btn btn-primary" id="btnYearBook">Year workbook (Excel)</button>
+              <button type="button" class="btn btn-small" id="btnCsvSales">Sales register (.csv)</button>
+              <button type="button" class="btn btn-small" id="btnCsvPurch">Purchase register (.csv)</button>
+              <button type="button" class="btn btn-small" id="btnCsvPay">Payments (.csv)</button>
+              <button type="button" class="btn btn-small" id="btnCsvGst">GST summary (.csv)</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>GST summary by month</h2>
+            <span class="muted">for GSTR-1 / GSTR-3B</span>
+          </div>
+          <div class="lines-wrap">
+            <table class="grid-table gst-table">
+              <thead><tr><th>Month</th><th class="col-n">Taxable sales</th><th class="col-n">Output CGST</th><th class="col-n">Output SGST</th><th class="col-n">Output IGST</th><th class="col-n">Input GST</th><th class="col-n">Net GST</th></tr></thead>
+              <tbody id="gstBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-items" hidden>
+      <div class="screen">
+
+        <div class="list-head">
+          <div class="list-head-top">
+            <h1>Products</h1>
+            <button class="btn btn-primary" id="btnAddItem">+ Add product</button>
+          </div>
+          <div class="hist-summary" id="itemStats"></div>
+        </div>
+
+        <div class="list-tools">
+          <input type="search" id="itemSearch" class="list-search" enterkeyhint="search"
+                 placeholder="Name, HSN, size…" aria-label="Search products">
+
+          <!-- the three states worth filtering by, and the way to the rest, in one strip -->
+          <div class="chips" id="itemChips" role="group" aria-label="Filter products"></div>
+
+          <div class="list-more" id="itemMoreFilters" hidden>
+            <label class="field-inline">
+              <span>Sort</span>
+              <select id="itemSort" class="inline-select">
+                <option value="best">Most relevant</option>
+                <option value="name">Name (A–Z)</option>
+                <option value="rate">Highest rate</option>
+                <!-- what this really orders by: every product carries a useCount but not one
+                     of the 447 carries a lastUsed, so the date is the newest learned rate's.
+                     The order is unchanged; the word is now true. -->
+                <option value="used">Recently priced</option>
+              </select>
+            </label>
+            <!-- both built from the products themselves by renderItemFacets(), and hidden
+                 when the data cannot fill them -->
+            <label class="field-inline" id="itemHsnWrap">
+              <span>HSN</span>
+              <select id="itemHsn" class="inline-select"></select>
+            </label>
+            <label class="field-inline" id="itemUnitWrap">
+              <span>Unit</span>
+              <select id="itemUnit" class="inline-select"></select>
+            </label>
+          </div>
+
+          <div class="list-active" id="itemActive"></div>
+
+          <!-- Read by itemMatches() and set by the chips. Hidden, never removed. -->
+          <select id="itemRate" hidden aria-hidden="true" tabindex="-1">
+            <option value="">All</option>
+            <option value="has">Has rate</option>
+            <option value="none">No saved rate</option>
+          </select>
+        </div>
+
+        <table class="grid-table list-table" id="itemsTable">
+          <thead>
+            <tr>
+              <th>Product</th><th>HSN/SAC</th><th>Unit</th>
+              <th class="col-n">Latest rate</th><th>Last used</th>
+              <th class="col-n">Rates</th><th>Status</th>
+              <th class="col-a"><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody id="itemsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ---------------- CUSTOMERS ---------------- -->
+    <section class="view" id="view-customers" hidden>
+      <div class="card">
+        <div class="card-head">
+          <h2>Customers</h2>
+          <div class="row-actions">
+            <input type="search" id="custSearch" placeholder="Search…">
+            <button class="btn btn-small btn-primary" id="btnAddCustomer">+ Add customer</button>
+          </div>
+        </div>
+        <div class="cust-grid" id="custGrid"></div>
+        <p class="hint">The quickest way to add one: fill in the billing address on a document and press <b>Save as customer</b>.</p>
+      </div>
+    </section>
+
+    <!-- ---------------- IMPORT / RECONCILIATION ---------------- -->
+    <section class="view" id="view-import" hidden>
+      <div class="card" id="importBody"></div>
+    </section>
+
+    <!-- ---------------- SETTINGS ---------------- -->
+    <section class="view" id="view-settings" hidden>
+      <div class="settings-cols">
+
+        <div class="card">
+          <div class="card-head"><h2>Letterhead</h2></div>
+          <div class="grid grid-2">
+            <label class="field span-2">
+              <span>Big name lines <small>(one per line)</small></span>
+              <textarea id="s_brandLines" rows="2"></textarea>
+            </label>
+            <label class="field span-2"><span>Legal name <small>(used in text &amp; signature)</small></span><input type="text" id="s_coName"></label>
+            <label class="field span-2"><span>Main address line</span><textarea id="s_coAddress" rows="2"></textarea></label>
+            <label class="field span-2"><span>Branch address line</span><textarea id="s_coBranch" rows="2"></textarea></label>
+            <label class="field"><span>Email line</span><input type="text" id="s_coEmail"></label>
+            <label class="field"><span>Phone line</span><input type="text" id="s_coPhone"></label>
+            <label class="field"><span>GST No.</span><input type="text" id="s_coGst"></label>
+            <label class="field"><span>IEC No.</span><input type="text" id="s_coIec"></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Logo &amp; page</h2></div>
+          <div class="logo-box">
+            <!-- The company logo is built into the app (assets folder, logo.png) and cannot be
+                 changed from here; the preview only shows it. -->
+            <div class="logo-preview logo-fixed" id="logoPreview"><span>No logo</span></div>
+            <div class="logo-actions">
+              <p class="hint" style="margin:0">The SSV logo is built into the app and printed on every document.</p>
+              <label class="field">
+                <span>Height on page (mm) <small>— 18 gives ≈70px wide; max 20</small></span>
+                <input type="number" id="s_logoHeight" min="8" max="20" step="1">
+              </label>
+              <label class="field">
+                <span>Page text size (pt) <small>— 10 is the default</small></span>
+                <input type="number" id="s_docFont" min="7" max="14" step="0.5">
+              </label>
+              <p class="hint">Text size scales the whole document below the letterhead.
+                Bigger text means fewer rows per sheet — the preview bar tells you how many
+                pages you will get.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Page colours</h2></div>
+          <div class="grid grid-3">
+            <label class="field"><span>Big name</span><input type="color" id="s_colBrand"></label>
+            <label class="field"><span>Address lines</span><input type="color" id="s_colAccent"></label>
+            <label class="field"><span>Heading</span><input type="color" id="s_colTitle"></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>“From” box</h2></div>
+          <div class="grid grid-2">
+            <label class="field span-2"><span>Name</span><input type="text" id="s_fromName"></label>
+            <label class="field span-2"><span>Address</span><textarea id="s_fromAddress" rows="3"></textarea></label>
+            <label class="field"><span>Contact person</span><input type="text" id="s_contactPerson"></label>
+            <label class="field"><span>Mobile</span><input type="text" id="s_contactMobile"></label>
+            <label class="field span-2"><span>Email</span><input type="text" id="s_contactEmail"></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Numbering</h2></div>
+          <div class="grid grid-2">
+            <label class="field"><span>Format</span><input type="text" id="s_numFormat" placeholder="{prefix}/{seq}/{fy}"></label>
+            <label class="field"><span>Digits <small>(016 = 3)</small></span><input type="number" id="s_pad" min="1" max="8" step="1"></label>
+            <p class="hint span-2">Prefix and next number are set per document type in
+              <b>Number series</b> below.</p>
+            <label class="field span-2"><span>Default heading <small>(used when a document does not name itself)</small></span><input type="text" id="s_docTitle"></label>
+            <label class="field span-2">
+              <span>New documents <small>— what the New button does</small></span>
+              <select id="s_newDocDefault">
+                <option value="ask">Ask every time</option>
+                <option value="A">Always a GST Invoice</option>
+                <option value="C">Always a Letterhead Quotation</option>
+                <option value="B">Always a Delivery Challan</option>
+                <option value="C2">Always a Proforma Invoice</option>
+              </select>
+            </label>
+            <label class="field span-2">
+              <span>Quotation table heading <small>— layout C, new documents only</small></span>
+              <input type="text" id="s_descHeadingC">
+            </label>
+            <p class="hint span-2">
+              <code>{prefix}</code> <code>{seq}</code> <code>{fy}</code> financial year 26-27 ·
+              <code>{yyyy}</code> <code>{yy}</code> <code>{mm}</code>
+            </p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Number series</h2></div>
+          <!-- One counter per document type. The archive ran invoices and delivery
+               challans off a single SER/ counter, which is why SER/002/26-27 belongs to
+               both an invoice and a challan. Separate counters stop that recurring;
+               imported documents keep the numbers they were issued with. -->
+          <div class="grid grid-3">
+            <label class="field"><span>Invoice prefix</span><input type="text" id="s_ser_invoice_prefix"></label>
+            <label class="field"><span>Next invoice</span><input type="number" id="s_ser_invoice_seq" min="1" step="1"></label>
+            <span></span>
+            <label class="field"><span>Quotation prefix</span><input type="text" id="s_ser_quotation_prefix"></label>
+            <label class="field"><span>Next quotation</span><input type="number" id="s_ser_quotation_seq" min="1" step="1"></label>
+            <span></span>
+            <label class="field"><span>Challan prefix</span><input type="text" id="s_ser_delivery_challan_prefix"></label>
+            <label class="field"><span>Next challan</span><input type="number" id="s_ser_delivery_challan_seq" min="1" step="1"></label>
+            <span></span>
+            <label class="field"><span>Proforma prefix</span><input type="text" id="s_ser_proforma_invoice_prefix"></label>
+            <label class="field"><span>Next proforma</span><input type="number" id="s_ser_proforma_invoice_seq" min="1" step="1"></label>
+            <span></span>
+          </div>
+          <div class="series-preview" id="seriesPreview"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>This device</h2></div>
+          <!-- Every installation gets its own random identifier so that documents made
+               on the PC and on the phone can always be told apart. It is generated here
+               and says nothing whatever about the machine or its owner: no user name,
+               no phone number, no serial number. It is kept with the store rather than
+               with the settings, so a backup restored onto another device does not turn
+               that device into a second copy of this one. -->
+          <div class="grid grid-2">
+            <label class="field">
+              <span>Name for this device <small>— yours to change</small></span>
+              <input type="text" id="s_deviceLabel" placeholder="PC">
+            </label>
+            <p class="hint" id="deviceInfo"></p>
+          </div>
+          <p class="hint" id="deviceNumbering"></p>
+          <p class="migration-note" id="deviceOrigin" hidden></p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Money &amp; tax defaults</h2></div>
+          <div class="grid grid-2">
+            <label class="field"><span>Currency symbol <small>(screen)</small></span><input type="text" id="s_currency"></label>
+            <label class="field"><span>Currency code <small>(page)</small></span><input type="text" id="s_currencyCode"></label>
+            <label class="field">
+              <span>Digit grouping</span>
+              <select id="s_grouping">
+                <option value="indian">Indian — 2,67,728.21</option>
+                <option value="international">International — 267,728.21</option>
+              </select>
+            </label>
+            <label class="field"><span>Valid for (days)</span><input type="number" id="s_validDays" step="1"></label>
+            <label class="field checkline"><input type="checkbox" id="s_tax1On"><span>Tax row 1</span></label>
+            <div class="grid grid-2" style="grid-column:span 1;gap:8px">
+              <input type="text" id="s_tax1Label" placeholder="CGST">
+              <input type="number" id="s_tax1Rate" step="0.01" placeholder="9">
+            </div>
+            <label class="field checkline"><input type="checkbox" id="s_tax2On"><span>Tax row 2</span></label>
+            <div class="grid grid-2" style="grid-column:span 1;gap:8px">
+              <input type="text" id="s_tax2Label" placeholder="SGST">
+              <input type="number" id="s_tax2Rate" step="0.01" placeholder="9">
+            </div>
+            <label class="field checkline span-2"><input type="checkbox" id="s_roundTotal"><span>Round grand total to a whole number</span></label>
+            <label class="field checkline span-2"><input type="checkbox" id="s_showWords"><span>Print the amount in words</span></label>
+            <label class="field"><span>Word for currency</span><input type="text" id="s_wordsCurrency" placeholder="RUPEES"></label>
+            <label class="field"><span>Words ending</span><input type="text" id="s_wordsSuffix" placeholder="ONLY/-"></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Payment details</h2></div>
+          <div class="grid grid-2">
+            <label class="field checkline span-2"><input type="checkbox" id="s_showBank"><span>Show the payment details box</span></label>
+            <label class="field span-2"><span>Bank &amp; branch</span><input type="text" id="s_bankName"></label>
+            <label class="field span-2"><span>A/C holder</span><input type="text" id="s_bankAccName"></label>
+            <label class="field"><span>A/C no.</span><input type="text" id="s_bankAccNo"></label>
+            <label class="field"><span>IFSC</span><input type="text" id="s_bankIfsc"></label>
+            <label class="field span-2"><span>Extra line <small>(optional)</small></span><input type="text" id="s_bankExtra"></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Signature</h2></div>
+          <div class="grid grid-2">
+            <label class="field checkline span-2"><input type="checkbox" id="s_showSign"><span>Show the signature block</span></label>
+            <label class="field span-2"><span>Top line</span><input type="text" id="s_signFor" placeholder="For SSV ENGINEERING WORKS"></label>
+            <label class="field"><span>Title</span><input type="text" id="s_signName" placeholder="Proprietor"></label>
+            <label class="field"><span>Bottom line</span><input type="text" id="s_signRole" placeholder="Authorised Signature"></label>
+            <label class="field span-2"><span>Bottom-right note</span><input type="text" id="s_eoe" placeholder="E.&amp;O.E"></label>
+          </div>
+          <div class="logo-box" style="margin-top:12px">
+            <div class="logo-preview" id="signPreview" style="width:150px;height:70px"><span>No signature</span></div>
+            <div class="logo-actions">
+              <input type="file" id="signFile" accept="image/*" hidden>
+              <button class="btn btn-small" id="btnSignPick">Choose signature image…</button>
+              <button class="btn btn-small btn-danger-ghost" id="btnSignClear">Remove</button>
+              <label class="field">
+                <span>Width on page (mm)</span>
+                <input type="number" id="s_signWidth" min="20" max="70" step="1">
+              </label>
+              <p class="hint">For a sharper one: sign a white sheet, photograph it straight on,
+                crop tight to the ink. Remove the image and a blank space is printed to sign by hand.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Default terms</h2></div>
+          <label class="field"><span>Loaded by the “Load default terms” button</span><textarea id="s_terms" rows="7"></textarea></label>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Backup</h2></div>
+          <p class="hint">Everything is stored in this browser on this PC. Take a backup regularly, and before changing computer.</p>
+          <div class="row-actions wrap">
+            <button class="btn btn-small btn-primary" id="btnExport">Download backup (.json)</button>
+            <button class="btn btn-small" id="btnExportGz">Compressed backup (.json.gz)</button>
+            <button class="btn btn-small" id="btnExportCsv">Export list (.csv)</button>
+            <button class="btn btn-small btn-danger-ghost" id="btnWipe">Erase all data</button>
+          </div>
+          <p class="hint" id="storageInfo"></p>
+          <!-- Shown once after the move from localStorage, and until it is fixed if the
+               move did not verify. Hidden on every ordinary launch. -->
+          <p class="migration-note" id="migrationInfo" hidden></p>
+        </div>
+
+        <!-- Cloud backup (Step 1 of the online version). A copy of the same backup file,
+             kept in Supabase a few seconds after every save. Logic: "Cloud backup" in app.js;
+             permissions: supabase/schema.sql. -->
+        <div class="card" id="cloudCard">
+          <div class="card-head"><h2>Cloud backup</h2><span class="pill draft" id="cloudPill">Off</span></div>
+          <p class="hint">A copy of all your data — the same file as <b>Download backup</b> — is kept online a few
+            seconds after every save. Only the email addresses you have allowed can sign in. Backups are never
+            changed or deleted from the app, and any one of them can be restored.</p>
+
+          <div id="cloudSetup">
+            <div class="grid grid-2">
+              <label class="field"><span>Project URL <small>Supabase → Project Settings → API</small></span>
+                <input id="cloudUrl" type="url" placeholder="https://abcd1234.supabase.co" autocomplete="off" spellcheck="false"></label>
+              <label class="field"><span>anon / public key <small>never the service_role key</small></span>
+                <input id="cloudKey" type="text" placeholder="eyJhbGciOi…" autocomplete="off" spellcheck="false"></label>
+            </div>
+            <div class="row-actions wrap" style="margin-top:12px">
+              <button type="button" class="btn btn-small btn-primary" id="btnCloudSaveCfg">Save project</button>
+            </div>
+          </div>
+
+          <div id="cloudSignIn" hidden>
+            <div class="grid grid-2">
+              <label class="field"><span>Your email</span>
+                <input id="cloudEmail" type="email" placeholder="you@example.com" autocomplete="email"></label>
+              <label class="field"><span>Password</span>
+                <input id="cloudPass" type="password" autocomplete="current-password" placeholder="The password set in Supabase"></label>
+            </div>
+            <div class="row-actions wrap" style="margin-top:12px">
+              <button type="button" class="btn btn-primary" id="btnCloudPass">Sign in</button>
+              <button type="button" class="btn btn-small btn-ghost" id="btnCloudSend">Email me a code instead</button>
+            </div>
+            <div class="grid grid-2" id="cloudCodeRow" hidden style="margin-top:12px">
+              <label class="field"><span>Code from the email</span>
+                <input id="cloudCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code"></label>
+              <div class="field"><span>&nbsp;</span>
+                <button type="button" class="btn btn-primary" id="btnCloudVerify">Sign in</button></div>
+            </div>
+          </div>
+
+          <div id="cloudOn" hidden>
+            <p class="cloud-who">Signed in as <b id="cloudWho"></b></p>
+            <p class="hint" id="cloudStatus"></p>
+            <div class="row-actions wrap">
+              <button type="button" class="btn btn-small btn-primary" id="btnCloudNow">Back up now</button>
+              <button type="button" class="btn btn-small" id="btnCloudList">Show backups</button>
+              <button type="button" class="btn btn-small btn-ghost" id="btnCloudOut">Sign out</button>
+            </div>
+            <div id="cloudList" class="cloud-list" hidden></div>
+          </div>
+        </div>
+
+        <!-- Two ways to take in a backup file, kept deliberately far apart. Merge adds the
+             other device's work to this one. Restore throws this device's work away and
+             puts the file in its place. They used to be one button. -->
+        <div class="card">
+          <div class="card-head"><h2>Bringing work in from another device</h2></div>
+          <p class="hint">The PC and the phone each keep their own copy of the work. Use
+            <b>Add</b> to bring across what was done on the other device — nothing here is
+            deleted, and anything the two disagree about is listed for you rather than
+            decided for you.</p>
+          <input type="file" id="mergeFile" accept="application/json,.json,.gz,application/gzip" hidden>
+          <input type="file" id="importFile" accept="application/json,.json,.gz,application/gzip" hidden>
+          <div class="row-actions wrap">
+            <button class="btn btn-small btn-primary" id="btnMerge">Add work from the other device…</button>
+          </div>
+          <p class="hint" id="mergeInfo"></p>
+          <details class="merge-danger">
+            <summary>Replace everything on this device instead</summary>
+            <p class="hint"><b>WARNING: This replaces all current data on this device.</b>
+              Every document, customer and price on this device is removed and the backup
+              file is put in its place. Use it only when setting up a new device, or when
+              this device's data is wrong and the file is right.</p>
+            <button class="btn btn-small btn-danger-ghost" id="btnImport">Replace all data with a backup file…</button>
+          </details>
+        </div>
+
+        <!-- Only shown when there is something in it. -->
+        <div class="card" id="conflictCard" hidden>
+          <div class="card-head"><h2>Things the two devices disagree about</h2></div>
+          <p class="hint">Nothing here has been changed. Each row shows what this device
+            holds and what the other device sent, so you can decide. Imported historical
+            documents can never be overwritten from here.</p>
+          <div id="conflictList"></div>
+        </div>
+
+      </div>
+    </section>
+
+  </main>
+
+  <!-- What a merge would do, shown before anything is written. Nothing reaches the
+       database until the Add button in here is pressed. -->
+  <!-- ---------------- PAYMENTS FOR ONE INVOICE ---------------- -->
+  <div class="modal" id="payDialog" hidden>
+    <div class="modal-box">
+      <div class="modal-head">
+        <h2 id="payTitle">Payments</h2>
+        <button class="icon-btn" id="payClose" title="Close">×</button>
+      </div>
+      <p class="modal-sub" id="paySub"></p>
+      <div class="pay-list" id="payList"></div>
+      <div class="pay-form">
+        <label class="field"><span>Date</span><input type="date" id="payDate"></label>
+        <label class="field"><span>Amount received</span><input type="number" id="payAmt" step="0.01" min="0" inputmode="decimal"></label>
+        <label class="field"><span>How</span><select id="payMode">
+          <option value="bank">Bank / NEFT</option><option value="upi">UPI</option><option value="cash">Cash</option>
+          <option value="cheque">Cheque</option><option value="tds">TDS deducted</option></select></label>
+        <label class="field"><span>Note <small>(UTR, cheque no.)</small></span><input type="text" id="payNote"></label>
+      </div>
+      <div class="row-actions wrap pay-actions">
+        <button type="button" class="btn" id="payFull">Mark fully paid</button>
+        <button type="button" class="btn btn-wa" id="payRemind">WhatsApp reminder</button>
+        <button type="button" class="btn btn-primary" id="payAdd">Add payment</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ---------------- CUSTOMER STATEMENT ---------------- -->
+  <div class="modal" id="stmtDialog" hidden>
+    <div class="modal-box modal-wide">
+      <div class="modal-head">
+        <h2 id="stmtTitle">Statement</h2>
+        <button class="icon-btn" id="stmtClose" title="Close">×</button>
+      </div>
+      <div class="stmt-body" id="stmtBody"></div>
+      <div class="row-actions wrap pay-actions">
+        <button type="button" class="btn btn-wa" id="stmtWa">WhatsApp summary</button>
+        <button type="button" class="btn btn-primary" id="stmtPrint">Print / PDF</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="mergeDialog" hidden>
+    <div class="modal-box">
+      <div class="modal-head">
+        <h2>Add work from the other device</h2>
+        <button class="icon-btn" id="mergeClose" title="Close">×</button>
+      </div>
+      <p class="modal-sub">Nothing has been changed yet. This is what would happen.</p>
+      <div id="mergePreview"></div>
+      <div class="row-actions wrap">
+        <button class="btn btn-small" id="mergeCancel">Cancel</button>
+        <button class="btn btn-small" id="mergeBackupFirst">Take a backup first</button>
+        <button class="btn btn-small btn-primary" id="mergeGo">Add this work</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <!-- One suggestion list for the whole app, positioned over whichever field is being
+       typed into. It lives here rather than beside each field because the form pane and
+       the line-items table both clip their overflow, which would cut a long list off. -->
+  <div class="ac-panel" id="acPanel" role="listbox" hidden></div>
+</div>
+
+<!-- The SSV archive, read once from E:ssv billsSSV BILLSSSV BILLS and written out
+     as plain data. Loaded before the app so Import can offer it; the app runs perfectly
+     well without this file, it just has nothing to import. -->
+<script src="assets/archive-data.js"></script>
+<!-- The durable store. Loaded before the app because the app opens it at boot. It is
+     the only file that knows the data is in IndexedDB. -->
+<script src="assets/storage.js"></script>
+<!-- The merge rules. Pure: two databases in, a plan out. Loaded before the app so a merge
+     can be worked out and shown to the user before anything is written. -->
+<script src="assets/merge.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

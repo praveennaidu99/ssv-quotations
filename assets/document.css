@@ -1,0 +1,299 @@
+/* =========================================================
+   document.css — THE SSV ENGINEERING WORKS PAGE FORMAT
+
+   This file plus renderDocument() in app.js are the only two
+   places that decide what the printed page looks like.
+
+   Modelled on the existing Word invoice: centred letterhead,
+   then one bordered grid holding billing / shipping / meta,
+   the FROM box, the item table, totals, words, bank details.
+
+   A4 = 210 x 297 mm. Sizes are mm/pt so preview == print.
+
+   TEXT SIZE: everything below the letterhead is sized from
+   --fs (Settings > Page text size), so one number scales the
+   whole document. The letterhead is deliberately NOT scaled —
+   the company name is already near the width limit and would
+   wrap onto two lines.
+   ========================================================= */
+
+.sheet{
+  /* --- these three are overwritten from Settings > Page colours --- */
+  --brand:  #9c1006;      /* the big S S V ENGINEERING WORKS */
+  --accent: #1f4e9c;      /* address / GST / phone lines */
+  --title:  #e8a33d;      /* the INVOICE / QUOTATION heading */
+
+  --fs: 10pt;             /* body text size — set from Settings */
+  --brand-lh: .95;        /* leading of the two name lines; the logo band matches it */
+  --rule: #000;           /* table borders — black, like the original */
+  --bw: 0.25mm;           /* border width */
+  --pad-x: 12mm;
+  --pad-y: 7mm;
+
+  width: 210mm;
+  min-height: 297mm;
+  padding: var(--pad-y) var(--pad-x);
+  background: #fff;
+  color: #000;
+  font-family: "Times New Roman", Times, Georgia, serif;
+  font-size: var(--fs);
+  line-height: 1.25;
+}
+
+/* ---------------- letterhead (fixed size) ----------------
+   The logo is taken out of the flow and overlaid on the left, so the company name
+   and address lines centre on the FULL page width. Laying them out side by side in a
+   flex row instead would centre the text in the space left over beside the logo,
+   which reads as visibly off-centre. */
+.d-head{position:relative;margin-bottom:.5mm}
+
+/* Top-left corner, and vertically centred against the two name lines rather than
+   flush to the top: the band is exactly as tall as the name (70pt of type at the
+   shared leading), and the logo centres inside it. Two consequences worth knowing —
+   the logo can never reach down into the address lines, and its vertical position
+   follows the name automatically if the name size changes. */
+.d-head-logo{
+  /* nudged in from the corner: 1.6mm right (~6px) and 1.3mm down (~5px), so it sits
+     more comfortably against the name. Size and proportions are untouched — only the
+     offset of the band moves, and the band is absolutely positioned so nothing else
+     on the page shifts. */
+  position:absolute;left:1.6mm;top:1.3mm;
+  height:calc(70pt * var(--brand-lh));
+  display:flex;align-items:center;
+}
+/* height comes from Settings as an inline style; width stays automatic so the
+   logo keeps its proportions. max-width is only a runaway guard. */
+.d-head-logo img{display:block;width:auto;max-width:62mm}
+.d-head-mid{text-align:center}
+
+/* Both name lines are the same size. Leading is tight because two lines of 35pt
+   display type need less than single spacing, and it buys back page height. */
+.d-brand{color:var(--brand);font-weight:700;line-height:var(--brand-lh)}
+.d-brand-1{font-size:35pt;letter-spacing:.13em}
+.d-brand-2{font-size:35pt;letter-spacing:.01em}
+.d-brand-n{font-size:20pt;letter-spacing:.04em}   /* 3rd line onwards */
+
+/* 8pt, not 8.5: the branch-address line is the widest thing on the page, and now that
+   the lines are centred on the full width it has to clear the logo on the left.
+   Leading and gaps are kept tight so the billing/shipping grid starts high. */
+.d-hline{color:var(--accent);font-weight:700;font-size:8pt;margin-top:.7mm;line-height:1.25}
+.d-hline.tight{margin-top:.4mm}
+
+.d-title{
+  text-align:center;color:var(--title);font-weight:700;
+  font-size:15pt;line-height:1.1;letter-spacing:.02em;margin:1.2mm 0 .8mm;
+}
+
+/* ---------------- shared grid ---------------- */
+.d-grid{width:100%;border-collapse:collapse;table-layout:fixed}
+.d-grid td{border:var(--bw) solid var(--rule);padding:1.2mm 1.8mm;vertical-align:top}
+.d-grid td.pad0{padding:0}
+.d-grid td.mid{vertical-align:middle}
+.d-grid .c{text-align:center}
+.d-grid .r{text-align:right}
+.d-grid .b{font-weight:700}
+.d-grid .nowrap{white-space:nowrap}
+
+/* the narrow empty first column, as in the original document */
+.d-spacer{width:6mm}
+
+/* ---------------- billing / shipping / meta ---------------- */
+.d-addr-label{font-weight:700;font-size:calc(var(--fs) * 1.1);margin-bottom:1.2mm}
+.d-addr-name{font-weight:700;font-size:calc(var(--fs) * 1.1);line-height:1.2;margin-bottom:1.4mm}
+.d-addr-lines{white-space:pre-line;font-size:calc(var(--fs) * .95);line-height:1.25}
+.d-addr-lines .gst{display:block;margin-top:1.4mm}
+
+/* right-hand stack of small boxes, borderless outside, ruled inside */
+.d-meta{width:100%;border-collapse:collapse;height:100%}
+.d-meta td{border:0;border-bottom:var(--bw) solid var(--rule);padding:1.2mm 1.6mm;text-align:center}
+.d-meta tr:last-child td{border-bottom:0}
+.d-meta .k{font-size:calc(var(--fs) * .85);font-weight:700}
+.d-meta .v{font-size:calc(var(--fs) * .9);line-height:1.25}
+.d-meta .big{font-weight:700;font-size:calc(var(--fs) * .95)}
+
+/* ---------------- FROM box ---------------- */
+.d-from-label{font-weight:700;font-size:var(--fs);margin-bottom:1.2mm}
+.d-from-body{white-space:pre-line;font-size:calc(var(--fs) * .95);line-height:1.35}
+.d-contact{font-size:calc(var(--fs) * .9);line-height:1.5;padding-top:2mm}
+
+/* ---------------- item table ---------------- */
+.d-items{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:-1px}
+.d-items th{
+  border:var(--bw) solid var(--rule);
+  padding:1.6mm 1.4mm;font-weight:700;text-align:center;
+  font-size:calc(var(--fs) * .95);line-height:1.2;
+}
+.d-items th.desc{font-size:calc(var(--fs) * 1.1)}
+.d-items td{
+  border:var(--bw) solid var(--rule);padding:1.5mm 1.6mm;
+  font-size:calc(var(--fs) * .95);vertical-align:middle;
+}
+.d-items tbody tr{page-break-inside:avoid}
+
+.d-items .w-sl{width:11mm}
+.d-items .w-hsn{width:20mm}
+.d-items .w-qty{width:24mm}
+.d-items .w-price{width:24mm}
+.d-items .w-disc{width:14mm}
+.d-items .w-amt{width:28mm}
+
+.d-items td.sl{text-align:center;font-size:calc(var(--fs) * 1.1)}
+.d-items td.desc{text-align:center;white-space:pre-line;line-height:1.3}
+.d-items td.desc.long{text-align:left}
+.d-items td.num{text-align:center;font-variant-numeric:tabular-nums;white-space:nowrap}
+.d-items td.qty{text-align:left;font-variant-numeric:tabular-nums;white-space:nowrap}
+.d-items td.blank{height:6mm}
+
+/* the merged note cell beside the totals */
+.d-sidenote{
+  text-align:center;font-weight:700;font-size:calc(var(--fs) * 1.05);
+  line-height:1.5;vertical-align:middle;
+}
+.d-sidenote .veh{display:block;margin-top:3mm}
+
+/* NET TOTAL cell, split so the item count sits in its own box */
+.d-net{padding:0 !important}
+.d-net .wrap{display:flex;align-items:stretch;min-height:9mm}
+.d-net .k{
+  flex:1;display:flex;align-items:center;justify-content:center;
+  text-align:center;padding:1mm;line-height:1.15;
+}
+.d-net .n{
+  flex:0 0 9mm;display:flex;align-items:center;justify-content:center;
+  border-left:var(--bw) solid var(--rule);font-variant-numeric:tabular-nums;
+}
+
+.d-taxrow{text-align:center;font-size:calc(var(--fs) * 1.1)}
+.d-taxamt{text-align:center;font-size:calc(var(--fs) * 1.1);font-variant-numeric:tabular-nums}
+.d-grandlabel{text-align:center;font-weight:700;font-size:calc(var(--fs) * 1.25)}
+.d-grandamt{
+  text-align:center;font-weight:700;font-size:calc(var(--fs) * 1.25);
+  font-variant-numeric:tabular-nums;
+}
+
+.d-words-label{font-weight:700;font-size:calc(var(--fs) * .8);text-align:center;margin-bottom:1.2mm}
+.d-words{font-size:calc(var(--fs) * .85);font-weight:700;text-align:center;line-height:1.3}
+
+.d-block-label{font-weight:700;font-size:var(--fs);margin-bottom:1mm}
+.d-block-body{white-space:pre-line;font-size:calc(var(--fs) * .95);line-height:1.4}
+.d-bank-line{font-weight:700;font-size:var(--fs);line-height:1.55}
+
+/* ---------------- section heading band ----------------
+   A row that groups the items under it (NON-IBR FLANGES, IBR BEND). It spans every
+   column and carries no figures, so it is centred and set apart with a tint. */
+.d-items tr.d-section td{
+  font-weight:700;text-align:center;letter-spacing:.04em;
+  background:#f0f0f0;padding:1.3mm 1.6mm;
+  font-size:calc(var(--fs) * .95);
+}
+
+/* =========================================================
+   LAYOUTS C and C2 — the letterhead forms
+
+   A different document from the grid invoice: a letter, addressed to someone, with a
+   priced table under it. No bordered address grid, no FROM box, no HSN column on C.
+   ========================================================= */
+
+/* addressee on the left, date and number on the right (the title is centred above) */
+.d-cletter{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:1.5mm}
+.d-cletter > tbody > tr > td{vertical-align:top;padding:0;border:0}
+.d-cto{width:62%;padding-right:6mm !important}
+.d-cto-label{font-weight:700;font-size:var(--fs);margin-bottom:.8mm}
+.d-cto-name{font-weight:700;font-size:calc(var(--fs) * 1.1);line-height:1.2;margin-bottom:.8mm}
+.d-cto-lines{white-space:pre-line;font-size:calc(var(--fs) * .95);line-height:1.3}
+.d-cto-code{font-size:calc(var(--fs) * .9);margin-top:1mm;font-weight:600}
+
+.d-cmeta{text-align:right}
+/* the title carries the same weight as the grid form's, so the two documents read as
+   coming from the same company; it sits centred on its own line above the TO: block */
+.d-ctitle{
+  color:var(--title);font-weight:700;font-size:15pt;line-height:1.1;
+  letter-spacing:.02em;margin:2mm 0 1.5mm;text-align:center;
+}
+.d-cdate{font-size:calc(var(--fs) * .95);line-height:1.5}
+
+/* the project band above the table */
+.d-cproject{
+  text-align:center;font-weight:700;letter-spacing:.03em;
+  font-size:calc(var(--fs) * 1.15);margin:3mm 0 1.5mm;
+}
+
+/* C's four columns */
+.d-citems{margin-top:1.5mm}
+.d-citems .w-csl{width:13mm}
+.d-citems .w-crate{width:34mm}
+.d-citems .w-camt{width:32mm}
+.d-citems .w-chsn{width:30mm}
+.d-citems th{text-transform:uppercase}
+.d-citems td.sl{text-align:center}
+/* the rate expression is working shown to the customer — kept whole, never wrapped
+   mid-expression, and set in the same tabular figures as the money column */
+.d-citems td.rateexpr{
+  white-space:nowrap;font-variant-numeric:tabular-nums;text-align:center;
+}
+.d-citems td.desc{text-align:left}
+
+/* totals under C's table */
+.d-ctot-label{text-align:right;font-weight:700;font-size:calc(var(--fs) * 1.05)}
+.d-ctot-amt{font-weight:700;font-variant-numeric:tabular-nums}
+.d-ctot-label.grand, .d-ctot-amt.grand{font-size:calc(var(--fs) * 1.25)}
+
+/* C2's summary rows continue the item numbering but are set apart */
+.d-c2items tr.d-c2sum td{font-weight:700;background:#fafafa}
+.d-c2items tr.d-c2sum.grand td{font-size:calc(var(--fs) * 1.15)}
+
+/* ---------------- below the grid ----------------
+   The closing group — totals, words, bank details, E.&O.E and the signature — is kept
+   together on one sheet. Without this, a document whose body ends near the bottom of a
+   page prints its body on page 1 and NOTHING BUT THE SIGNATURE on page 2: measured at
+   1052px of body against 1069px of printable page, the 139px closing block had nowhere
+   to go. Holding the group together moves the whole totals block down instead, so the
+   last sheet carries the figures the signature is signing for.
+
+   If the group is ever taller than a page the browser ignores `avoid` and breaks
+   normally, which is the right fallback. */
+.d-tail{break-inside:avoid;page-break-inside:avoid}
+.d-eoe{
+  text-align:right;font-size:calc(var(--fs) * .75);margin-top:.8mm;
+  break-before:avoid;page-break-before:avoid;
+}
+.d-sign{
+  margin-top:2.5mm;display:flex;justify-content:flex-end;
+  text-align:center;page-break-inside:avoid;
+  break-before:avoid;page-break-before:avoid;
+}
+.d-sign-box{min-width:60mm}
+.d-sign-for{font-weight:700;font-size:calc(var(--fs) * .95)}
+/* width comes from Settings as an inline style; object-fit stops a tall upload
+   from being squashed by the max-height guard */
+.d-sign-img{display:flex;align-items:center;justify-content:center;margin:.6mm 0 .4mm}
+.d-sign-img img{display:block;height:auto;max-height:20mm;object-fit:contain}
+.d-sign-gap{height:11mm}
+.d-sign-name{font-size:calc(var(--fs) * .9);font-weight:700}
+.d-sign-role{font-size:calc(var(--fs) * .85)}
+
+/* =========================================================
+   PRINT geometry
+
+   The top/bottom margins come from @page, NOT from the sheet's
+   padding. Padding on a block only applies where the box starts
+   and ends, so on a document that runs to two or more pages the
+   middle pages would print hard against the paper edge.
+   Left/right stay as padding so the side margins hold even if
+   the print dialog's margin setting is changed.
+   ========================================================= */
+@page{ size: A4; margin: 7mm 0 }
+
+@media print{
+  html,body{background:#fff !important;margin:0;padding:0;width:auto}
+  /* width:100% of the A4 page, never a hard 210mm — an exact match leaves the
+     page one rounded-up pixel too wide, which Chrome spills onto a 2nd sheet. */
+  .sheet{
+    width:100%;max-width:210mm;min-height:0;box-shadow:none;margin:0;
+    padding-top:0;padding-bottom:0;      /* @page supplies these, on every page */
+  }
+  /* repeat the column headings on every page of a long document */
+  .d-items thead{display:table-header-group}
+  /* force crisp fills/colours in the PDF */
+  *{ -webkit-print-color-adjust:exact; print-color-adjust:exact }
+}
