@@ -19,10 +19,12 @@ const data = () => js(`SSVStore.loadAll()`);
 const toast = () => js(`(document.querySelector('.toast')||{}).textContent||''`);
 const iso = (d) => { const t = new Date(); t.setDate(t.getDate() + d); return t.toISOString().slice(0, 10); };
 
-/* the simulated shared counter */
+/* the simulated shared counter + website auth */
 let counter = 40; const rpcCalls = [];
 function handle(method, u, body) {
   const p = new URL(u);
+  if (p.pathname === '/auth/v1/token') return [200, { access_token: 'acc', refresh_token: 'ref', expires_in: 3600, user: { email: 'owner@ssv.test' } }];
+  if (p.pathname === '/rest/v1/rpc/is_allowed') return [200, true];
   if (p.pathname === '/rest/v1/rpc/take_number') { const j = JSON.parse(body); rpcCalls.push(j); counter = Math.max(counter, j.p_floor || 0) + 1; return [200, counter]; }
   if (p.pathname === '/rest/v1/backups') return method === 'GET' ? [200, []] : [201, null];
   return [404, { message: 'not found' }];
@@ -196,24 +198,32 @@ try {
   ok('#21 rate list has a "which products" choice', await js(`document.querySelectorAll('#rateScope option').length === 3`));
   ok('#thresholds follow-up days and quick-add count are settings', await js(`!!document.getElementById('followDays') && !!document.getElementById('quickN')`));
 
-  /* #1 the website: numbers only from the shared counter */
+  /* #1 the website: login page when signed out + numbers only from the shared counter */
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.SSV_DEVICE_ROLE = 'web';` });
   await send('Page.reload'); await sleep(2500);
+  ok('#1 website shows the branded login page with boiler logo when signed out', await js(`!document.getElementById('webAuthGate').hidden && document.getElementById('app').hidden && /boiler-logo\\.png/.test(document.querySelector('#webAuthGate .web-auth-logo')?.getAttribute('src')||'')`));
+  await js(`localStorage.setItem('ssv.cloud.config', JSON.stringify({url:'${SB}', anonKey:'anon-key-for-testing-1234567890'}))`);
+  await type(`document.getElementById('waEmail')`, 'owner@ssv.test');
+  await type(`document.getElementById('waPass')`, 'pass1234');
+  await click(`document.getElementById('waBtnSignIn')`); await sleep(1200);
+  ok('#1 signing in on the website unlocks the workspace', await js(`document.getElementById('webAuthGate').hidden && !document.getElementById('app').hidden && !document.getElementById('btnSideSignOut').hidden`));
   ok('#1 the website knows it is the website', (await js(`SSVDevice.role()`)) === 'web');
   ok('#10 the website prints no signature file path', !(await js(`!!document.querySelector('#sheet .d-sign-img img[src^="assets/"]')`)));
   await click(`document.getElementById('btnNewQuote')`); await sleep(500);
   await click(`document.querySelector('#newDocChoices button[data-layout="A"]')`); await sleep(800);
   await type(`document.getElementById('c_name')`, 'WEB CUSTOMER'); await js(`document.getElementById('acPanel').hidden=true`);
+  await js(`localStorage.removeItem('ssv.cloud.session')`);
   await click(`document.getElementById('btnSaveQuote')`); await sleep(800);
   d = await data();
   ok('#1 signed out, the website refuses to number an invoice', !d.quotes.some((q) => q.customer.name === 'WEB CUSTOMER') && /Sign in first/.test(await toast()), await toast());
-  await js(`localStorage.setItem('ssv.cloud.config', JSON.stringify({url:'${SB}', anonKey:'anon-key-for-testing-1234567890'}));
-            localStorage.setItem('ssv.cloud.session', JSON.stringify({access:'acc',refresh:'ref',expiresAt:Date.now()+3600000,email:'owner@ssv.test'}))`);
+  await js(`localStorage.setItem('ssv.cloud.session', JSON.stringify({access:'acc',refresh:'ref',expiresAt:Date.now()+3600000,email:'owner@ssv.test'}))`);
   await click(`document.getElementById('btnSaveQuote')`); await sleep(1500);
   d = await data();
   const web = d.quotes.find((q) => q.customer.name === 'WEB CUSTOMER');
   ok('#1 signed in, the number comes from the shared counter', !!web && web.number === 'SER/' + String(counter).padStart(3, '0') + '/' + web.number.split('/')[2], web && web.number + ' counter=' + counter);
   ok('#1 the counter was told the highest number already here', rpcCalls.length > 0 && rpcCalls[0].p_floor >= 101 && /^SER\|/.test(rpcCalls[0].p_series), JSON.stringify(rpcCalls[0]));
+  await click(`document.getElementById('btnSideSignOut')`); await sleep(400);
+  ok('#1 sign out returns to the branded login page', await js(`!document.getElementById('webAuthGate').hidden && document.getElementById('app').hidden`));
 
   ok('no script errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 } catch (e) { fail++; console.log('FAIL crashed', e.message); }

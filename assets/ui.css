@@ -1902,12 +1902,16 @@ body:not(.side-mini) .rail-tip{display:none}
 }
 @media screen{ #cloudCard > .hint{margin:0 0 16px} #cloudOn .hint{margin:0 0 12px} }
 
-/* The real SSV logo as the sidebar / top-bar mark (2026-11-14). make-phone-file.mjs inlines it. */
+/* The steam boiler logo as the sidebar / top-bar mark. make-phone-file.mjs inlines it. */
 @media screen{
-.side-mark,.brand-mark{background:url("ssv-logo.png") center/contain no-repeat;box-shadow:none;border-radius:0;color:transparent;font-size:0}
-.side-mark{width:46px;height:46px;filter:drop-shadow(0 6px 10px rgba(23,43,77,.22))}
-.brand-mark{width:36px;height:36px}
-body.side-mini .side-mark{width:44px;height:44px}
+.side-mark,.brand-mark{
+  background:#fff url("boiler-logo.png") center/88% auto no-repeat;
+  border:1.5px solid #DCE5F2;border-radius:12px;color:transparent;font-size:0;
+  box-shadow:0 4px 12px -4px rgba(23,43,77,.18);
+}
+.side-mark{width:48px;height:44px}
+.brand-mark{width:38px;height:34px;border-radius:10px}
+body.side-mini .side-mark{width:44px;height:40px;border-radius:10px}
 .logo-preview.logo-fixed{outline:0;background:var(--ls-inset)}
 }
 
@@ -2866,5 +2870,60 @@ body.side-mini .side-assist .tab-label{display:none}
     #linesBody td[data-label="Rate expression"]{flex:1 1 60%}
     #linesBody td[data-label="HSN/SAC"]{flex:1 1 35%}
     #linesBody td[data-label="Disc %"]{flex:1 1 26%}
+    .side-foot,.top-signout{font-size:12px}
   }
+
+  /* ---------- Branded Website Auth Gate & Sign Out Chrome ---------- */
+  .side-foot{margin-top:auto;display:flex;flex-direction:column;gap:8px}
+  .side-foot .side-assist{margin-top:0}
+  .side-user{
+    display:flex;align-items:center;gap:10px;border:1px solid #DCE4F1;background:rgba(255,255,255,.78);
+    color:var(--ink-soft);border-radius:12px;padding:8px 12px;font:inherit;font-size:13px;font-weight:600;
+    cursor:pointer;text-align:left;transition:border-color .15s,color .15s,background .15s;
+  }
+  .side-user:hover{border-color:#F0B5B3;background:#FFF5F5;color:#B42318}
+  .side-user .tab-ico svg{width:18px;height:18px}
+  body.side-mini .side-user{justify-content:center;padding:10px}
+  body.side-mini .side-user .tab-label{display:none}
+  .top-signout{margin-right:4px;white-space:nowrap}
+  body.in-editor .top-signout{display:none}
+  @media (min-width:701px){ .top-signout{display:none} }
+
+  body.web-locked{background:#EDF2FA}
+  body.web-locked #app[hidden],
+  body.web-locked .assist-fab,
+  body.web-locked .assist-panel{display:none !important}
+
+  .web-auth{
+    min-height:100vh;min-height:100dvh;padding:24px 16px;
+    display:flex;align-items:center;justify-content:center;
+    background:radial-gradient(circle at 20% 15%, #E4EEFD 0%, #F4F7FC 48%, #EAF0FA 100%);
+  }
+  .web-auth[hidden]{display:none !important}
+  .web-auth-card{
+    width:min(440px,100%);background:#fff;border:1.5px solid #D9E3F1;border-radius:22px;
+    padding:28px 26px 24px;box-shadow:0 24px 56px -22px rgba(23,43,77,.24);
+    display:flex;flex-direction:column;gap:16px;
+  }
+  .web-auth-brand{display:flex;align-items:center;gap:14px}
+  .web-auth-logo{
+    width:62px;height:56px;object-fit:contain;padding:5px;border-radius:14px;
+    background:#fff;border:1.5px solid #DCE5F2;box-shadow:0 6px 16px -6px rgba(23,43,77,.18);
+    flex:0 0 auto;
+  }
+  .web-auth-brand h1{margin:0;font-size:20px;font-weight:800;letter-spacing:-.02em;color:var(--ls-navy);line-height:1.15}
+  .web-auth-brand p{margin:3px 0 0;font-size:13px;font-weight:550;color:var(--ink-soft)}
+  .web-auth-sub{margin:0;font-size:13.5px;line-height:1.5;color:var(--ink-soft)}
+  .web-auth-form{display:flex;flex-direction:column;gap:12px}
+  .web-auth-form .field input{min-height:44px;font-size:14.5px;border-radius:12px}
+  .web-auth-actions{display:flex;flex-direction:column;gap:8px;margin-top:4px}
+  .web-auth-actions .btn{width:100%;min-height:44px;justify-content:center;font-size:14.5px;border-radius:12px}
+  .web-auth-code{display:flex;flex-direction:column;gap:12px}
+  .web-auth-code[hidden],#waPassWrap[hidden],#waPassActions[hidden]{display:none}
+  .web-auth-error{
+    margin:0;padding:10px 12px;border-radius:10px;font-size:13px;font-weight:600;
+    background:#FEF2F2;border:1px solid #F7C2C0;color:#B42318;line-height:1.4;
+  }
+  .web-auth-foot{margin:4px 0 0;text-align:center;font-size:12px;color:var(--ink-faint)}
 }
+@media print{.web-auth,.side-foot,.top-signout{display:none !important}}

@@ -41,10 +41,10 @@ The site is now a Worker (`ssv-quotations`), so in step 2 below choose that Work
    - **Save**.
 3. Open the address in a private window: it should ask for an email and a code before showing anything.
 
-## 4. Your own address (optional)
-Pages project → **Custom domains** → **Set up a custom domain** → `quotes.yourcompany.com` → follow the
-prompts (your domain is already on Cloudflare, so it is automatic). Then add `quotes.yourcompany.com`
-to the Access application from step 3.
+## 4. Your own clean URL (recommended)
+By default Cloudflare Workers uses `<worker>.<your-subdomain>.workers.dev` and serves the app directly at `/`. To replace `gandhampraveen004.workers.dev` with a clean business address:
+- **Best (Custom domain):** Add your domain (e.g. `ssvengineering.in`) to Cloudflare, then open **Workers & Pages → `ssv-quotations` → Settings → Domains & Routes → + Add → Custom domain** and enter `quotes.yourdomain.com` (or uncomment `"routes"` in `wrangler.jsonc` and run `npx wrangler deploy`).
+- **Or rename the `workers.dev` subdomain:** In **Workers & Pages → Overview** (right panel: *Your subdomain*), change `gandhampraveen004` to your company handle (e.g. `ssv-engineering`), so the URL becomes `https://ssv-quotations.<company>.workers.dev/`.
 
 ## Good to know
 - Each browser keeps its own copy of the data, exactly like the PC and phone today. Turn on

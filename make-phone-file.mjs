@@ -42,7 +42,7 @@ const backupArg = process.argv[2];
 /* The same applies to the logo, which ui.css uses as the sidebar / top-bar mark. */
 const CSS_REFS = [
   ['url("fonts/urbanist.woff2")', 'data:font/woff2;base64,' + b64('assets/fonts/urbanist.woff2')],
-  ['url("ssv-logo.png")', 'data:image/png;base64,' + b64('assets/ssv-logo.png')]
+  ['url("boiler-logo.png")', 'data:image/png;base64,' + b64('assets/boiler-logo.png')]
 ];
 let ui = read('assets/ui.css');
 for (const [ref, data] of CSS_REFS) {
@@ -126,6 +126,11 @@ let html = read('quotation.html');
 const put = (s) => () => s;
 
 html = html
+  .replace('<link rel="icon" type="image/png" href="assets/boiler-logo.png">\n', put(''))
+  .replace('<link rel="apple-touch-icon" href="assets/icon-180.png">\n', put(''))
+  .replace('<link rel="icon" type="image/png" href="assets/boiler-logo.png">\r\n', put(''))
+  .replace('<link rel="apple-touch-icon" href="assets/icon-180.png">\r\n', put(''))
+  .replace('src="assets/boiler-logo.png"', put('src="' + boiler + '"'))
   .replace('<link rel="stylesheet" href="assets/ui.css">',
     put('<style>\n/* ---- assets/ui.css ---- */\n' + ui + '\n</style>'))
   .replace('<link rel="stylesheet" href="assets/document.css">',

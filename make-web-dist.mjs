@@ -73,8 +73,6 @@ if (!html.includes('<script src="assets/storage.js"></script>')) throw new Error
 html = html.replace('<script src="assets/storage.js"></script>', () => "<script>window.SSV_DEVICE_ROLE = 'web';</script>\n<script src=\"assets/storage.js\"></script>");
 if (/signature\.png/.test(fs.readdirSync(path.join(DIST, 'assets')).join(' '))) throw new Error('the signature must not be published');
 html = html.replace('</head>', () =>
-  '<link rel="icon" href="assets/icon-180.png">\n' +
-  '<link rel="apple-touch-icon" href="assets/icon-180.png">\n' +
   '<meta name="robots" content="noindex, nofollow">\n' +
   '<meta name="theme-color" content="#172B4D">\n' +
   '</head>');

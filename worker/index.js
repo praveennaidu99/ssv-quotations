@@ -134,6 +134,11 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/api/assist') return assist(request, env);
+    if (url.pathname === '/quotation.html') {
+      const clean = new URL('/', url);
+      clean.search = url.search;
+      return Response.redirect(clean.toString(), 301);
+    }
     return env.ASSETS.fetch(request);
   }
 };

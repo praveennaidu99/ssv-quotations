@@ -13,9 +13,13 @@
     "directory": "./web/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    // /api/* goes to worker/index.js first; every other address is a static file
-    "run_worker_first": ["/api/*"]
+    // /api/* + legacy entry filename go to worker/index.js first; every other address is static
+    "run_worker_first": ["/api/*", "/quotation.html"]
   },
+  // Custom domain (optional): uncomment and replace with a domain on your Cloudflare account
+  // "routes": [
+  //   { "pattern": "quotes.ssvengineering.in", "custom_domain": true }
+  // ],
   // Cloudflare Workers AI — free daily allowance on the Free plan, no API key needed
   "ai": { "binding": "AI" }
 }

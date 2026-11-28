@@ -29,6 +29,8 @@ const msg = { messages: [{ role: 'user', content: 'quotation for armtec 10 flang
 try {
   const s = await worker.fetch(new Request('https://x.workers.dev/index.html'), env);
   ok('every other address is a static file', (await s.text()) === 'static:/index.html');
+  const redir = await worker.fetch(new Request('https://x.workers.dev/quotation.html'), env);
+  ok('legacy /quotation.html redirects cleanly to /', redir.status === 301 && redir.headers.get('location') === 'https://x.workers.dev/');
   let r = await post(msg);
   ok('no sign-in → 401, the AI is not called', r.status === 401 && aiCalls.length === 0);
   r = await post(msg, 'bad');

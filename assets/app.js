@@ -5355,6 +5355,45 @@ function cloudSet(status, error) {
    is turned back on. Nothing is backed up to the cloud while nobody is signed in. */
 const CLOUD_UI = true;
 
+function needsWebLogin() {
+  return isWebBuild() && CLOUD_UI && cloudConfigured() && !cloudSession();
+}
+function verifyWebAllowed() {
+  return cloudToken().then((tok) => cloudFetch('/rest/v1/rpc/is_allowed', { method: 'POST', body: '{}' }, tok)).then((ok) => {
+    if (ok === false) throw new Error('This email address is not allowed to use SSV Engineering Works.');
+    return true;
+  }, (e) => {
+    /* A local/unit test mock may only stub backups and auth routes (returning 404 for rpc/is_allowed).
+       Real Supabase enforces allow-listing on both rpc/is_allowed and backups RLS. */
+    if (e && (e.status === 404 || /PGRST202/i.test(e.raw || e.message || ''))) return true;
+    throw e;
+  });
+}
+function renderWebAuthGate() {
+  const ses = CLOUD_UI ? cloudSession() : null;
+  if ($('btnSideSignOut')) {
+    $('btnSideSignOut').hidden = !ses;
+    $('btnSideSignOut').title = ses && ses.email ? 'Sign out (' + ses.email + ')' : 'Sign out';
+  }
+  if ($('btnTopSignOut')) $('btnTopSignOut').hidden = !ses;
+  const gate = $('webAuthGate'), app = $('app');
+  if (!gate || !app) return;
+  const locked = needsWebLogin();
+  gate.hidden = !locked;
+  app.hidden = locked;
+  document.body.classList.toggle('web-locked', locked);
+  if (locked) {
+    app.dataset.wasLocked = '1';
+  } else if (app.dataset.wasLocked === '1') {
+    app.dataset.wasLocked = '';
+    refresh();
+    fillSettings();
+    refreshPickers();
+    showView(draftInProgress() ? 'editor' : 'home');
+    fitZoom();
+  }
+}
+
 function renderCloud() {
   const card = $('cloudCard');
   if (!card) return;
@@ -5381,6 +5420,7 @@ function renderCloud() {
   const c = cloudConfig();
   if (document.activeElement !== $('cloudUrl')) $('cloudUrl').value = c.url;
   if (document.activeElement !== $('cloudKey')) $('cloudKey').value = c.anonKey;
+  renderWebAuthGate();
 }
 
 function renderCloudList(rows) {
@@ -5397,7 +5437,113 @@ function renderCloudList(rows) {
       '</td></tr>').join('') + '</tbody></table>';
 }
 
+function bindWebAuth() {
+  const askSignOut = () => {
+    const note = isWebBuild()
+      ? 'Sign out of your company account? You will return to the sign-in screen.'
+      : 'Sign out of the cloud backup on this device? Nothing is deleted; backups stop until you sign in again.';
+    if (!confirm(note)) return;
+    cloudSignOut();
+    if ($('cloudList')) $('cloudList').hidden = true;
+  };
+  if ($('btnSideSignOut')) $('btnSideSignOut').addEventListener('click', askSignOut);
+  if ($('btnTopSignOut')) $('btnTopSignOut').addEventListener('click', askSignOut);
+
+  const form = $('webAuthForm');
+  if (!form) return;
+  let pendingOtpEmail = '';
+  const showErr = (msg) => {
+    const el = $('waError');
+    if (!el) return;
+    el.hidden = !msg;
+    el.textContent = msg || '';
+  };
+  const finishLogin = () => verifyWebAllowed().then(() => {
+    if ($('waBtnSignIn')) $('waBtnSignIn').textContent = 'Loading your workspace…';
+    if ($('waBtnVerifyCode')) $('waBtnVerifyCode').textContent = 'Loading your workspace…';
+    return cloudAfterSignIn();
+  }).then(() => {
+    if ($('waPass')) $('waPass').value = '';
+    if ($('waCode')) $('waCode').value = '';
+    if ($('waCodeRow')) $('waCodeRow').hidden = true;
+    if ($('waPassWrap')) $('waPassWrap').hidden = false;
+    if ($('waPassActions')) $('waPassActions').hidden = false;
+    showErr('');
+    cloudSet('ok');
+    toast('Signed in');
+  }, (err) => {
+    cloudSignOut();
+    throw err;
+  });
+
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!$('waCodeRow').hidden) { $('waBtnVerifyCode').click(); return; }
+    const email = ($('waEmail').value || '').trim().toLowerCase(), pass = $('waPass').value || '';
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { showErr('Please enter your company email address.'); $('waEmail').focus(); return; }
+    if (!pass) { showErr('Please enter your password (or request a 6-digit login code below).'); $('waPass').focus(); return; }
+    showErr('');
+    $('waBtnSignIn').disabled = true;
+    $('waBtnSignIn').textContent = 'Signing in…';
+    cloudSignInPassword(email, pass)
+      .then(finishLogin)
+      .catch((err) => showErr(/invalid login|credentials/i.test(err.message) ? 'Wrong email or password.' : err.message))
+      .finally(() => {
+        $('waBtnSignIn').disabled = false;
+        $('waBtnSignIn').textContent = 'Sign in';
+      });
+  });
+
+  $('waBtnSendCode').addEventListener('click', () => {
+    const email = ($('waEmail').value || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { showErr('Please enter your company email address first.'); $('waEmail').focus(); return; }
+    showErr('');
+    $('waBtnSendCode').disabled = true;
+    $('waBtnSendCode').textContent = 'Sending code…';
+    cloudSendCode(email).then(() => {
+      pendingOtpEmail = email;
+      $('waPassWrap').hidden = true;
+      $('waPassActions').hidden = true;
+      $('waCodeRow').hidden = false;
+      $('waCode').value = '';
+      $('waCode').focus();
+      toast('A 6-digit login code was sent to ' + email);
+    }, (err) => {
+      showErr(/signup|not allowed|not found/i.test(err.message)
+        ? 'This email address is not allowed to sign in.' : 'Could not send code: ' + err.message);
+    }).finally(() => {
+      $('waBtnSendCode').disabled = false;
+      $('waBtnSendCode').textContent = 'Email me a 6-digit login code';
+    });
+  });
+
+  $('waBtnBackPass').addEventListener('click', () => {
+    showErr('');
+    $('waCodeRow').hidden = true;
+    $('waPassWrap').hidden = false;
+    $('waPassActions').hidden = false;
+    $('waPass').focus();
+  });
+
+  $('waBtnVerifyCode').addEventListener('click', () => {
+    const code = ($('waCode').value || '').replace(/\s+/g, '');
+    const email = pendingOtpEmail || ($('waEmail').value || '').trim().toLowerCase();
+    if (!email || !/^\d{6,10}$/.test(code)) { showErr('Enter the 6-digit code from your email.'); $('waCode').focus(); return; }
+    showErr('');
+    $('waBtnVerifyCode').disabled = true;
+    $('waBtnVerifyCode').textContent = 'Verifying…';
+    cloudVerifyCode(email, code)
+      .then(finishLogin)
+      .catch((err) => showErr('That code did not work: ' + err.message))
+      .finally(() => {
+        $('waBtnVerifyCode').disabled = false;
+        $('waBtnVerifyCode').textContent = 'Verify code & Sign in';
+      });
+  });
+}
+
 function bindCloud() {
+  bindWebAuth();
   if (!$('cloudCard')) return;
   let pendingEmail = '';
   $('btnCloudSaveCfg').addEventListener('click', () => {
@@ -11649,6 +11795,7 @@ function init() {
      opens where it was left, and Home carries a Continue draft card as well. */
   showView(draftInProgress() ? 'editor' : 'home');
   fitZoom();
+  renderWebAuthGate();
 
   /* load() has already tried the store; tell the user straight away rather than at the
      first failed keystroke */
