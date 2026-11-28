@@ -5143,20 +5143,42 @@ function cloudKeepSession(s) {
   });
 }
 
-/* ---- signing in: email + password (set by the owner in Supabase → Authentication → Users),
-   or an emailed code once custom SMTP is set up ---- */
+function authRedirectUrl() {
+  if (typeof location === 'undefined' || !/^https?:$/.test(location.protocol)) return '';
+  return location.origin + '/';
+}
+function authRedirectQs() {
+  const r = authRedirectUrl();
+  return r ? '?redirect_to=' + encodeURIComponent(r) : '';
+}
+
+/* ---- signing in: email + password, emailed magic link / OTP code, sign-up & password reset ---- */
 function cloudSignInPassword(email, password) {
   return cloudFetch('/auth/v1/token?grant_type=password', { method: 'POST', body: JSON.stringify({ email: email, password: password }) })
-    .then((s) => { cloudKeepSession(s); });
+    .then((s) => { cloudKeepSession(s); return s; });
 }
-/* ---- signing in: an emailed 6-digit code ---- */
+function cloudSignUp(email, password) {
+  return cloudFetch('/auth/v1/signup' + authRedirectQs(), { method: 'POST', body: JSON.stringify({ email: email, password: password }) })
+    .then((s) => { if (s && s.access_token) cloudKeepSession(s); return s; });
+}
+function cloudRecoverPassword(email) {
+  return cloudFetch('/auth/v1/recover' + authRedirectQs(), { method: 'POST', body: JSON.stringify({ email: email }) });
+}
+function cloudUpdatePassword(password) {
+  return cloudToken().then((tok) => cloudFetch('/auth/v1/user', { method: 'PUT', body: JSON.stringify({ password: password }) }, tok));
+}
+/* ---- signing in: an emailed 6-digit code OR magic link ---- */
 function cloudSendCode(email) {
   /* create_user:false — an address that is not already a user gets nothing */
-  return cloudFetch('/auth/v1/otp', { method: 'POST', body: JSON.stringify({ email: email, create_user: false }) });
+  return cloudFetch('/auth/v1/otp' + authRedirectQs(), { method: 'POST', body: JSON.stringify({ email: email, create_user: false }) });
 }
-function cloudVerifyCode(email, code) {
-  return cloudFetch('/auth/v1/verify', { method: 'POST', body: JSON.stringify({ type: 'email', email: email, token: code }) })
-    .then((s) => { cloudKeepSession(s); });
+function cloudVerifyCode(email, code, type) {
+  return cloudFetch('/auth/v1/verify', { method: 'POST', body: JSON.stringify({ type: type || 'email', email: email, token: code }) })
+    .then((s) => { cloudKeepSession(s); return s; });
+}
+function cloudVerifyTokenHash(tokenHash, type) {
+  return cloudFetch('/auth/v1/verify', { method: 'POST', body: JSON.stringify({ token_hash: tokenHash, type: type || 'magiclink' }) })
+    .then((s) => { cloudKeepSession(s); return s; });
 }
 /** A valid access token, refreshed when it is about to run out. Signs out if refresh is refused. */
 function cloudToken() {
@@ -5355,8 +5377,21 @@ function cloudSet(status, error) {
    is turned back on. Nothing is backed up to the cloud while nobody is signed in. */
 const CLOUD_UI = true;
 
+let WEB_RECOVERY = false;
+let AUTH_UI = null;
+
+function parseJwtEmail(tok) {
+  try {
+    const parts = String(tok || '').split('.');
+    if (parts.length !== 3) return '';
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64 + '==='.slice((b64.length + 3) % 4);
+    const json = JSON.parse(atob(pad));
+    return String(json.email || '').toLowerCase();
+  } catch (e) { return ''; }
+}
 function needsWebLogin() {
-  return isWebBuild() && CLOUD_UI && cloudConfigured() && !cloudSession();
+  return WEB_RECOVERY || (isWebBuild() && CLOUD_UI && cloudConfigured() && !cloudSession());
 }
 function verifyWebAllowed() {
   return cloudToken().then((tok) => cloudFetch('/rest/v1/rpc/is_allowed', { method: 'POST', body: '{}' }, tok)).then((ok) => {
@@ -5372,16 +5407,17 @@ function verifyWebAllowed() {
 function renderWebAuthGate() {
   const ses = CLOUD_UI ? cloudSession() : null;
   if ($('btnSideSignOut')) {
-    $('btnSideSignOut').hidden = !ses;
+    $('btnSideSignOut').hidden = !ses || WEB_RECOVERY;
     $('btnSideSignOut').title = ses && ses.email ? 'Sign out (' + ses.email + ')' : 'Sign out';
   }
-  if ($('btnTopSignOut')) $('btnTopSignOut').hidden = !ses;
+  if ($('btnTopSignOut')) $('btnTopSignOut').hidden = !ses || WEB_RECOVERY;
   const gate = $('webAuthGate'), app = $('app');
   if (!gate || !app) return;
   const locked = needsWebLogin();
   gate.hidden = !locked;
   app.hidden = locked;
   document.body.classList.toggle('web-locked', locked);
+  if (AUTH_UI && AUTH_UI.syncMode) AUTH_UI.syncMode();
   if (locked) {
     app.dataset.wasLocked = '1';
   } else if (app.dataset.wasLocked === '1') {
@@ -5443,6 +5479,7 @@ function bindWebAuth() {
       ? 'Sign out of your company account? You will return to the sign-in screen.'
       : 'Sign out of the cloud backup on this device? Nothing is deleted; backups stop until you sign in again.';
     if (!confirm(note)) return;
+    WEB_RECOVERY = false;
     cloudSignOut();
     if ($('cloudList')) $('cloudList').hidden = true;
   };
@@ -5451,38 +5488,148 @@ function bindWebAuth() {
 
   const form = $('webAuthForm');
   if (!form) return;
-  let pendingOtpEmail = '';
+  let mode = 'signin', returnMode = 'signin', pendingOtpEmail = '', pendingOtpType = 'email';
+
   const showErr = (msg) => {
     const el = $('waError');
     if (!el) return;
     el.hidden = !msg;
     el.textContent = msg || '';
   };
+  const showNotice = (msg) => {
+    const el = $('waNotice');
+    if (!el) return;
+    el.hidden = !msg;
+    el.textContent = msg || '';
+  };
+  const clearMsgs = () => { showErr(''); showNotice(''); };
+
+  const SUBTITLES = {
+    signin: 'Sign in with your authorized company email to access your workspace, live numbering, and cloud backups.',
+    signup: 'Create a password for an email address already listed in SSV Engineering Works.',
+    recover: 'Enter your authorized email to receive a password reset link.',
+    code: 'Enter the 6-digit verification code from your email—or simply click the link inside that email.',
+    reset: 'Enter a new password for your account.'
+  };
+
+  const syncMode = () => {
+    const cur = WEB_RECOVERY ? 'reset' : mode;
+    if ($('waTabs')) $('waTabs').hidden = cur === 'reset' || cur === 'code';
+    $$('#waTabs .wa-tab').forEach((b) => {
+      const active = b.dataset.waMode === cur;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-selected', String(active));
+    });
+    if ($('waSubtitle')) $('waSubtitle').textContent = SUBTITLES[cur] || SUBTITLES.signin;
+    if ($('waEmailWrap')) $('waEmailWrap').hidden = cur === 'reset';
+    if ($('waPassWrap')) $('waPassWrap').hidden = !(cur === 'signin' || cur === 'signup');
+    if ($('waPass2Wrap')) $('waPass2Wrap').hidden = cur !== 'signup';
+    if ($('waPassLabel')) $('waPassLabel').textContent = cur === 'signup' ? 'Create password' : 'Password';
+    if ($('waPass')) $('waPass').setAttribute('autocomplete', cur === 'signup' ? 'new-password' : 'current-password');
+    if ($('waResetWrap')) $('waResetWrap').hidden = cur !== 'reset';
+    if ($('waPassActions')) $('waPassActions').hidden = cur !== 'signin';
+    if ($('waSignUpActions')) $('waSignUpActions').hidden = cur !== 'signup';
+    if ($('waRecoverActions')) $('waRecoverActions').hidden = cur !== 'recover';
+    if ($('waCodeRow')) $('waCodeRow').hidden = cur !== 'code';
+  };
+  const setMode = (next, opts) => {
+    mode = next;
+    if (!(opts && opts.keepMessages)) clearMsgs();
+    syncMode();
+  };
+
   const finishLogin = () => verifyWebAllowed().then(() => {
     if ($('waBtnSignIn')) $('waBtnSignIn').textContent = 'Loading your workspace…';
+    if ($('waBtnSignUp')) $('waBtnSignUp').textContent = 'Loading your workspace…';
     if ($('waBtnVerifyCode')) $('waBtnVerifyCode').textContent = 'Loading your workspace…';
+    if ($('waBtnSaveNewPass')) $('waBtnSaveNewPass').textContent = 'Loading your workspace…';
     return cloudAfterSignIn();
   }).then(() => {
     if ($('waPass')) $('waPass').value = '';
+    if ($('waPass2')) $('waPass2').value = '';
     if ($('waCode')) $('waCode').value = '';
-    if ($('waCodeRow')) $('waCodeRow').hidden = true;
-    if ($('waPassWrap')) $('waPassWrap').hidden = false;
-    if ($('waPassActions')) $('waPassActions').hidden = false;
-    showErr('');
+    if ($('waNewPass')) $('waNewPass').value = '';
+    if ($('waNewPass2')) $('waNewPass2').value = '';
+    WEB_RECOVERY = false;
+    setMode('signin');
     cloudSet('ok');
     toast('Signed in');
   }, (err) => {
+    WEB_RECOVERY = false;
     cloudSignOut();
     throw err;
   });
 
+  AUTH_UI = { setMode, syncMode, showErr, showNotice, finishLogin };
+  syncMode();
+
+  if ($('waTabs')) {
+    $('waTabs').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-wa-mode]');
+      if (btn) setMode(btn.dataset.waMode);
+    });
+  }
+
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (!$('waCodeRow').hidden) { $('waBtnVerifyCode').click(); return; }
-    const email = ($('waEmail').value || '').trim().toLowerCase(), pass = $('waPass').value || '';
+    if (WEB_RECOVERY) { $('waBtnSaveNewPass').click(); return; }
+    if (mode === 'code') { $('waBtnVerifyCode').click(); return; }
+    const email = ($('waEmail').value || '').trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { showErr('Please enter your company email address.'); $('waEmail').focus(); return; }
-    if (!pass) { showErr('Please enter your password (or request a 6-digit login code below).'); $('waPass').focus(); return; }
-    showErr('');
+
+    if (mode === 'recover') {
+      clearMsgs();
+      $('waBtnRecover').disabled = true;
+      $('waBtnRecover').textContent = 'Sending reset link…';
+      cloudRecoverPassword(email).then(() => {
+        showNotice('Password reset email sent to ' + email + '. Click the link inside your email to set a new password.');
+      }, (err) => {
+        showErr('Could not send reset email: ' + err.message);
+      }).finally(() => {
+        $('waBtnRecover').disabled = false;
+        $('waBtnRecover').textContent = 'Send password reset link';
+      });
+      return;
+    }
+
+    const pass = $('waPass').value || '';
+    if (mode === 'signup') {
+      const pass2 = ($('waPass2') && $('waPass2').value) || '';
+      if (pass.length < 6) { showErr('Password must be at least 6 characters.'); $('waPass').focus(); return; }
+      if (pass !== pass2) { showErr('Passwords do not match.'); $('waPass2').focus(); return; }
+      clearMsgs();
+      $('waBtnSignUp').disabled = true;
+      $('waBtnSignUp').textContent = 'Creating account…';
+      cloudSignUp(email, pass).then((res) => {
+        if (res && res.access_token) return finishLogin();
+        if (res && Array.isArray(res.identities) && res.identities.length === 0) {
+          showErr('An account already exists for this email — use Sign in or Reset password.');
+          return;
+        }
+        pendingOtpEmail = email;
+        pendingOtpType = 'signup';
+        returnMode = 'signup';
+        setMode('code', { keepMessages: true });
+        showNotice('Check ' + email + ' — click the confirmation link in your email or enter the 6-digit code below.');
+        if ($('waCode')) { $('waCode').value = ''; $('waCode').focus(); }
+      }, (err) => {
+        const msg = String(err && (err.raw || err.message) || '');
+        if (/already registered|already exists/i.test(msg)) {
+          showErr('An account already exists for this email — switch to Sign in or Reset password.');
+        } else if (/restricted|not allowed|saving new user|42501|signups? not allowed|disabled/i.test(msg)) {
+          showErr('This email is not on the SSV Engineering Works allow-list (or signup is turned off in Supabase).');
+        } else {
+          showErr('Could not create account: ' + err.message);
+        }
+      }).finally(() => {
+        $('waBtnSignUp').disabled = false;
+        $('waBtnSignUp').textContent = 'Create account';
+      });
+      return;
+    }
+
+    if (!pass) { showErr('Please enter your password (or request a 6-digit code / link below).'); $('waPass').focus(); return; }
+    clearMsgs();
     $('waBtnSignIn').disabled = true;
     $('waBtnSignIn').textContent = 'Signing in…';
     cloudSignInPassword(email, pass)
@@ -5497,42 +5644,45 @@ function bindWebAuth() {
   $('waBtnSendCode').addEventListener('click', () => {
     const email = ($('waEmail').value || '').trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { showErr('Please enter your company email address first.'); $('waEmail').focus(); return; }
-    showErr('');
+    clearMsgs();
     $('waBtnSendCode').disabled = true;
-    $('waBtnSendCode').textContent = 'Sending code…';
+    $('waBtnSendCode').textContent = 'Sending email…';
     cloudSendCode(email).then(() => {
       pendingOtpEmail = email;
-      $('waPassWrap').hidden = true;
-      $('waPassActions').hidden = true;
-      $('waCodeRow').hidden = false;
-      $('waCode').value = '';
-      $('waCode').focus();
-      toast('A 6-digit login code was sent to ' + email);
+      pendingOtpType = 'email';
+      returnMode = 'signin';
+      setMode('code', { keepMessages: true });
+      showNotice('Email sent to ' + email + '. Enter the 6-digit code below OR click the link in your email.');
+      if ($('waCode')) { $('waCode').value = ''; $('waCode').focus(); }
+      toast('Sign-in email sent to ' + email);
     }, (err) => {
-      showErr(/signup|not allowed|not found/i.test(err.message)
-        ? 'This email address is not allowed to sign in.' : 'Could not send code: ' + err.message);
+      const m = String(err && (err.raw || err.message) || '');
+      showErr(/signup|not allowed|not found/i.test(m)
+        ? 'Account not found or not allowed yet — try Create account first, or verify your email is on the allow-list.'
+        : 'Could not send email: ' + err.message);
     }).finally(() => {
       $('waBtnSendCode').disabled = false;
-      $('waBtnSendCode').textContent = 'Email me a 6-digit login code';
+      $('waBtnSendCode').textContent = 'Email me a 6-digit code / link';
     });
   });
 
   $('waBtnBackPass').addEventListener('click', () => {
-    showErr('');
-    $('waCodeRow').hidden = true;
-    $('waPassWrap').hidden = false;
-    $('waPassActions').hidden = false;
-    $('waPass').focus();
+    setMode(returnMode || 'signin');
+    if ($('waPass')) $('waPass').focus();
   });
 
   $('waBtnVerifyCode').addEventListener('click', () => {
     const code = ($('waCode').value || '').replace(/\s+/g, '');
     const email = pendingOtpEmail || ($('waEmail').value || '').trim().toLowerCase();
     if (!email || !/^\d{6,10}$/.test(code)) { showErr('Enter the 6-digit code from your email.'); $('waCode').focus(); return; }
-    showErr('');
+    clearMsgs();
     $('waBtnVerifyCode').disabled = true;
     $('waBtnVerifyCode').textContent = 'Verifying…';
-    cloudVerifyCode(email, code)
+    const tryVerify = () => cloudVerifyCode(email, code, pendingOtpType).catch((err) => {
+      if (pendingOtpType === 'signup') return cloudVerifyCode(email, code, 'email');
+      throw err;
+    });
+    tryVerify()
       .then(finishLogin)
       .catch((err) => showErr('That code did not work: ' + err.message))
       .finally(() => {
@@ -5540,6 +5690,96 @@ function bindWebAuth() {
         $('waBtnVerifyCode').textContent = 'Verify code & Sign in';
       });
   });
+
+  if ($('waBtnSaveNewPass')) {
+    $('waBtnSaveNewPass').addEventListener('click', () => {
+      const p1 = ($('waNewPass') && $('waNewPass').value) || '';
+      const p2 = ($('waNewPass2') && $('waNewPass2').value) || '';
+      if (p1.length < 6) { showErr('Password must be at least 6 characters.'); $('waNewPass').focus(); return; }
+      if (p1 !== p2) { showErr('Passwords do not match.'); $('waNewPass2').focus(); return; }
+      clearMsgs();
+      $('waBtnSaveNewPass').disabled = true;
+      $('waBtnSaveNewPass').textContent = 'Saving password…';
+      cloudUpdatePassword(p1)
+        .then(finishLogin)
+        .catch((err) => showErr('Could not save new password: ' + err.message))
+        .finally(() => {
+          $('waBtnSaveNewPass').disabled = false;
+          $('waBtnSaveNewPass').textContent = 'Save new password & Sign in';
+        });
+    });
+  }
+}
+
+/** Handles Supabase Magic Link / Signup confirmation / Password recovery redirects arriving in URL hash or query. */
+function handleAuthRedirect() {
+  if (typeof location === 'undefined') return;
+  const hashRaw = String(location.hash || '').replace(/^#/, '');
+  const qsRaw = String(location.search || '').replace(/^\?/, '');
+  if (!/(access_token|token_hash|error|error_description|code)=/.test(hashRaw + '&' + qsRaw)) return;
+
+  const hp = new URLSearchParams(hashRaw);
+  const qp = new URLSearchParams(qsRaw);
+  const access = hp.get('access_token') || qp.get('access_token');
+  const refreshTok = hp.get('refresh_token') || qp.get('refresh_token') || '';
+  const expiresIn = Number(hp.get('expires_in') || qp.get('expires_in')) || 3600;
+  const tokenHash = qp.get('token_hash') || hp.get('token_hash');
+  const authType = hp.get('type') || qp.get('type') || 'magiclink';
+  const errMsg = hp.get('error_description') || qp.get('error_description') || hp.get('error') || qp.get('error');
+  const pkceCode = qp.get('code');
+
+  if (typeof history !== 'undefined' && history.replaceState) {
+    try { history.replaceState(null, '', location.pathname || '/'); } catch (e) {}
+  }
+
+  if (errMsg) {
+    const clean = /expired|invalid/i.test(errMsg)
+      ? 'That email link expired or was already used. Request a fresh login code / link below.'
+      : errMsg;
+    if (AUTH_UI) AUTH_UI.showErr(clean);
+    toast(clean, true);
+    return;
+  }
+
+  const completeSession = (type) => {
+    if (type === 'recovery') {
+      WEB_RECOVERY = true;
+      renderWebAuthGate();
+      if (AUTH_UI) AUTH_UI.showNotice('Set your new password below to enter your workspace.');
+      return Promise.resolve();
+    }
+    if (AUTH_UI) AUTH_UI.showNotice('Completing sign-in and syncing your workspace…');
+    return verifyWebAllowed().then(() => cloudAfterSignIn()).then(() => {
+      if (AUTH_UI) AUTH_UI.showNotice('');
+      cloudSet('ok');
+      toast('Signed in');
+    }, (err) => {
+      cloudSignOut();
+      const msg = (err && err.message) || 'Could not sign in from email link.';
+      if (AUTH_UI) AUTH_UI.showErr(msg);
+      toast(msg, true);
+    });
+  };
+
+  if (access) {
+    cloudKeepSession({
+      access_token: access, refresh_token: refreshTok, expires_in: expiresIn,
+      user: { email: parseJwtEmail(access) }
+    });
+    completeSession(authType);
+  } else if (tokenHash) {
+    if (AUTH_UI) AUTH_UI.showNotice('Verifying your email link…');
+    cloudVerifyTokenHash(tokenHash, authType).then(() => completeSession(authType), (err) => {
+      const msg = /expired|invalid/i.test((err && err.message) || '')
+        ? 'That email link expired or was already used. Request a fresh one below.'
+        : 'Could not verify email link: ' + ((err && err.message) || err);
+      if (AUTH_UI) AUTH_UI.showErr(msg);
+      toast(msg, true);
+    });
+  } else if (pkceCode) {
+    const msg = 'Please use your password or request a new 6-digit login code / link directly from this page.';
+    if (AUTH_UI) AUTH_UI.showErr(msg);
+  }
 }
 
 function bindCloud() {
@@ -11796,6 +12036,8 @@ function init() {
   showView(draftInProgress() ? 'editor' : 'home');
   fitZoom();
   renderWebAuthGate();
+  handleAuthRedirect();
+  window.addEventListener('hashchange', handleAuthRedirect);
 
   /* load() has already tried the store; tell the user straight away rather than at the
      first failed keystroke */

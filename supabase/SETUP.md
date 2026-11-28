@@ -21,25 +21,32 @@ invoice, quotation, challan and proforma formats do not change.
    ```
 4. Press **Run**. It should finish with "Success". (Running it again later is safe.)
 
-## 3. Turn off sign-up and add the 3 people
-1. **Authentication → Sign In / Providers**: turn **off** "Allow new users to sign up". Keep **Email** enabled.
-2. **Authentication → Users → Add user → Create new user**, once for each of the 3 addresses.
-   Tick "Auto confirm user". A password is not needed for signing in to the app.
+## 3. Enable email login & protect sign-ups (₹0 Free tier)
+1. **Authentication → Sign In / Providers → Email**: keep **Email** enabled.
+   - To let authorized company emails register themselves on the website's **Create account** tab: keep **Allow new users to sign up** enabled (`check_allowed_signup` trigger in `schema.sql` blocks any email not listed in `public.allowed_users`).
+   - Optionally disable **Confirm email** under the Email provider if you want listed company emails to register and enter immediately without waiting for a confirmation link.
 
-Both locks matter: only people who are users can receive a code, and only users on the list in step 2
-can add or read backups.
+## 4. Set Site URL & Redirect URLs (fixes broken `localhost:3000` email links!)
+1. Go to **Authentication → URL Configuration**.
+2. Set **Site URL** to your live Cloudflare website address:
+   `https://ssv-quotations.gandhampraveen004.workers.dev` *(or your renamed / custom domain)*.
+3. Under **Redirect URLs**, add:
+   - `https://ssv-quotations.gandhampraveen004.workers.dev/**`
+   - `http://localhost:5173/**` *(for local testing)*
+4. Press **Save**.
 
-## 4. Make the email contain a code
-**Authentication → Emails → Templates → Magic Link**: make sure the message includes the code, for example:
+## 5. Make emails show BOTH the 6-digit code AND a working link
+**Authentication → Emails → Templates** → open **Magic Link** (and **Confirm signup** / **Reset Password**):
+make sure the Magic Link message includes **both** `{{ .Token }}` and `{{ .ConfirmationURL }}`:
 
+```html
+<p>Your 6-digit SSV sign-in code is: <b>{{ .Token }}</b></p>
+<p>Or click to sign in directly: <a href="{{ .ConfirmationURL }}">Sign in to SSV Engineering Works</a></p>
 ```
-Your SSV sign-in code is {{ .Token }}
-```
 
-(Supabase's built-in email sender is limited to a few emails per hour. That is enough for 3 people
-signing in occasionally. If codes stop arriving, set up your own SMTP under Authentication → Emails.)
+(Supabase's built-in email sender is free for small teams. Wait ~60 seconds between resend requests.)
 
-## 5. Give the app the project details
+## 6. Give the app the project details
 **Project Settings → API** (or **Data API**) shows two things:
 - **Project URL** — looks like `https://abcd1234.supabase.co`
 - **anon / public** key — a long text starting `eyJ…` (or `sb_publishable_…`)
@@ -49,18 +56,19 @@ Send these two to whoever maintains the app so they can be built in, **or** past
 
 **Never share or paste the `service_role` / secret key.** It bypasses every rule above.
 
-## 6. Sign in on each device
-**More → Cloud backup** → type your email → **Email me a sign-in code** → type the code → **Sign in**.
+## 7. Sign in on each device
+**More → Cloud backup** → type your email → **Email me a sign-in code** → type the code → **Sign in**
+*(or on the website login page, use Sign in / Create account / Reset password).*
 The first backup is taken immediately, and after that a few seconds after every save.
 
-## 7. One number counter for every device (run once)
+## 8. One number counter for every device (run once)
 **SQL Editor → New query** → paste all of `step2-counter.sql` → **Run**.
 
 After this, every device that is signed in takes new document numbers from one counter, so the website,
 the Windows app and the phone can never hand out the same invoice number. The website will not save a new
 document until this has been run and someone is signed in.
 
-## 8. Keep the free project awake
+## 9. Keep the free project awake
 Supabase pauses a free project after 7 days with no use. Any signed-in device opening the app counts as
 use. If it does pause, the app says so: **supabase.com → your project → Restore project** (free, about two
 minutes), then sign in again.

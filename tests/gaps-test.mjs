@@ -20,17 +20,26 @@ const toast = () => js(`(document.querySelector('.toast')||{}).textContent||''`)
 const iso = (d) => { const t = new Date(); t.setDate(t.getDate() + d); return t.toISOString().slice(0, 10); };
 
 /* the simulated shared counter + website auth */
-let counter = 40; const rpcCalls = [];
+let counter = 40; const rpcCalls = []; const authCalls = [];
 function handle(method, u, body) {
-  const p = new URL(u);
-  if (p.pathname === '/auth/v1/token') return [200, { access_token: 'acc', refresh_token: 'ref', expires_in: 3600, user: { email: 'owner@ssv.test' } }];
+  const p = new URL(u); const j = body ? JSON.parse(body) : null;
+  if (p.pathname.startsWith('/auth/v1/')) authCalls.push({ method, path: p.pathname, redirect: p.searchParams.get('redirect_to'), body: j });
+  if (p.pathname === '/auth/v1/token') return [200, { access_token: 'acc', refresh_token: 'ref', expires_in: 3600, user: { email: (j && j.email) || 'owner@ssv.test' } }];
+  if (p.pathname === '/auth/v1/signup') {
+    if (j && j.email === 'stranger@other.test') return [500, { msg: 'Database error saving new user' }];
+    return [200, { id: 'u1', email: (j && j.email) || 'owner@ssv.test' }];
+  }
+  if (p.pathname === '/auth/v1/otp' || p.pathname === '/auth/v1/recover') return [200, {}];
+  if (p.pathname === '/auth/v1/verify') return [200, { access_token: 'acc', refresh_token: 'ref', expires_in: 3600, user: { email: (j && j.email) || 'owner@ssv.test' } }];
+  if (p.pathname === '/auth/v1/user' && method === 'PUT') return [200, { id: 'u1', email: 'owner@ssv.test' }];
+  if (p.pathname === '/auth/v1/logout') return [204, null];
   if (p.pathname === '/rest/v1/rpc/is_allowed') return [200, true];
-  if (p.pathname === '/rest/v1/rpc/take_number') { const j = JSON.parse(body); rpcCalls.push(j); counter = Math.max(counter, j.p_floor || 0) + 1; return [200, counter]; }
+  if (p.pathname === '/rest/v1/rpc/take_number') { rpcCalls.push(j); counter = Math.max(counter, j.p_floor || 0) + 1; return [200, counter]; }
   if (p.pathname === '/rest/v1/backups') return method === 'GET' ? [200, []] : [201, null];
   return [404, { message: 'not found' }];
 }
 const CORS = [{ name: 'Access-Control-Allow-Origin', value: '*' }, { name: 'Access-Control-Allow-Headers', value: 'apikey, authorization, content-type, prefer' },
-  { name: 'Access-Control-Allow-Methods', value: 'GET, POST, OPTIONS' }, { name: 'Content-Type', value: 'application/json' }];
+  { name: 'Access-Control-Allow-Methods', value: 'GET, POST, PUT, OPTIONS' }, { name: 'Content-Type', value: 'application/json' }];
 
 const line = (desc, price) => ({ id: 'l' + Math.random().toString(36).slice(2, 8), hsn: '7308', description: desc, qty: 1, unit: 'Nos', unitPrice: price, discountPct: 0, taxable: true, rateExpr: '', sectionHeading: false, amountOverride: null });
 const doc = (o) => Object.assign({ docType: 'INVOICE', layout: 'A', committed: true, status: 'issued', customer: { name: 'LOCAL CO', address: 'Hyderabad', pin: '500040', state: 'Telangana', phone: '9848012345', gstin: '36AABCU9603R1ZO', contact: '', email: '' },
@@ -224,6 +233,57 @@ try {
   ok('#1 the counter was told the highest number already here', rpcCalls.length > 0 && rpcCalls[0].p_floor >= 101 && /^SER\|/.test(rpcCalls[0].p_series), JSON.stringify(rpcCalls[0]));
   await click(`document.getElementById('btnSideSignOut')`); await sleep(400);
   ok('#1 sign out returns to the branded login page', await js(`!document.getElementById('webAuthGate').hidden && document.getElementById('app').hidden`));
+
+  // Self-registration + allow-list block + redirect_to
+  await click(`document.querySelector('#waTabs [data-wa-mode="signup"]')`); await sleep(200);
+  await type(`document.getElementById('waEmail')`, 'stranger@other.test');
+  await type(`document.getElementById('waPass')`, 'secret123');
+  await type(`document.getElementById('waPass2')`, 'secret123');
+  await click(`document.getElementById('waBtnSignUp')`); await sleep(500);
+  ok('#1 registration blocks non-allowed email cleanly', /allow-list/i.test(await js(`document.getElementById('waError').textContent`)));
+
+  await type(`document.getElementById('waEmail')`, 'owner@ssv.test');
+  await click(`document.getElementById('waBtnSignUp')`); await sleep(500);
+  const signupCall = authCalls.find((c) => c.path === '/auth/v1/signup' && c.body.email === 'owner@ssv.test');
+  ok('#1 registration sends redirect_to and shows confirmation code step', !!signupCall && /http/.test(signupCall.redirect || '') && !(await js(`document.getElementById('waCodeRow').hidden`)));
+  await type(`document.getElementById('waCode')`, '123456');
+  await click(`document.getElementById('waBtnVerifyCode')`); await sleep(900);
+  ok('#1 verifying confirmation code unlocks website workspace', await js(`document.getElementById('webAuthGate').hidden && !document.getElementById('app').hidden`));
+  await click(`document.getElementById('btnSideSignOut')`); await sleep(400);
+
+  // OTP / Magic Link request + hash callback
+  await type(`document.getElementById('waEmail')`, 'owner@ssv.test');
+  await click(`document.getElementById('waBtnSendCode')`); await sleep(500);
+  const otpCall = authCalls.find((c) => c.path === '/auth/v1/otp');
+  ok('#1 OTP / magic link sends redirect_to URL', !!otpCall && /http/.test(otpCall.redirect || ''));
+  await click(`document.getElementById('waBtnBackPass')`); await sleep(200);
+
+  // Recover email
+  await click(`document.querySelector('#waTabs [data-wa-mode="recover"]')`); await sleep(200);
+  await click(`document.getElementById('waBtnRecover')`); await sleep(500);
+  ok('#1 forgot password sends reset email with redirect_to', authCalls.some((c) => c.path === '/auth/v1/recover' && /http/.test(c.redirect || '')) && /Password reset email sent/.test(await js(`document.getElementById('waNotice').textContent`)));
+
+  // Magic link #access_token hash redirect auto-unlocks and cleans URL hash
+  await js(`localStorage.removeItem('ssv.cloud.session')`);
+  await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
+  await send('Page.navigate', { url: url + '#access_token=acc&refresh_token=ref&expires_in=3600&type=magiclink' }); await sleep(2400);
+  ok('#1 clicking magic link unlocks workspace and cleans hash', await js(`document.getElementById('webAuthGate').hidden && !document.getElementById('app').hidden && location.hash === ''`));
+
+  // token_hash query link verifies cleanly
+  await js(`localStorage.removeItem('ssv.cloud.session')`);
+  await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
+  await send('Page.navigate', { url: url + '?token_hash=th_test_99&type=signup' }); await sleep(2400);
+  ok('#1 token_hash email link verifies and unlocks workspace', await js(`document.getElementById('webAuthGate').hidden && !document.getElementById('app').hidden && location.search === ''`));
+
+  // Recovery link shows Set New Password form and updates password cleanly
+  await js(`localStorage.removeItem('ssv.cloud.session')`);
+  await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
+  await send('Page.navigate', { url: url + '#access_token=acc&refresh_token=ref&expires_in=3600&type=recovery' }); await sleep(2400);
+  ok('#1 recovery link opens inline Set New Password screen', await js(`!document.getElementById('webAuthGate').hidden && !document.getElementById('waResetWrap').hidden`));
+  await type(`document.getElementById('waNewPass')`, 'newpass123');
+  await type(`document.getElementById('waNewPass2')`, 'newpass123');
+  await click(`document.getElementById('waBtnSaveNewPass')`); await sleep(1000);
+  ok('#1 saving new password unlocks workspace', authCalls.some((c) => c.path === '/auth/v1/user' && c.method === 'PUT') && await js(`document.getElementById('webAuthGate').hidden && !document.getElementById('app').hidden`));
 
   ok('no script errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 } catch (e) { fail++; console.log('FAIL crashed', e.message); }

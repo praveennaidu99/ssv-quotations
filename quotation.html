@@ -25,35 +25,79 @@
         <p>Quotations, Challans &amp; GST Invoices</p>
       </div>
     </div>
-    <p class="web-auth-sub">Sign in with your authorized company email to access your workspace, live numbering, and cloud backups.</p>
+
+    <div class="web-auth-tabs" id="waTabs" role="tablist" aria-label="Account options">
+      <button type="button" class="wa-tab active" data-wa-mode="signin" role="tab" aria-selected="true">Sign in</button>
+      <button type="button" class="wa-tab" data-wa-mode="signup" role="tab" aria-selected="false">Create account</button>
+      <button type="button" class="wa-tab" data-wa-mode="recover" role="tab" aria-selected="false">Reset password</button>
+    </div>
+
+    <p class="web-auth-sub" id="waSubtitle">Sign in with your authorized company email to access your workspace, live numbering, and cloud backups.</p>
+
     <form class="web-auth-form" id="webAuthForm" novalidate>
-      <label class="field">
-        <span>Email address</span>
-        <input id="waEmail" type="email" autocomplete="email" placeholder="you@company.com" required>
-      </label>
+      <div id="waEmailWrap">
+        <label class="field">
+          <span>Email address</span>
+          <input id="waEmail" type="email" autocomplete="email" placeholder="you@company.com" required>
+        </label>
+      </div>
+
       <div id="waPassWrap">
         <label class="field">
-          <span>Password</span>
+          <span id="waPassLabel">Password</span>
           <input id="waPass" type="password" autocomplete="current-password" placeholder="Enter your password">
         </label>
       </div>
+
+      <div id="waPass2Wrap" hidden>
+        <label class="field">
+          <span>Confirm password</span>
+          <input id="waPass2" type="password" autocomplete="new-password" placeholder="Re-enter password (min 6 characters)">
+        </label>
+      </div>
+
+      <div id="waResetWrap" hidden class="web-auth-code">
+        <label class="field">
+          <span>New password</span>
+          <input id="waNewPass" type="password" autocomplete="new-password" placeholder="Choose new password (min 6 characters)">
+        </label>
+        <label class="field">
+          <span>Confirm new password</span>
+          <input id="waNewPass2" type="password" autocomplete="new-password" placeholder="Re-enter new password">
+        </label>
+        <div class="web-auth-actions">
+          <button type="button" class="btn btn-primary" id="waBtnSaveNewPass">Save new password &amp; Sign in</button>
+        </div>
+      </div>
+
+      <div class="web-auth-notice" id="waNotice" role="status" hidden></div>
       <div class="web-auth-error" id="waError" role="alert" hidden></div>
+
       <div class="web-auth-actions" id="waPassActions">
         <button type="submit" class="btn btn-primary" id="waBtnSignIn">Sign in</button>
-        <button type="button" class="btn btn-ghost" id="waBtnSendCode">Email me a 6-digit login code</button>
+        <button type="button" class="btn btn-ghost" id="waBtnSendCode">Email me a 6-digit code / link</button>
       </div>
+
+      <div class="web-auth-actions" id="waSignUpActions" hidden>
+        <button type="submit" class="btn btn-primary" id="waBtnSignUp">Create account</button>
+      </div>
+
+      <div class="web-auth-actions" id="waRecoverActions" hidden>
+        <button type="submit" class="btn btn-primary" id="waBtnRecover">Send password reset link</button>
+      </div>
+
       <div class="web-auth-code" id="waCodeRow" hidden>
         <label class="field">
-          <span>6-digit login code</span>
-          <input id="waCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Enter 6-digit code from email">
+          <span>6-digit verification code</span>
+          <input id="waCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Enter code from email (or click emailed link)">
         </label>
         <div class="web-auth-actions">
           <button type="button" class="btn btn-primary" id="waBtnVerifyCode">Verify code &amp; Sign in</button>
-          <button type="button" class="btn btn-ghost" id="waBtnBackPass">Use password instead</button>
+          <button type="button" class="btn btn-ghost" id="waBtnBackPass">Back</button>
         </div>
       </div>
     </form>
-    <p class="web-auth-foot">Protected by Supabase Auth · Allowed company accounts only</p>
+    <p class="web-auth-foot">Free Supabase Auth · Restricted to authorized SSV accounts</p>
   </div>
 </main>
 

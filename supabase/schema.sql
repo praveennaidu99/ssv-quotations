@@ -41,6 +41,28 @@ $$;
 revoke all on function public.is_allowed() from public, anon;
 grant execute on function public.is_allowed() to authenticated;
 
+-- reject Sign Up attempts in auth.users unless the email is already in public.allowed_users.
+-- This lets allowed company emails self-register safely on the website Create Account tab
+-- while keeping random strangers completely blocked at the database level.
+create or replace function public.enforce_allowed_signup() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not exists (
+    select 1 from public.allowed_users a
+    where a.email = lower(coalesce(new.email, ''))
+  ) then
+    raise exception 'Signups are restricted to allowed company emails' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.enforce_allowed_signup() from public, anon, authenticated;
+
+drop trigger if exists check_allowed_signup on auth.users;
+create trigger check_allowed_signup
+  before insert on auth.users
+  for each row execute function public.enforce_allowed_signup();
+
 -- ---------- 2. the backups ----------
 create table if not exists public.backups (
   id           bigint generated always as identity primary key,
