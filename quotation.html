@@ -87,9 +87,34 @@
     <button class="tab" data-view="settings">
       <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></span><span class="tab-label">More</span>
     </button>
+    <!-- The chat assistant (desktop: bottom of the sidebar). Not a .tab, so the router ignores it. -->
+    <button type="button" class="side-assist" id="assistOpen" aria-expanded="false" aria-controls="assistPanel" title="Make a document by chat">
+      <span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.6A8 8 0 1 1 21 12z"/><path d="M8.5 10.5h7M8.5 13.5h4.5"/></svg></span><span class="tab-label">Assistant</span>
+    </button>
     <button class="tab" data-view="editor" data-primary="no">Document</button>
     <button class="tab" data-view="import" data-primary="no">Import</button>
   </nav>
+
+  <!-- The chat assistant: fills the editor from a typed request. On the phone it opens from the round button. -->
+  <button type="button" class="assist-fab" id="assistFab" aria-expanded="false" aria-controls="assistPanel" aria-label="Assistant"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.6A8 8 0 1 1 21 12z"/><path d="M8.5 10.5h7M8.5 13.5h4.5"/></svg></button>
+  <section class="assist-panel" id="assistPanel" hidden aria-label="Assistant">
+    <header class="as-head">
+      <div><b>Assistant</b><small id="assistMode"></small></div>
+      <button type="button" class="icon-btn" id="assistClose" aria-label="Close the assistant">✕</button>
+    </header>
+    <div class="as-log" id="assistLog" aria-live="polite"></div>
+    <div class="as-chips" id="assistChips">
+      <button type="button" class="chip" data-as="Quotation for ">Quotation…</button>
+      <button type="button" class="chip" data-as="Invoice for ">Invoice…</button>
+      <button type="button" class="chip" data-as="Delivery challan for ">Challan…</button>
+      <button type="button" class="chip" data-as="Proforma for ">Proforma…</button>
+      <button type="button" class="chip" data-as="Add ">Add items…</button>
+    </div>
+    <form class="as-form" id="assistForm">
+      <textarea id="assistInput" rows="2" placeholder="e.g. Quotation for ARMTEC: 10 flange @750, 2 bend @1800" aria-label="Message"></textarea>
+      <button type="submit" class="btn btn-primary">Send</button>
+    </form>
+  </section>
 
   <!-- Shown only if the browser refuses to store anything — which is what iOS Safari
        does with a file opened from the Files app, and what any browser does in private
@@ -168,7 +193,13 @@
 
         <div class="dash-head">
           <div class="dash-titles">
-            <h1 class="dash-title">Overview</h1>
+            <div class="dash-title-row">
+              <h1 class="dash-title">Overview</h1>
+              <label class="field-inline dash-fy-wrap">
+                <span>FY</span>
+                <select id="homeFy" class="inline-select" aria-label="Financial year"></select>
+              </label>
+            </div>
             <p class="dash-sub" id="dashSub"></p>
           </div>
           <!-- A form, so the phone keyboard shows a search key and Enter has a defined
@@ -229,6 +260,8 @@
           </div>
         </div>
 
+        <div id="homeMultiYear" hidden></div>
+
       </div>
     </section>
 
@@ -246,9 +279,14 @@
           <h1 id="editorTitle">Document</h1>
           <span class="screen-sub" id="editorSubtitle"></span>
         </div>
+        <div class="ed-view-modes" id="editorViewModes" role="group" aria-label="Editor view mode">
+          <button type="button" class="ed-mode-btn" data-ed-mode="form">Focus Form</button>
+          <button type="button" class="ed-mode-btn active" data-ed-mode="split">Split View</button>
+          <button type="button" class="ed-mode-btn" data-ed-mode="preview">Preview</button>
+        </div>
       </div>
 
-      <div class="split">
+      <div class="split" id="editorSplit">
 
         <div class="pane pane-form">
 
@@ -270,7 +308,10 @@
 
             <div class="grid grid-3">
               <label class="field">
-                <span>Number</span>
+                <span style="display:flex;justify-content:space-between;align-items:center;">
+                  <span>Number</span>
+                  <button type="button" class="btn btn-tiny" id="btnAutoNum" title="Auto-fill with next sequence number" style="padding:1px 6px;font-size:11px;height:auto;line-height:1.4">↺ Auto</button>
+                </span>
                 <input type="text" id="q_number" placeholder="auto">
                 <span class="hint number-note" id="numberNote" hidden></span>
               </label>
@@ -297,8 +338,10 @@
                     <option value="QUOTATION">QUOTATION</option>
                     <option value="PROFORMA INVOICE">PROFORMA INVOICE</option>
                     <option value="INVOICE">INVOICE</option>
-                    <option value="ESTIMATE">ESTIMATE</option>
+                    <option value="TAX INVOICE">TAX INVOICE</option>
                     <option value="DELIVERY CHALLAN">DELIVERY CHALLAN</option>
+                    <option value="CREDIT NOTE">CREDIT NOTE</option>
+                    <option value="ESTIMATE">ESTIMATE</option>
                   </select>
                 </label>
                 <label class="field" data-layouts="A B">
@@ -363,22 +406,31 @@
                 </div>
               </div>
             </details>
-            <!-- only the grid forms print a shipping box -->
-            <details class="fold" data-layouts="A B">
-              <summary>Shipping address <small>— same as billing unless you change it</small></summary>
-              <label class="field checkline">
-                <input type="checkbox" id="sh_same" checked>
-                <span>Same as billing</span>
-              </label>
-              <div class="grid grid-2" id="shipFields">
-                <label class="field span-2"><span>Name</span><input type="text" id="sh_name"></label>
-                <label class="field span-2"><span>Address</span><textarea id="sh_address" rows="3"></textarea></label>
-                <label class="field"><span>Pin</span><input type="text" id="sh_pin"></label>
-                <label class="field"><span>State</span><input type="text" id="sh_state"></label>
-                <label class="field"><span>Cell</span><input type="text" id="sh_phone"></label>
-                <label class="field"><span>GSTIN</span><input type="text" id="sh_gstin"></label>
+            <!-- Invoices (A), Delivery Challans (B), and Credit Notes (CN) print Billing + Shipping -->
+            <div class="ship-box" id="shipBox" data-layouts="A B CN">
+              <div class="ship-head">
+                <label class="field checkline ship-toggle">
+                  <input type="checkbox" id="sh_diff">
+                  <span>Shipping address is different from billing</span>
+                </label>
+                <input type="checkbox" id="sh_same" checked hidden aria-hidden="true">
+                <button type="button" class="btn btn-tiny" id="btnCopyBillToShip" hidden>Copy from Billing</button>
               </div>
-            </details>
+              <div class="grid grid-2" id="shipFields" hidden>
+                <label class="field span-2">
+                  <span>Shipping / Site name <small>— type 1 or 2 letters to pick a past client</small></span>
+                  <input type="text" id="sh_name" placeholder="Consignee / delivery site name">
+                </label>
+                <label class="field span-2">
+                  <span>Shipping address <small>(one line per line)</small></span>
+                  <textarea id="sh_address" rows="3" placeholder="Site / factory / village address"></textarea>
+                </label>
+                <label class="field"><span>Pin</span><input type="text" id="sh_pin" placeholder="505 185" inputmode="numeric"></label>
+                <label class="field"><span>State</span><input type="text" id="sh_state" placeholder="Telangana"></label>
+                <label class="field"><span>Cell</span><input type="text" id="sh_phone" inputmode="tel"></label>
+                <label class="field"><span>GSTIN</span><input type="text" id="sh_gstin" placeholder="36ABCDE1234F1Z5"></label>
+              </div>
+            </div>
           </div>
 
           <!-- 2 · Items -->
@@ -400,8 +452,8 @@
                   <tr>
                     <th class="col-h">#</th>
                     <th>Description of work</th>
-                    <th class="col-hsn" data-layouts="A B C2">HSN/SAC</th>
-                    <th class="col-n" data-layouts="A B">Quantity</th>
+                    <th class="col-hsn" data-layouts="A B C C2">HSN/SAC</th>
+                    <th class="col-n" data-layouts="A B C">Quantity</th>
                     <th class="col-u" data-layouts="A B">Unit</th>
                     <th class="col-n" data-layouts="A B C C2">Unit price</th>
                     <th class="col-rx" data-layouts="C">Rate expression</th>
@@ -413,6 +465,9 @@
                 </thead>
                 <tbody id="linesBody"></tbody>
               </table>
+            </div>
+            <div class="lines-foot" id="linesFoot">
+              <button type="button" class="btn-add-bottom" id="btnAddLineBottom">+ Add another item</button>
             </div>
             <details class="fold">
               <summary>More — add from the price list, clear blank rows, help</summary>
@@ -515,6 +570,8 @@
           </details>
         </div>
 
+        <div class="ed-resizer" id="editorResizer" role="separator" aria-orientation="vertical" aria-label="Resize form and preview panes" title="Drag to resize · Double-click to reset"></div>
+
         <div class="pane pane-preview" id="panePreview">
           <div class="preview-bar">
             <span class="preview-what">A4 · <b id="pageCount">1 page</b></span>
@@ -551,6 +608,7 @@
         <button class="btn btn-lg btn-ghost btn-phone-only" id="btnTogglePreview">Preview</button>
         <button class="btn btn-lg" id="btnMakeInvoice" hidden>Make GST invoice</button>
         <button class="btn btn-lg" id="btnPayments" hidden>Payments</button>
+        <button class="btn btn-lg" id="btnCreditNote" hidden>Make credit note</button>
         <button class="btn btn-lg btn-primary" id="btnSaveQuote">Save</button>
       </div>
     </section>
@@ -686,6 +744,231 @@
           <p class="hint" id="billReaderNote" hidden></p>
         </div>
 
+        <!-- ---------------- EXCEL REGISTERS & BOOKS (PURCHASE & SALES) ---------------- -->
+        <div class="card reg-hub-card" id="excelHubCard">
+          <div class="card-head" style="flex-wrap:wrap;gap:12px;align-items:flex-start">
+            <div style="display:flex;align-items:center;gap:14px">
+              <span class="reg-hub-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+              </span>
+              <div>
+                <h2 style="font-size:18px;font-weight:750;color:var(--ls-navy);margin:0 0 2px">Excel Books &amp; Tax Registers</h2>
+                <small style="color:var(--ink-faint)">100% formatted Annual Purchase &amp; Sales Bills Excel (.xlsx) with monthly sums &amp; CA audit layout</small>
+              </div>
+            </div>
+
+            <!-- Segmented Control Tabs & Financial Year -->
+            <div class="row-actions wrap" style="gap:10px;margin-left:auto">
+              <div class="reg-nav" role="tablist" aria-label="Register Type">
+                <button type="button" class="reg-tab active" id="tabRegPurchase" role="tab" aria-selected="true">🛒 Purchase Bills</button>
+                <button type="button" class="reg-tab" id="tabRegSales" role="tab" aria-selected="false">📈 Sales Bills</button>
+                <button type="button" class="reg-tab" id="tabRegDual" role="tab" aria-selected="false">📁 Both (CA Book)</button>
+              </div>
+              <label class="field-inline" style="margin:0;font-size:12.5px;font-weight:600">
+                <span>FY</span>
+                <select id="regFySelect" class="inline-select" style="min-height:34px;padding:2px 10px;font-weight:650">
+                  <option value="2026-27" selected>2026-27</option>
+                  <option value="2025-26">2025-26</option>
+                  <option value="2024-25">2024-25</option>
+                  <option value="all">All years</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <!-- PANEL 1: PURCHASE BILLS -->
+          <div id="panelRegPurchase" class="reg-panel">
+            <div class="reg-toolbar">
+              <div class="reg-kpi-bar" id="regPurchaseKpi">
+                <span class="reg-kpi"><b>72</b> bills</span>
+                <span class="reg-kpi-sep">•</span>
+                <span class="reg-kpi"><b>₹33,02,901</b> total</span>
+                <span class="reg-kpi-sep">•</span>
+                <span class="reg-kpi"><b>8</b> months (Apr–Nov)</span>
+                <span class="reg-kpi-sep">•</span>
+                <span class="reg-kpi"><b>2</b> sellers</span>
+              </div>
+              <div class="row-actions wrap" style="gap:8px">
+                <button type="button" class="btn btn-primary" id="btnDlPurchaseXlsx" style="background:#1b7e43;border-color:#1b7e43;font-weight:650">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  Download Purchase Excel (.xlsx)
+                </button>
+                <button type="button" class="btn btn-small" id="btnAddPurchaseRow">+ Add bill</button>
+                <button type="button" class="btn btn-small" id="btnTogglePurchaseTools">Importer &amp; tailors</button>
+                <button type="button" class="btn btn-small" id="btnSyncPurchaseToLedger" title="Add these bills into the local Bills Ledger">Sync to Ledger</button>
+                <button type="button" class="btn btn-small" id="btnResetPurchaseSample" title="Reload original 72 vouchers">Reset</button>
+              </div>
+            </div>
+
+            <!-- Importer & Tailoring Drawer (collapsible) -->
+            <div id="purchaseToolsDrawer" class="reg-drawer" style="display:none">
+              <div class="stmt-config-grid" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(280px, 1fr));gap:16px;margin:12px 0">
+                <div>
+                  <label class="field" style="margin-bottom:6px">
+                    <span class="label">Party / Seller Name</span>
+                    <input type="text" id="stmtSeller" placeholder="e.g. G.P.TRADERS" value="G.P.TRADERS" class="input">
+                  </label>
+                  <div class="chips" id="stmtCompanyPills" style="gap:5px;flex-wrap:wrap">
+                    <button type="button" class="chip on" data-co="G.P.TRADERS" data-tailor="SIT-{no}">G.P.TRADERS</button>
+                    <button type="button" class="chip" data-co="BEST MART COMPANY" data-tailor="HO26SI {no}">BEST MART</button>
+                    <button type="button" class="chip" data-co="SHRIRAM FASTENERS" data-tailor="SRF/{no}/25-26">SHRIRAM FASTENERS</button>
+                    <button type="button" class="chip" data-co="CASTWELL FOUNDRIES" data-tailor="CF/25-26/{no}">CASTWELL</button>
+                    <button type="button" class="chip" data-co="SRI BALAJI IRON &amp; STEELS" data-tailor="{no}/2025-2026">SRI BALAJI IRON</button>
+                  </div>
+                </div>
+
+                <div>
+                  <label class="field" style="margin-bottom:6px">
+                    <span class="label">Invoice Number Tailor / Pattern</span>
+                    <select id="stmtTailorSelect" class="inline-select" style="width:100%">
+                      <option value="SIT-{no}">SIT-{no} (e.g. SIT-12 for G.P. Traders)</option>
+                      <option value="HO26SI {no}">HO26SI {no} (Best Mart)</option>
+                      <option value="{no}">{no} (Exact Vch No. as in statement)</option>
+                      <option value="SRF/{no}/25-26">SRF/{no}/25-26 (Shriram Fasteners)</option>
+                      <option value="CF/25-26/{no}">CF/25-26/{no} (Castwell Foundries)</option>
+                      <option value="{no}/2025-2026">{no}/2025-2026 (Sri Balaji Iron)</option>
+                      <option value="custom">Custom pattern / prefix...</option>
+                    </select>
+                  </label>
+                  <div id="stmtCustomPatternWrap" style="display:none;margin-top:6px">
+                    <input type="text" id="stmtCustomPattern" placeholder="e.g. SIT-{no} or INV-{no}" class="input">
+                    <small class="hint">Use <code>{no}</code> where the voucher number goes</small>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Drop zone & paste -->
+              <input type="file" id="stmtPdfInput" accept="application/pdf" hidden>
+              <div class="bill-drop stmt-drop" id="stmtDropZone" role="button" tabindex="0" aria-label="Upload ledger statement PDF" style="background:#f4fbf6;outline-color:#81c784">
+                <span class="bill-drop-ico" style="background:#1b7e43" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                </span>
+                <div class="bill-drop-t">
+                  <b id="stmtDropTitle">Upload Statement PDF or Paste Vouchers</b>
+                  <small id="stmtDropSub">Extracts sales vouchers from PDF statements or paste raw CSV text (e.g. 1,G.P.TRADERS,SIT-12,2026-04-01,42846)</small>
+                </div>
+                <div class="row-actions wrap">
+                  <button type="button" class="btn btn-primary" id="btnStmtUpload" style="background:#1b7e43;border-color:#1b7e43">Upload PDF</button>
+                  <button type="button" class="btn" id="btnStmtPaste">Paste text / CSV</button>
+                </div>
+              </div>
+
+              <!-- Progress bar -->
+              <div id="stmtProgressWrap" style="display:none;margin-top:12px">
+                <div class="bq-prog"><span id="stmtProgressBar" style="width:0%"></span></div>
+                <p class="hint" id="stmtProgressText" style="margin-top:6px">Reading PDF...</p>
+              </div>
+
+              <!-- Paste area -->
+              <div id="stmtPasteWrap" style="display:none;margin-top:12px">
+                <label class="field">
+                  <span class="label">Paste Voucher Text or CSV Lines</span>
+                  <textarea id="stmtPasteArea" rows="5" class="input" style="font-family:monospace;font-size:12px" placeholder="Paste statement text or CSV rows here..."></textarea>
+                </label>
+                <div class="row-actions" style="margin-top:8px">
+                  <button type="button" class="btn btn-primary" id="btnStmtParseText" style="background:#1b7e43;border-color:#1b7e43">Parse &amp; Append</button>
+                  <button type="button" class="btn" id="btnStmtCancelPaste">Cancel</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Month filter chips -->
+            <div class="reg-month-bar">
+              <span class="reg-filter-lbl">Month:</span>
+              <div class="chips" id="purchaseMonthChips"></div>
+            </div>
+
+            <!-- Table preview -->
+            <div class="lines-wrap reg-table-wrap">
+              <table class="grid-table bill-table reg-table" id="regPurchaseTable">
+                <thead>
+                  <tr>
+                    <th style="width:50px">SI.NO</th>
+                    <th>SELLER</th>
+                    <th>INVOICE NO</th>
+                    <th>DATE</th>
+                    <th class="col-n">TOTAL (₹)</th>
+                    <th>MONTH</th>
+                    <th class="col-a"></th>
+                  </tr>
+                </thead>
+                <tbody id="regPurchaseBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- PANEL 2: SALES BILLS -->
+          <div id="panelRegSales" class="reg-panel" style="display:none">
+            <div class="reg-toolbar">
+              <div class="reg-kpi-bar" id="regSalesKpi"></div>
+              <div class="row-actions wrap" style="gap:8px">
+                <button type="button" class="btn btn-primary" id="btnDlSalesXlsx" style="background:#1f5fbf;border-color:#1f5fbf;font-weight:650">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  Download Sales Excel (.xlsx)
+                </button>
+                <button type="button" class="btn btn-small" id="btnAddSalesRow">+ Add sale</button>
+                <button type="button" class="btn btn-small" id="btnRefreshSalesFromDb">Refresh from invoices</button>
+              </div>
+            </div>
+
+            <!-- Month filter chips -->
+            <div class="reg-month-bar">
+              <span class="reg-filter-lbl">Month:</span>
+              <div class="chips" id="salesMonthChips"></div>
+            </div>
+
+            <!-- Table preview -->
+            <div class="lines-wrap reg-table-wrap">
+              <table class="grid-table bill-table reg-table" id="regSalesTable">
+                <thead>
+                  <tr>
+                    <th style="width:50px">SI.NO</th>
+                    <th>BUYER / CUSTOMER</th>
+                    <th>INVOICE NO</th>
+                    <th>DATE</th>
+                    <th class="col-n">TOTAL (₹)</th>
+                    <th>MONTH</th>
+                    <th class="col-a"></th>
+                  </tr>
+                </thead>
+                <tbody id="regSalesBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- PANEL 3: BOTH (CA YEAR-END WORKBOOK) -->
+          <div id="panelRegDual" class="reg-panel" style="display:none">
+            <div class="reg-dual-card">
+              <div class="reg-dual-info">
+                <h3>Master Annual CA Register Workbook</h3>
+                <p>One consolidated Excel workbook containing both <b>Purchase Bills</b> and <b>Sales Bills</b> in dedicated sheets, fully formatted with monthly subtotal sums (<code>=SUM(...)</code>), financial year grand totals, and thin gridlines ready for tax audit.</p>
+                <div class="reg-dual-sheets-preview">
+                  <div class="reg-sheet-badge">
+                    <span class="reg-badge-dot pur"></span>
+                    <div>
+                      <b>Sheet 1: Purchase Bills</b>
+                      <small id="regDualPurSummary">72 bills • ₹33,02,901</small>
+                    </div>
+                  </div>
+                  <div class="reg-sheet-badge">
+                    <span class="reg-badge-dot sal"></span>
+                    <div>
+                      <b>Sheet 2: Sales Bills</b>
+                      <small id="regDualSalSummary">Invoices from database</small>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="reg-dual-actions">
+                <button type="button" class="btn btn-primary btn-lg" id="btnDlDualXlsx" style="background:#0f6f43;border-color:#0f6f43;font-weight:700">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px;margin-right:6px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  Download Complete CA Workbook (.xlsx)
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- readings waiting to be checked -->
         <div class="bill-queue" id="billQueue" hidden></div>
 
@@ -745,6 +1028,10 @@
               <input type="date" id="payTrackFrom"></label>
             <label class="field"><span>Payment due after <small>(days)</small></span>
               <input type="number" id="payCreditDays" min="0" step="1" inputmode="numeric"></label>
+            <label class="field"><span>Follow up a quotation after <small>(days)</small></span>
+              <input type="number" id="followDays" min="1" step="1" inputmode="numeric"></label>
+            <label class="field"><span>Quick-add items shown in the editor</span>
+              <input type="number" id="quickN" min="0" max="30" step="1" inputmode="numeric"></label>
           </div>
           <div class="lines-wrap">
             <table class="grid-table recv-table">
@@ -760,7 +1047,7 @@
             <div class="row-actions">
               <select id="payFilter" class="inline-select" aria-label="Show">
                 <option value="open">Not fully paid</option><option value="overdue">Overdue</option>
-                <option value="paid">Paid</option><option value="">All invoices</option></select>
+                <option value="paid">Paid</option><option value="over">Extra received</option><option value="">All invoices</option></select>
             </div>
           </div>
           <div class="lines-wrap">
@@ -786,15 +1073,21 @@
             <div id="expBars" class="exp-bars"></div>
           </div>
           <div class="card">
-            <div class="card-head"><h2>Year-end files for your CA</h2></div>
-            <p class="hint">One workbook with every sheet, or each register on its own.</p>
-            <div class="row-actions wrap">
-              <button type="button" class="btn btn-primary" id="btnYearBook">Year workbook (Excel)</button>
-              <button type="button" class="btn btn-small" id="btnCsvSales">Sales register (.csv)</button>
-              <button type="button" class="btn btn-small" id="btnCsvPurch">Purchase register (.csv)</button>
-              <button type="button" class="btn btn-small" id="btnCsvPay">Payments (.csv)</button>
-              <button type="button" class="btn btn-small" id="btnCsvGst">GST summary (.csv)</button>
-            </div>
+            <div class="card-head"><h2>Top suppliers</h2><span class="muted" id="vendTotal"></span></div>
+            <div id="moneyTopVendors" class="exp-bars"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Year-end files for your CA</h2></div>
+          <p class="hint">One workbook with every sheet, or each register on its own.</p>
+          <div class="row-actions wrap">
+            <button type="button" class="btn btn-primary" id="btnYearBook">Year workbook (Excel)</button>
+            <button type="button" class="btn btn-small" id="btnOpenRegHub" style="font-weight:650;color:var(--brand)">📊 Annual Excel Registers (.xlsx)</button>
+            <button type="button" class="btn btn-small" id="btnCsvSales">Sales register (.csv)</button>
+            <button type="button" class="btn btn-small" id="btnCsvPurch">Purchase register (.csv)</button>
+            <button type="button" class="btn btn-small" id="btnCsvPay">Payments (.csv)</button>
+            <button type="button" class="btn btn-small" id="btnCsvGst">GST summary (.csv)</button>
           </div>
         </div>
 
@@ -857,6 +1150,11 @@
           <div class="list-head-top">
             <h1>Products</h1>
             <div class="row-actions wrap">
+              <select id="rateScope" class="inline-select" aria-label="Which products go in the rate list">
+                <option value="all">All products (or what you searched)</option>
+                <option value="recent">Quoted in the last 12 months</option>
+                <option value="top">Top 50 most used</option>
+              </select>
               <button class="btn" id="btnRateList" title="Your price list as a letterhead PDF (only what the search shows, if you searched)">Rate list PDF</button>
               <button class="btn btn-wa" id="btnRateShare">Send rate list</button>
               <button class="btn btn-primary" id="btnAddItem">+ Add product</button>
@@ -923,17 +1221,26 @@
 
     <!-- ---------------- CUSTOMERS ---------------- -->
     <section class="view" id="view-customers" hidden>
-      <div class="card">
-        <div class="card-head">
-          <h2>Customers</h2>
-          <div class="row-actions">
-            <input type="search" id="custSearch" placeholder="Search…">
-            <button class="btn btn-small btn-primary" id="btnAddCustomer">+ Add customer</button>
+      <div class="screen">
+        <div class="list-head">
+          <div class="list-head-top">
+            <h1>Customers</h1>
+            <div class="row-actions wrap">
+              <button class="btn btn-primary" id="btnAddCustomer">+ Add customer</button>
+            </div>
           </div>
         </div>
-        <div class="chips cust-chips" id="custChips" role="group" aria-label="Show customers"></div>
-        <div class="cust-grid" id="custGrid"></div>
-        <p class="hint">The quickest way to add one: fill in the billing address on a document and press <b>Save as customer</b>.</p>
+
+        <div class="list-tools">
+          <input type="search" id="custSearch" class="list-search" enterkeyhint="search"
+                 placeholder="Search customer, phone, GSTIN…" aria-label="Search customers">
+          <div class="chips cust-chips" id="custChips" role="group" aria-label="Show customers"></div>
+        </div>
+
+        <div class="card">
+          <div class="cust-grid" id="custGrid"></div>
+          <p class="hint">The quickest way to add one: fill in the billing address on a document and press <b>Save as customer</b>.</p>
+        </div>
       </div>
     </section>
 
@@ -970,7 +1277,11 @@
                  changed from here; the preview only shows it. -->
             <div class="logo-preview logo-fixed" id="logoPreview"><span>No logo</span></div>
             <div class="logo-actions">
-              <p class="hint" style="margin:0">The SSV logo is built into the app and printed on every document.</p>
+              <p class="hint" style="margin:0">The built-in steam boiler image prints on all documents (Tax Invoices, Quotations, Challans, Proformas &amp; Credit Notes); uncheck below to use the round SSV emblem instead.</p>
+              <label class="field checkline" style="margin:2px 0 4px">
+                <input type="checkbox" id="s_useBoilerOnQuotation">
+                <span>Use steam boiler image on all documents</span>
+              </label>
               <label class="field">
                 <span>Height on page (mm) <small>— 18 gives ≈70px wide; max 20</small></span>
                 <input type="number" id="s_logoHeight" min="8" max="20" step="1">
@@ -1168,6 +1479,13 @@
         <!-- Cloud backup (Step 1 of the online version). A copy of the same backup file,
              kept in Supabase a few seconds after every save. Logic: "Cloud backup" in app.js;
              permissions: supabase/schema.sql. -->
+        <div class="card" id="dataCheckCard">
+          <div class="card-head"><h2>Data check</h2><span class="muted" id="dataCheckCount"></span></div>
+          <p class="hint">Mistakes the old-file reader made, found by looking at the data: dates in the future and tax
+            that does not match the rate printed on the invoice. Nothing changes until you press a button.</p>
+          <div id="dataCheckBody"></div>
+        </div>
+
         <div class="card" id="cloudCard">
           <div class="card-head"><h2>Cloud backup</h2><span class="pill draft" id="cloudPill">Off</span></div>
           <p class="hint">A copy of all your data — the same file as <b>Download backup</b> — is kept online a few

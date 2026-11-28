@@ -24,9 +24,11 @@ Run this again after every change, then upload again (step 2).
 
 To update later: open the project → **Create deployment** → drag `web/dist` again.
 
-## 3. Lock it to your emails (Cloudflare Access) — do this straight away
-The site includes your signature image (every printed document needs it), so it must not be open to
-the public.
+## 3. Lock it to your emails (Cloudflare Access) — recommended
+Since 21 November 2026 the signature image is NOT a file on the website: it reaches the website inside
+your data, after sign-in. The app's code and the bank details printed on invoices are still readable by
+anyone who has the address, so putting Access in front is still the tidy thing to do (free, 50 people).
+The site is now a Worker (`ssv-quotations`), so in step 2 below choose that Worker's address.
 1. In the Pages project → **Settings** → **General** → **Access policy** → **Enable** (this protects the
    preview addresses).
 2. **Zero Trust** (left menu; choose the **Free** plan if asked) → **Access** → **Applications** →

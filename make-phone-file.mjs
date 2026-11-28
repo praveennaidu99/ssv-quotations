@@ -42,7 +42,7 @@ const backupArg = process.argv[2];
 /* The same applies to the logo, which ui.css uses as the sidebar / top-bar mark. */
 const CSS_REFS = [
   ['url("fonts/urbanist.woff2")', 'data:font/woff2;base64,' + b64('assets/fonts/urbanist.woff2')],
-  ['url("logo.png")', 'data:image/png;base64,' + b64('assets/logo.png')]
+  ['url("ssv-logo.png")', 'data:image/png;base64,' + b64('assets/ssv-logo.png')]
 ];
 let ui = read('assets/ui.css');
 for (const [ref, data] of CSS_REFS) {
@@ -59,9 +59,11 @@ let js = read('assets/app.js');
 /* The logo and signature default to relative paths; inside a single file they have to
    be the image data itself. Both quoted forms are covered — the paths appear as
    defaults and again in the one-time seeding in load(). */
-const logo = dataUri('assets/logo.png');
+const logo = dataUri('assets/ssv-logo.png');
+const boiler = dataUri('assets/boiler-logo.png');
 const sign = dataUri('assets/signature.png');
-js = js.split("'assets/logo.png'").join(JSON.stringify(logo))
+js = js.split("'assets/ssv-logo.png'").join(JSON.stringify(logo))
+       .split("'assets/boiler-logo.png'").join(JSON.stringify(boiler))
        .split("'assets/signature.png'").join(JSON.stringify(sign));
 
 /* Only a path the code would actually LOAD matters. app.js mentions asset file names in
@@ -87,12 +89,13 @@ if (backupArg) {
   delete data.working;            // start on a fresh document, not the PC's half-typed one
 
   /* A backup taken on the PC stores the logo and signature as the RELATIVE PATHS
-     'assets/logo.png' and 'assets/signature.png' — that is all the PC ever needed. Baked
+     'assets/ssv-logo.png' and 'assets/signature.png' — that is all the PC ever needed. Baked
      in unchanged they would override the inlined images and the phone would show a broken
      logo and no signature: the seed wins over the defaults, and there is no assets folder
      next to the file. So the same substitution applied to the script is applied here. */
   let seedJson = JSON.stringify(data)
-    .split('"assets/logo.png"').join(JSON.stringify(logo))
+    .split('"assets/ssv-logo.png"').join(JSON.stringify(logo))
+    .split('"assets/boiler-logo.png"').join(JSON.stringify(boiler))
     .split('"assets/signature.png"').join(JSON.stringify(sign));
 
   const leftover = [...seedJson.matchAll(/"[^"]*assets\/[^"]*"/g)].map((m) => m[0]);

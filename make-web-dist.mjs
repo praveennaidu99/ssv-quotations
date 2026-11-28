@@ -10,9 +10,10 @@
    from the staged page, so nothing tries to load it (the Import screen already says so
    when the archive is absent).
 
-   The signature image IS included, because every printed document needs it. That is one
-   reason the site must sit behind Cloudflare Access (only your email addresses can open
-   it) — see DEPLOY-WEB.md.
+   The signature image is NOT included (2026-11-21): anyone with the link could download it.
+   The PC embeds it in the data, so it reaches the website with the cloud backup after
+   sign-in. The page also declares itself the website (SSV_DEVICE_ROLE = 'web'), which makes
+   every new number come from the shared counter in Supabase.
 
        node make-web-dist.mjs
    ========================================================= */
@@ -29,8 +30,8 @@ const FILES = [
   'assets/storage.js',
   'assets/merge.js',
   'assets/app.js',
-  'assets/logo.png',
-  'assets/signature.png',
+  'assets/ssv-logo.png',
+  'assets/boiler-logo.png',
   'assets/icon-180.png',
   'assets/fonts/urbanist.woff2',
   /* offline bill readers (Bills screen), loaded only when a bill is read */
@@ -68,6 +69,9 @@ let html = fs.readFileSync(path.join(HERE, 'quotation.html'), 'utf8');
 const ARCHIVE_TAG = '<script src="assets/archive-data.js"></script>';
 if (!html.includes(ARCHIVE_TAG)) throw new Error('quotation.html no longer loads the archive the way this script expects — check it');
 html = html.split(ARCHIVE_TAG).join('<!-- archive-data.js is not published on the website (make-web-dist.mjs) -->');
+if (!html.includes('<script src="assets/storage.js"></script>')) throw new Error('quotation.html no longer loads storage.js the expected way');
+html = html.replace('<script src="assets/storage.js"></script>', () => "<script>window.SSV_DEVICE_ROLE = 'web';</script>\n<script src=\"assets/storage.js\"></script>");
+if (/signature\.png/.test(fs.readdirSync(path.join(DIST, 'assets')).join(' '))) throw new Error('the signature must not be published');
 html = html.replace('</head>', () =>
   '<link rel="icon" href="assets/icon-180.png">\n' +
   '<link rel="apple-touch-icon" href="assets/icon-180.png">\n' +

@@ -34,3 +34,11 @@ local.properties
 Thumbs.db
 ARCHIVE-ANALYSIS.md
 .wrangler/
+
+# test output (browser profiles, downloads, screenshots)
+tests/.out/
+.dev.vars
+
+# private exported spreadsheets and local scratch scripts
+*.xlsx
+scratch/

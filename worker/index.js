@@ -1,0 +1,139 @@
+/* =========================================================
+   worker/index.js — the website's one piece of server code (2026-11-21).
+
+   Everything else on the site is static files (web/dist). This adds one address:
+
+       POST /api/assist   the chat assistant
+
+   It turns a typed request ("quotation for ARMTEC, 10 flange @750") into a plan the app
+   fills into the editor. It uses Cloudflare Workers AI through the AI binding, so there is
+   NO API key anywhere — not in the app, not in this file. On the Workers Free plan the
+   daily allowance (10,000 neurons, about 120 chat messages) costs nothing; past it the
+   assistant answers with an error until the next day, and nothing is ever billed.
+
+   Only people allowed in Supabase (public.is_allowed()) can use it, so a stranger with
+   the link cannot use up the daily allowance.
+   ========================================================= */
+const MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+const SUPABASE = 'https://obilpqktsamyjyynnvdj.supabase.co';
+const ANON = 'sb_publishable_0aGLjOqFYzGDE5APJQnEqA_q-qvubRo';   /* public key, safe here */
+
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Max-Age': '86400'
+};
+const json = (body, status = 200) => new Response(JSON.stringify(body), {
+  status, headers: Object.assign({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, CORS)
+});
+
+const SYSTEM = `You are the assistant inside SSV Engineering Works' quotation and invoice app (Hyderabad, India).
+You help the owner make documents by chat. You never save or issue anything: you fill the editor, and the
+person checks it and presses Save.
+
+Answer ONLY with one JSON object:
+- reply: one or two short sentences for the person, in the same language and style they wrote in
+  (English, Telugu or Telugu written in English letters).
+- action: "new" to start a new document, "update" to change the document open in the editor,
+  "question" when you need something before you can act, "none" for anything else.
+- docType: quotation | invoice | delivery_challan | proforma_invoice. ("quote"/"estimate" = quotation,
+  "bill"/"tax invoice" = invoice, "DC"/"challan" = delivery_challan, "PI" = proforma_invoice.)
+  For a credit note, set action "none" and tell them to open the invoice and press "Make credit note".
+- customerId: the id from the CUSTOMERS list when the person clearly means one of them; else "".
+- customerName: the name as typed when it is not in the list; else "".
+- lines: the items. productId from the PRODUCTS list when it clearly matches, else "". description as
+  the product's own description when matched, else as typed (UPPER CASE). qty (default 1). unit if said.
+  rate: only a price the person actually gave; 0 when they gave none — the app then uses the last rate.
+  NEVER invent a price.
+- replaceLines: true when the person wants the items replaced, false to add to the existing ones.
+- projectTitle, reference: only when the person says them; else "".
+- tax: "igst", "cgst_sgst" or "none" only when the person asks; else "" (the app decides from the GSTIN).
+
+ASK, DO NOT GUESS: if the name typed fits more than one customer in the list (for example two ARMTEC entries),
+or an item fits more than one product (for example "flange" when there is a 4 INCH and a 6 INCH), set action
+"question", leave lines empty, and ask which one, naming the choices. When the person answers, act on the whole request.
+Use action "update" only when OPEN IN THE EDITOR shows an unsaved document; otherwise "new".`;
+
+const SCHEMA = {
+  type: 'object',
+  properties: {
+    reply: { type: 'string' },
+    action: { type: 'string', enum: ['new', 'update', 'question', 'none'] },
+    docType: { type: 'string', enum: ['quotation', 'invoice', 'delivery_challan', 'proforma_invoice', ''] },
+    customerId: { type: 'string' },
+    customerName: { type: 'string' },
+    lines: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          productId: { type: 'string' }, description: { type: 'string' },
+          qty: { type: 'number' }, unit: { type: 'string' }, rate: { type: 'number' }
+        },
+        required: ['description']
+      }
+    },
+    replaceLines: { type: 'boolean' },
+    projectTitle: { type: 'string' },
+    reference: { type: 'string' },
+    tax: { type: 'string', enum: ['igst', 'cgst_sgst', 'none', ''] }
+  },
+  required: ['reply', 'action']
+};
+
+async function allowed(token) {
+  if (!token) return false;
+  try {
+    const r = await fetch(SUPABASE + '/rest/v1/rpc/is_allowed', {
+      method: 'POST', body: '{}',
+      headers: { apikey: ANON, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }
+    });
+    return r.ok && (await r.json()) === true;
+  } catch (e) { return false; }
+}
+
+async function assist(request, env) {
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+  if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+  const token = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+  /* Trying it on this PC with `wrangler dev`: .dev.vars sets LOCAL_DEV=yes (that file is never
+     deployed), and the address must be localhost — a request through Cloudflare never has it. */
+  const local = env.LOCAL_DEV === 'yes' && /^(localhost|127\.0\.0\.1)$/.test(new URL(request.url).hostname);
+  if (!local && !(await allowed(token))) return json({ error: 'Sign in first (More → Cloud backup) to use the chat assistant.' }, 401);
+  if (!env.AI) return json({ error: 'The AI binding is missing from wrangler.jsonc' }, 500);
+
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'Bad request' }, 400); }
+  const history = (Array.isArray(body.messages) ? body.messages : []).slice(-10)
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 3000) }));
+  if (!history.length || history[history.length - 1].role !== 'user') return json({ error: 'Nothing to answer' }, 400);
+  const context = String(body.context || '').slice(0, 14000);
+
+  try {
+    const out = await env.AI.run(MODEL, {
+      messages: [{ role: 'system', content: SYSTEM + '\n\n' + context }].concat(history),
+      response_format: { type: 'json_schema', json_schema: SCHEMA },
+      max_tokens: 900
+    });
+    let r = out && out.response;
+    if (typeof r === 'string') { try { r = JSON.parse(r); } catch (e) { r = { reply: r, action: 'none' }; } }
+    if (!r || typeof r !== 'object') r = { reply: 'Sorry, I could not work that out.', action: 'none' };
+    return json({ result: r, usage: out && out.usage ? out.usage : null });
+  } catch (e) {
+    const m = String((e && e.message) || e);
+    const used = /neuron|daily|limit|quota|429|exceed/i.test(m);
+    return json({ error: used
+      ? 'The free daily allowance is used up. It resets at 5:30 am India time — typed commands still work.'
+      : 'The assistant could not answer (' + m.slice(0, 160) + ').' }, used ? 429 : 502);
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === '/api/assist') return assist(request, env);
+    return env.ASSETS.fetch(request);
+  }
+};

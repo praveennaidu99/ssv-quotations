@@ -239,7 +239,7 @@ function lsWrite(data) {
 
 function lsBlank() {
   return { version: 2, settings: null, quotes: [], items: [], customers: [],
-           working: null, importLog: null, migrations: {}, bills: [], _meta: {} };
+           working: null, importLog: null, migrations: {}, bills: [], deletions: [], _meta: {} };
 }
 
 function lsApply(plan) {
@@ -261,6 +261,7 @@ function lsApply(plan) {
     if (m.key === 'importLog') data.importLog = m.value;
     if (m.key === 'appMigrations') data.migrations = m.value;
     if (m.key === 'bills') data.bills = m.value;   /* uploaded bills & receipts (2026-11-17) */
+    if (m.key === 'deletions') data.deletions = m.value;   /* what was deleted on purpose (2026-11-21) */
   }
   const FIELD = { documents: 'quotes', products: 'items', customers: 'customers' };
   for (const r of plan.remove || []) {
@@ -372,6 +373,7 @@ async function loadAll() {
     importLog: meta.importLog || null,
     migrations: meta.appMigrations || {},
     bills: Array.isArray(meta.bills) ? meta.bills : [],
+    deletions: Array.isArray(meta.deletions) ? meta.deletions : [],
     _meta: meta
   };
 }
@@ -433,6 +435,7 @@ async function replaceAll(data) {
     t.objectStore('meta').put({ key: 'importLog', value: data.importLog || null, updatedAt: when });
     t.objectStore('meta').put({ key: 'appMigrations', value: data.migrations || {}, updatedAt: when });
     t.objectStore('meta').put({ key: 'bills', value: Array.isArray(data.bills) ? data.bills : [], updatedAt: when });
+    t.objectStore('meta').put({ key: 'deletions', value: Array.isArray(data.deletions) ? data.deletions : [], updatedAt: when });
   });
 }
 

@@ -1,0 +1,126 @@
+// The chat assistant in the app: typed commands offline, the AI (simulated) when signed in, nothing saved by itself.
+//   node tests/chat-test.mjs <app url> <out dir>
+import { spawn } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
+const [url, out] = process.argv.slice(2);
+const port = 9363, prof = path.join(out, 'cdp-chat'); fs.rmSync(prof, { recursive: true, force: true });
+const SB = 'https://test.supabase.co', WK = 'https://ssv-quotations.gandhampraveen004.workers.dev';
+const edge = spawn('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', ['--headless=new', '--disable-gpu', '--hide-scrollbars',
+  `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`, 'about:blank'], { stdio: 'ignore' });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let ws, id = 0; const P = new Map(); const errors = [];
+const send = (m, p = {}) => new Promise((r) => { const i = ++id; P.set(i, r); ws.send(JSON.stringify({ id: i, method: m, params: p })); });
+const js = async (e) => { const r = await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true });
+  if (r.result?.exceptionDetails) throw new Error(e.slice(0, 80) + ' -> ' + r.result.exceptionDetails.exception?.description); return r.result?.result?.value; };
+let pass = 0, fail = 0; const ok = (n, c, x = '') => { if (c) { pass++; console.log('PASS', n, x); } else { fail++; console.log('FAIL', n, x); } };
+const say = async (text, wait = 700) => { await js(`(()=>{const i=document.getElementById('assistInput');i.value=${JSON.stringify(text)};document.getElementById('assistForm').requestSubmit();})()`); await sleep(wait); };
+const lastReply = () => js(`[...document.querySelectorAll('#assistLog .as-assistant')].pop()?.textContent||''`);
+const lines = () => js(`[...document.querySelectorAll('#linesBody tr')].map(tr=>[tr.querySelector('[data-f="qty"]')?.value, tr.querySelector('[data-f="description"]')?.value, tr.querySelector('[data-f="unitPrice"]')?.value].join('|')).filter(x=>!/^\\|?\\|/.test(x)&&x.split('|')[1])`);
+
+let aiReply = null; const aiRequests = [];
+const CORS = [{ name: 'Access-Control-Allow-Origin', value: '*' }, { name: 'Access-Control-Allow-Headers', value: 'authorization, content-type, apikey, prefer' },
+  { name: 'Access-Control-Allow-Methods', value: 'GET, POST, OPTIONS' }, { name: 'Content-Type', value: 'application/json' }];
+try {
+  for (let i = 0; i < 200 && !ws; i++) { try { const l = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); const p = l.find((t) => t.type === 'page'); if (p) ws = new WebSocket(p.webSocketDebuggerUrl); } catch {} await sleep(200); }
+  if (ws.readyState !== 1) await new Promise((r) => ws.addEventListener('open', r));
+  ws.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (m.id && P.has(m.id)) { P.get(m.id)(m); P.delete(m.id); return; }
+    if (m.method === 'Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog', { accept: true });
+    if (m.method === 'Fetch.requestPaused') {
+      const q = m.params.request;
+      const done = (code, body) => send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: code, responseHeaders: CORS, body: Buffer.from(body == null ? '' : JSON.stringify(body)).toString('base64') });
+      if (q.method === 'OPTIONS') return done(204, null);
+      if (q.url.startsWith(WK + '/api/assist')) { aiRequests.push({ headers: q.headers, body: JSON.parse(q.postData) }); const [c, b] = aiReply; return done(c, b); }
+      if (q.url.includes('/rest/v1/backups')) return done(q.method === 'GET' ? 200 : 201, q.method === 'GET' ? [] : null);
+      return done(404, { message: 'nf' });
+    }
+    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails?.exception?.description || m.params.exceptionDetails?.text); });
+  await send('Page.enable'); await send('Runtime.enable');
+  await send('Fetch.enable', { patterns: [{ urlPattern: SB + '/*' }, { urlPattern: WK + '/*' }] });
+  await send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 950, deviceScaleFactor: 1, mobile: false });
+  await send('Page.navigate', { url }); await sleep(2500);
+
+  const base = await js(`SSVStore.loadAll()`);
+  base.customers = [
+    { id: 'c1', name: 'ARMTEC ENGINEERINGS', address: 'Hyderabad', pin: '500040', state: 'Telangana', phone: '9848012345', gstin: '36AABCU9603R1ZO', aliases: [], sources: [] },
+    { id: 'c2', name: 'DELHI STEEL CO', address: 'New Delhi', pin: '110001', state: 'Delhi', phone: '9811012345', gstin: '07AAACR5055K1Z9', aliases: [], sources: [] }];
+  base.items = [
+    { id: 'p1', description: 'MS FLANGE 4 INCH', hsn: '7307', unit: 'Nos', unitPrice: 0, latestRate: 750, rateHistory: [], aliases: [], useCount: 5 },
+    { id: 'p2', description: 'IBR BEND 1 1/2 INCH', hsn: '7307', unit: 'Nos', unitPrice: 0, latestRate: 1800, rateHistory: [], aliases: [], useCount: 3 },
+    { id: 'p3', description: 'GASKET', hsn: '4016', unit: 'Nos', unitPrice: 200, rateHistory: [], aliases: [], useCount: 9 }];
+  base.quotes = [];
+  await js(`SSVStore.replaceAll(${JSON.stringify(base)})`);
+  await send('Page.reload'); await sleep(2500);
+
+  /* the button is at the bottom of the sidebar and opens the panel */
+  const pos = await js(`(()=>{const b=document.getElementById('assistOpen').getBoundingClientRect();const n=document.getElementById('tabs').getBoundingClientRect();return {b:b.bottom,n:n.bottom,vis:b.width>0}})()`);
+  ok('Assistant button sits at the bottom of the sidebar', pos.vis && pos.n - pos.b < 40, JSON.stringify(pos));
+  await js(`document.getElementById('assistOpen').click()`); await sleep(300);
+  ok('the chat opens, with a greeting', !(await js(`document.getElementById('assistPanel').hidden`)) && /Tell me what to make/.test(await lastReply()));
+  ok('signed out it says typed commands', /typed commands/.test(await js(`document.getElementById('assistMode').textContent`)));
+
+  /* 1. typed command, offline reader, no AI */
+  await say('Quotation for ARMTEC: 10 flange @750, 2 bend @1800');
+  const l1 = await lines();
+  ok('a typed command starts a quotation for the saved customer', (await js(`document.getElementById('c_name').value`)) === 'ARMTEC ENGINEERINGS' && (await js(`document.querySelector('#sheet .d-ctitle')?.textContent`)) === 'QUOTATION');
+  ok('…with both items, matched to the price list, at the typed rates', l1.length === 2 && /10\|MS FLANGE 4 INCH\|750/.test(l1[0]) && /2\|IBR BEND 1 1\/2 INCH\|1800/.test(l1[1]), JSON.stringify(l1));
+  ok('the reply says to check and Save', /Check it and press Save/.test(await lastReply()), await lastReply());
+  await say('add 5 gasket');
+  const l2 = await lines();
+  ok('"add 5 gasket" adds a line at the last known rate', l2.length === 3 && /5\|GASKET\|200/.test(l2[2]), JSON.stringify(l2));
+  ok('the AI was not used for plain commands', aiRequests.length === 0);
+
+  /* 2. free chat, signed out → asks to sign in, nothing changes */
+  await say('can you make something for the delhi people');
+  ok('free chat while signed out asks to sign in', /Sign in/.test(await lastReply()));
+
+  /* 3. signed in: the AI (simulated) fills an invoice; the app adds the rate and the tax */
+  await js(`localStorage.setItem('ssv.cloud.config', JSON.stringify({url:'${SB}', anonKey:'anon-key-for-testing-1234567890'}));
+            localStorage.setItem('ssv.cloud.session', JSON.stringify({access:'acc-1',refresh:'ref',expiresAt:Date.now()+3600000,email:'owner@ssv.test'}))`);
+  aiReply = [200, { result: { reply: 'Invoice for Delhi Steel with 3 flanges.', action: 'new', docType: 'invoice', customerId: 'c2', customerName: '', replaceLines: true,
+    lines: [{ productId: 'p1', description: 'MS FLANGE 4 INCH', qty: 3, unit: '', rate: 0 }], projectTitle: '', reference: 'PO 55', tax: '' } }];
+  await say('delhi vaalla ki 3 flanges bill cheyyi', 1200);
+  const req = aiRequests[0];
+  ok('the AI is asked, signed in, from the PC app address', !!req && req.headers.Authorization === 'Bearer acc-1');
+  ok('it is sent only the matching customers and products, not the whole data', !!req && /DELHI STEEL CO/.test(req.body.context) && !/ARMTEC/.test(req.body.context.split('CUSTOMERS')[1].split('PRODUCTS')[0]) && /MS FLANGE 4 INCH \| Nos \| 750/.test(req.body.context), req && req.body.context.split('\n').slice(0, 6).join(' / '));
+  ok('the AI plan fills an invoice for that customer', (await js(`document.getElementById('c_name').value`)) === 'DELHI STEEL CO' && (await js(`document.querySelector('#sheet .d-title')?.textContent`)) === 'INVOICE');
+  const l3 = await lines();
+  ok('the rate the AI left out comes from the price list', l3.length === 1 && /3\|MS FLANGE 4 INCH\|750/.test(l3[0]), JSON.stringify(l3));
+  ok('another state → IGST 18% by itself', (await js(`document.getElementById('t_tax1Label').value`)) === 'IGST');
+  ok('reference filled', (await js(`document.getElementById('q_reference').value`)) === 'PO 55');
+  ok('the AI reply is shown', /Invoice for Delhi Steel/.test(await lastReply()));
+
+  /* 4. the AI asks back */
+  aiReply = [200, { result: { reply: 'Which flange — 4 inch or 6 inch?', action: 'question' } }];
+  await say('add a flange', 900);
+  ok('a question from the AI is shown and changes nothing', /Which flange/.test(await lastReply()) && (await lines()).length === 1);
+
+  /* 5. allowance used up → plain message; a typed command still works through the reader */
+  aiReply = [429, { error: 'The free daily allowance is used up. It resets at 5:30 am India time — typed commands still work.' }];
+  await say('something the reader cannot read', 900);
+  ok('daily limit reached → told plainly', /allowance is used up/.test(await lastReply()));
+  await say('add 2 gasket and 1 bend', 900);
+  ok('…and commands still fill the editor', (await lines()).length === 3, JSON.stringify(await lines()));
+
+  /* 6. nothing was ever saved by the assistant */
+  const d = await js(`SSVStore.loadAll()`);
+  ok('the assistant saved nothing — the person presses Save', d.quotes.length === 0);
+
+  /* 7. a saved document is not changed */
+  await js(`document.getElementById('btnSaveQuote').click()`); await sleep(900);
+  await say('add 1 gasket');
+  ok('a saved document is not changed by chat', /already saved/.test(await lastReply()));
+
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
+  await js(`document.getElementById('assistInput').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`); await sleep(200);
+  ok('Escape closes the chat', await js(`document.getElementById('assistPanel').hidden`));
+
+  /* 8. phone */
+  await send('Emulation.setDeviceMetricsOverride', { width: 380, height: 800, deviceScaleFactor: 2, mobile: true }); await sleep(500);
+  const ph = await js(`(()=>{const f=document.getElementById('assistFab').getBoundingClientRect();return {fab:f.width>0, side:document.getElementById('assistOpen').getBoundingClientRect().width, w:document.documentElement.scrollWidth}})()`);
+  ok('on the phone a round button opens it, no sideways scroll', ph.fab && ph.side === 0 && ph.w <= 380, JSON.stringify(ph));
+  await js(`document.getElementById('assistFab').click()`); await sleep(300);
+  const pw = await js(`document.getElementById('assistPanel').getBoundingClientRect().width`);
+  ok('the chat fits the phone screen', pw > 300 && pw <= 380, String(pw));
+
+  ok('no script errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+} catch (e) { fail++; console.log('FAIL crashed', e.message); }
+finally { console.log(`\n${pass} passed, ${fail} failed`); try { ws.close(); } catch {} edge.kill(); process.exit(fail ? 1 : 0); }

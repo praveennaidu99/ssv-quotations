@@ -1,0 +1,56 @@
+import { spawn } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
+const [url, out, name] = process.argv.slice(2); const port = 9348; const prof = path.join(out, 'cdp-sug2'); fs.rmSync(prof, { recursive: true, force: true });
+const edge = spawn('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', ['--headless=new','--disable-gpu','--hide-scrollbars',`--remote-debugging-port=${port}`,`--user-data-dir=${prof}`,'about:blank'], {stdio:'ignore'});
+const sleep = (ms) => new Promise(r => setTimeout(r, ms)); let ws, id = 0; const P = new Map();
+const send = (m, p = {}) => new Promise(r => { const i = ++id; P.set(i, r); ws.send(JSON.stringify({ id: i, method: m, params: p })); });
+const js = async (e) => (await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true })).result?.result?.value;
+for (let i = 0; i < 50 && !ws; i++) { try { const l = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); const p = l.find(t => t.type === 'page'); if (p) ws = new WebSocket(p.webSocketDebuggerUrl); } catch {} await sleep(200); }
+if (ws.readyState !== 1) await new Promise(r => ws.addEventListener('open', r));
+ws.addEventListener('message', e => { const m = JSON.parse(e.data); if (m.id && P.has(m.id)) { P.get(m.id)(m); P.delete(m.id); } if (m.method==='Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog',{accept:true}); });
+await send('Page.enable'); await send('Runtime.enable'); await send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 1500, deviceScaleFactor: 1, mobile: false });
+await send('Page.navigate', { url }); await sleep(3000);
+await js(`document.getElementById('btnNewQuote').click()`); await sleep(700);
+let pass=0, fail=0; const ok=(n,c,x='')=>{ if(c){pass++;console.log('PASS',n,x)} else {fail++;console.log('FAIL',n,x)} };
+const type = async (sel, v) => js(`(()=>{const i=${sel};i.focus();i.value=${JSON.stringify(v)};i.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+const panel = () => js(`JSON.stringify([...document.querySelectorAll('#acPanel:not([hidden]) .ac-opt')].map(o=>o.textContent))`).then(JSON.parse);
+const pick = (i) => js(`(()=>{const o=document.querySelectorAll('#acPanel .ac-opt')[${i}];o.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true}));o.click()})()`);
+const desc = `document.querySelector('#linesBody [data-f="description"]')`;
+await js(`document.querySelector('#tabs .tab[data-view="import"]').click()`); await sleep(800);
+await js(`document.getElementById('btnRunImport').click()`); await sleep(6000);
+const newDoc = async (L) => { await js(`document.getElementById('btnNewQuote').click()`); await sleep(700); await js(`(document.querySelector('#newDocChoices button[data-layout="${L}"]')||{click(){}}).click()`); await sleep(1200); };
+const prodCount = async () => { await js(`document.querySelector('#tabs .tab[data-view="items"]').click()`); await sleep(500); await sleep(400); return js(`SSVStore.loadAll().then((d) => d.items.length)`); };   /* the list shows 31 at a time; count the store */
+const p0 = await prodCount();
+// doc 1: a brand-new client and a brand-new item, typed straight in, never "added"
+await newDoc('A');
+await type(`document.getElementById('c_name')`, 'ZEBRA TEST FABRICATORS'); await js(`document.getElementById('acPanel').hidden=true`);
+await type(`document.getElementById('c_gstin')`, '36ABCDE1234F1Z5');
+await type(desc, 'ZX TEST GASKET 4 INCH'); await js(`document.getElementById('acPanel').hidden=true`);
+await type(`document.querySelector('#linesBody [data-f="unitPrice"]')`, '750');
+await js(`document.querySelector('#linesBody [data-f="unitPrice"]').dispatchEvent(new Event('change',{bubbles:true}))`); await sleep(300);
+await js(`document.getElementById('btnSaveQuote').click()`); await sleep(1500);
+ok('typing a new item does not clutter the price list on its own', (await prodCount()) === p0, p0);
+// doc 2
+await newDoc('C');
+await type(`document.getElementById('c_name')`, 'ZE'); await sleep(400);
+let z = await panel();
+ok('new client suggested after saving', z.some(t=>t.includes('ZEBRA TEST FABRICATORS')), z[0]);
+await pick(z.findIndex(t=>t.includes('ZEBRA'))); await sleep(400);
+ok('picking the client fills GSTIN', (await js(`document.getElementById('c_gstin').value`)) === '36ABCDE1234F1Z5');
+await type(desc, 'ZX TE'); await sleep(400);
+z = await panel();
+const zi = z.findIndex(t=>t.includes('ZX TEST GASKET'));
+ok('item from a past document suggested with its rate', zi>=0 && z[zi].includes('from past documents') && z[zi].includes('750'), z[zi]);
+await pick(zi); await sleep(500);
+const v = await js(`JSON.stringify({d:${desc}.value,p:document.querySelector('#linesBody [data-f="unitPrice"]').value})`);
+ok('picking it fills description and rate', v.includes('ZX TEST GASKET 4 INCH') && v.includes('750'), v);
+await type(desc, 'ZX TE'); await sleep(400);
+z = await panel();
+ok('after picking, it is a saved product', z.some(t=>t.includes('ZX TEST GASKET') && !t.includes('from past documents')), z[0]);
+ok('price list grew by exactly one', (await prodCount()) === p0 + 1);
+await newDoc('A');
+await type(`document.getElementById('c_name')`, 'AR'); await sleep(300);
+ok('saved customers still suggested', (await panel()).some(t=>t.includes('ARMTEC')));
+await type(desc, 'BEND'); await sleep(300);
+ok('saved products still suggested', (await panel()).length > 0);
+console.log(`\n${pass} passed, ${fail} failed`);
+edge.kill();

@@ -29,7 +29,8 @@ const FILES = [
   'assets/merge.js',
   'assets/app.js',
   'assets/archive-data.js',
-  'assets/logo.png',
+  'assets/ssv-logo.png',
+  'assets/boiler-logo.png',
   'assets/signature.png',
   'assets/icon-180.png',
   'assets/fonts/urbanist.woff2',      /* the interface font, referenced from ui.css */

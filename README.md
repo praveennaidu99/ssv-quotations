@@ -963,6 +963,45 @@ Every save backs up, compressed. An empty device never uploads, so it cannot rep
 | **HSN summary table** under GST invoices | Settings switch, off by default |
 | **Quick add** — your 8 most used items as one-tap chips | Editor, step 2 |
 
+## Fixes from the QA review (21 November 2026)
+
+| What | How it works now |
+|---|---|
+| **Invoice numbers never repeat across devices** | Signed in to the cloud, every NEW document takes its number from one shared counter in Supabase (run `supabase/step2-counter.sql` once). The website numbers ONLY that way — signed out, it refuses to save a new document. The PC and phone fall back to their own counter when offline. The counter is always told the highest number already here, so it starts above the archive. |
+| **Credit notes** | A saved invoice → **Make credit note** (editor button or the ⋯ menu). Its own form and series (`CN/001/26-27`). It is taken off the invoice's balance, Sales and GST to pay. |
+| **Deleting an invoice with payments** | Asks you to type DELETE, and suggests a credit note instead. |
+| **Extra received** | More paid than owed shows "₹… extra received — refund or adjust", never "Paid". Money → filter **Extra received**. |
+| **Tax default** | CGST 9% + SGST 9%. A customer whose GSTIN starts with another state's code gets IGST 18% automatically (only on unsaved documents, never over rates you chose). The old CGST + IGST default was switched once. |
+| **Format checks** | GSTIN (including its check letter), cell, pin and e-way no. turn red when they cannot be right; Save asks once. Nothing is blocked. |
+| **Two devices** | Payments recorded on both devices are both kept. Anything deleted or merged away is remembered, so another device's copy does not bring it back; a customer/product deleted on one device goes on the other too (documents are never removed by a merge). |
+| **Data check** (Settings) | Lists archive mistakes — dates in the future, tax that does not match the printed rate — with Open and a one-tap fix. The value as first read is kept on the document. |
+| **Undo tidy** | Customers → **Undo tidy** puts back every entry "Tidy all" changed. |
+| **Follow up** | Quotations past their valid-until date are listed apart, with **Mark as expired**. Days before a follow-up and the number of quick-add items are in Money → ⚙ settings. |
+| **Jobs** | Documents made from another (quotation → invoice) keep a link to it, so editing the Reference no longer breaks the chain. |
+| **Rate list** | Choose: all products / quoted in the last 12 months / top 50 most used. |
+| **PDF** | About a quarter smaller and several times faster; the text inside can now be searched and copied. |
+| **Escape** closes any pop-up. **Signature** is no longer a public file on the website — it travels with your data. Clear messages when Supabase is paused or a password is wrong. |
+
+**Tests:** `node tests/run-all.mjs` runs all ten browser suites (about 200 checks) against this folder; `node tests/run-all.mjs gaps` runs just the checks for the fixes above. They need Microsoft Edge, and the archive file for the suites that import it.
+
+## The chat assistant (21 November 2026)
+
+**Assistant** at the bottom of the sidebar (on the phone: the round button). Type what you want:
+
+- `Quotation for ARMTEC: 10 flange @750, 2 bend @1800, project 6-TONE BOILER ERECTION`
+- `delhi steel ki 3 bends 2 gaskets tho bill cheyyi` (Telugu in English letters works too)
+- `add 5 gasket` — adds to the document that is open
+
+It fills the editor — customer, items, last rates, IGST/CGST from the GSTIN — and **never saves**: you check and
+press Save. If a name fits two customers or two products, it asks which one.
+
+- **AI:** Cloudflare Workers AI (Llama 3.3 70B) through `worker/index.js` at `/api/assist`. No API key exists anywhere.
+  Free plan: 10,000 neurons a day, about 200 messages; past that it says so until 5:30 am India time — **no charge
+  is possible on the free plan**. Only people allowed in Supabase can use it (sign in first).
+- **Typed commands** (`number item @rate`) work offline and signed out, with no AI.
+- What is sent to the AI: the conversation, the open document, and only the customers and products whose names match
+  the words typed — never the whole database.
+
 ## Changing the printed page
 
 The printed document lives in exactly two places, separate from the rest of the app:

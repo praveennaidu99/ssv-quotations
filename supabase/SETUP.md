@@ -53,6 +53,18 @@ Send these two to whoever maintains the app so they can be built in, **or** past
 **More → Cloud backup** → type your email → **Email me a sign-in code** → type the code → **Sign in**.
 The first backup is taken immediately, and after that a few seconds after every save.
 
+## 7. One number counter for every device (run once)
+**SQL Editor → New query** → paste all of `step2-counter.sql` → **Run**.
+
+After this, every device that is signed in takes new document numbers from one counter, so the website,
+the Windows app and the phone can never hand out the same invoice number. The website will not save a new
+document until this has been run and someone is signed in.
+
+## 8. Keep the free project awake
+Supabase pauses a free project after 7 days with no use. Any signed-in device opening the app counts as
+use. If it does pause, the app says so: **supabase.com → your project → Restore project** (free, about two
+minutes), then sign in again.
+
 ## Restoring
 **More → Cloud backup → Show backups** lists the copies, newest first, with the device and the person.
 - **Download** saves that copy as a normal backup file.

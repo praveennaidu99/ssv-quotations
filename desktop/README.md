@@ -14,7 +14,7 @@ src-tauri/
   src/main.rs         ~200 lines: two file dialogs and a self-check. No business logic.
   diag.js             the self-check that runs inside the packaged app (SSV_DIAG only)
   capabilities/       what the page is allowed to ask the shell for: the core, nothing else
-  icons/              built from ../assets/logo.png with `tauri icon`
+  icons/              built from ../assets/ssv-logo.png with `tauri icon`
 ```
 
 ## Building

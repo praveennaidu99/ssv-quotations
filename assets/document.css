@@ -64,6 +64,11 @@
 /* height comes from Settings as an inline style; width stays automatic so the
    logo keeps its proportions. max-width is only a runaway guard. */
 .d-head-logo img{display:block;width:auto;max-width:62mm}
+.d-head-logo.is-boiler{left:0mm;top:0mm;height:28mm;align-items:flex-start}
+.d-head-logo.is-boiler img{display:block;height:28mm;width:auto;max-width:31mm;object-fit:contain}
+.d-head:has(.d-head-logo.is-boiler) .d-brand-1{font-size:34pt}
+.d-head:has(.d-head-logo.is-boiler) .d-brand-2{font-size:30pt}
+.d-head:has(.d-head-logo.is-boiler) .d-hline{font-size:7.2pt}
 .d-head-mid{text-align:center}
 
 /* Both name lines are the same size. Leading is tight because two lines of 35pt
@@ -218,14 +223,27 @@
   font-size:calc(var(--fs) * 1.15);margin:3mm 0 1.5mm;
 }
 
-/* C's four columns */
+/* C's columns: S.NO, DESCRIPTION OF WORK, HSN/SAC CODE, QUANTITY, UNIT RATE, TOTAL AMOUNT */
+/* Total fixed = 10+24+24+26+28 = 112mm; description gets remaining ~68mm on A4 */
 .d-citems{margin-top:1.5mm}
-.d-citems .w-csl{width:13mm}
-.d-citems .w-crate{width:34mm}
-.d-citems .w-camt{width:32mm}
-.d-citems .w-chsn{width:30mm}
-.d-citems th{text-transform:uppercase}
+.d-citems .w-csl{width:10mm}
+.d-citems .w-chsn{width:24mm}
+.d-citems .w-cqty{width:24mm}
+.d-citems .w-crate{width:26mm}
+.d-citems .w-camt{width:28mm}
+.d-citems th{
+  text-transform:uppercase;
+  word-break:normal;
+  overflow-wrap:normal;
+  white-space:normal;
+  font-size:calc(var(--fs) * .88);
+  padding:1.6mm 1mm;
+  letter-spacing:-0.15px;
+}
 .d-citems td.sl{text-align:center}
+.d-citems td.hsn{text-align:center;font-variant-numeric:tabular-nums}
+.d-citems td.qty{text-align:center;font-variant-numeric:tabular-nums}
+.d-citems td.unit{text-align:center}
 /* the rate expression is working shown to the customer — kept whole, never wrapped
    mid-expression, and set in the same tabular figures as the money column */
 .d-citems td.rateexpr{

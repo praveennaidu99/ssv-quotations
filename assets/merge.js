@@ -111,6 +111,41 @@
     return out;
   }
 
+  /* ---------- what was deleted on purpose (2026-11-21) ----------
+     Each device keeps a short note of what it deleted or merged away: {store, id, at}.
+     Without it, a customer merged into another on the PC came straight back the next time
+     the phone's work was added, because the phone still had it. With it:
+       - a record either device deleted is never ADDED back by a merge
+       - a customer, product, bill or payment the OTHER device deleted is removed here too,
+         unless it was changed here after that deletion (then it is kept — someone still
+         wanted it)
+       - documents are never removed from this device by a merge: a document is a record of
+         what was issued. One deleted elsewhere is only kept from coming back. */
+  var TOMB_STORES = { documents: 1, customers: 1, products: 1, bills: 1, payments: 1 };
+  function tombKey(t) { return t.store + '|' + t.id; }
+  function unionDeletions(a, b) {
+    var out = [], seen = Object.create(null);
+    (a || []).concat(b || []).forEach(function (t) {
+      if (!t || !t.id || !TOMB_STORES[t.store]) return;
+      var k = tombKey(t);
+      if (seen[k] === undefined) { seen[k] = out.length; out.push(copy(t)); }
+      else if (String(t.at || '') > String(out[seen[k]].at || '')) out[seen[k]] = copy(t);
+    });
+    return out;
+  }
+  function tombIndex(list) {
+    var m = Object.create(null);
+    (list || []).forEach(function (t) { if (t && t.id) m[tombKey(t)] = t; });
+    return m;
+  }
+  /** Payments on an invoice from both devices: every payment either side recorded, minus the
+      ones either side removed. Payments are not part of the printed document, so this is
+      allowed even on an issued invoice. */
+  function mergePayments(a, b, tombs) {
+    return unionBy(a || [], b || [], function (p) { return String(p && p.id); })
+      .filter(function (p) { return p && !tombs['payments|' + p.id]; });
+  }
+
   function newer(a, b) {
     return String(b && b.updatedAt || '') > String(a && a.updatedAt || '') ? b : a;
   }
@@ -178,12 +213,26 @@
     var mine = byId(local.quotes), out = (local.quotes || []).map(copy);
     var index = Object.create(null);
     out.forEach(function (q, i) { index[q.id] = i; });
-    var sum = { add: 0, same: 0, updated: 0, conflict: 0, historicalUntouched: 0 };
+    var sum = { add: 0, same: 0, updated: 0, conflict: 0, historicalUntouched: 0, keptDeleted: 0, payments: 0 };
+    var tombs = opts.tombs || Object.create(null);
+
+    /* payments recorded on either device come together first, on every shared document */
+    (incoming.quotes || []).forEach(function (inc) {
+      var loc = mine[inc.id];
+      if (!loc) return;
+      var pays = mergePayments(loc.payments, inc.payments, tombs);
+      if (stable(pays) !== stable(loc.payments || [])) {
+        var i = index[loc.id];
+        out[i].payments = pays;
+        sum.payments++;
+      }
+    });
 
     (incoming.quotes || []).forEach(function (inc) {
       var loc = mine[inc.id];
       var label = String(inc.number || inc.docType || inc.id);
 
+      if (!loc && tombs['documents|' + inc.id]) { sum.keptDeleted++; return; }
       if (!loc) {
         var added = copy(inc);
         /* where this record came from, on the record itself — the document already carries
@@ -197,7 +246,7 @@
         return;
       }
 
-      if (same(loc, inc)) { sum.same++; return; }
+      if (same(loc, inc, ['payments'])) { sum.same++; return; }
 
       /* An id held by two documents that are plainly not the same document. Reported, never
          merged: see the note about uid() at the top of this file. */
@@ -238,6 +287,7 @@
       var win = newer(loc, inc);
       if (win !== loc) {
         var upd = copy(inc);
+        upd.payments = out[index[loc.id]].payments;
         upd.mergedFrom = { at: opts.now, device: opts.from || null };
         out[index[loc.id]] = upd;
         sum.updated++;
@@ -265,8 +315,10 @@
     out.forEach(function (p, i) { index[p.id] = i; });
     var sum = { add: 0, same: 0, updated: 0, conflict: 0 };
 
+    var tombs = opts.tombs || Object.create(null);
     (incoming.items || []).forEach(function (inc) {
       var loc = mine[inc.id];
+      if (!loc && tombs['products|' + inc.id]) { sum.keptDeleted = (sum.keptDeleted || 0) + 1; return; }
       if (!loc) {
         var added = copy(inc);
         added.mergedFrom = { at: opts.now, device: opts.from || null };
@@ -313,8 +365,10 @@
     out.forEach(function (c, i) { index[c.id] = i; });
     var sum = { add: 0, same: 0, updated: 0, conflict: 0 };
 
+    var tombs = opts.tombs || Object.create(null);
     (incoming.customers || []).forEach(function (inc) {
       var loc = mine[inc.id];
+      if (!loc && tombs['customers|' + inc.id]) { sum.keptDeleted = (sum.keptDeleted || 0) + 1; return; }
       if (!loc) {
         var added = copy(inc);
         added.mergedFrom = { at: opts.now, device: opts.from || null };
@@ -435,16 +489,32 @@
     opts = opts || {};
     opts.now = opts.now || '';
     var conflicts = [], counter = { n: 1 };
+    var deletions = unionDeletions(local.deletions, incoming.deletions);
+    opts.tombs = tombIndex(deletions);
 
     var docs = planDocuments(local, incoming, opts, conflicts, counter);
     var prods = planProducts(local, incoming, opts, conflicts, counter);
     var custs = planCustomers(local, incoming, opts, conflicts, counter);
     var sets = planSettings(local, incoming);
 
+    /* what the OTHER device deleted goes here too — unless it was changed here since */
+    var theirs = tombIndex(incoming.deletions);
+    var removedHere = { products: 0, customers: 0 };
+    function dropDeleted(list, store) {
+      return list.filter(function (r) {
+        var t = theirs[store + '|' + r.id];
+        if (!t) return true;
+        if (String(r.updatedAt || '') > String(t.at || '')) return true;
+        removedHere[store]++;
+        return false;
+      });
+    }
+
     var merged = copy(local);
     merged.quotes = docs.list;
-    merged.items = prods.list;
-    merged.customers = custs.list;
+    merged.items = dropDeleted(prods.list, 'products');
+    merged.customers = dropDeleted(custs.list, 'customers');
+    merged.deletions = deletions;
     merged.settings = sets.settings;
     /* the draft in the editor, the import log and the migration record belong to this
        device and are not something another device's file has an opinion about */
@@ -488,10 +558,13 @@
         duplicateNumbers: newDuplicates(dupBefore, dupAfter),
         duplicateNumbersAlreadyHere: dupBefore.length,
         /* the two numbers the user asked to see on every preview */
-        historicalDocumentsChanged: countChanged(localImported, mergedImported),
+        historicalDocumentsChanged: countChanged(localImported, mergedImported, ['payments']),
+        deletedElsewhere: removedHere,
+        keptDeleted: (docs.summary.keptDeleted || 0) + (prods.summary.keptDeleted || 0) + (custs.summary.keptDeleted || 0),
+        paymentsMerged: docs.summary.payments || 0,
         invoicesChanged: countChanged(
-          (local.quotes || []).filter(isInvoice), merged.quotes.filter(isInvoice)),
-        recordsRemoved: removedCount(local, merged)
+          (local.quotes || []).filter(isInvoice), merged.quotes.filter(isInvoice), ['payments']),
+        recordsRemoved: removedCount(local, merged, opts.tombs)
       }
     };
   }
@@ -502,21 +575,23 @@
   }
 
   /** How many of `before` came out of the merge changed. Must be zero for history. */
-  function countChanged(before, after) {
+  function countChanged(before, after, ignored) {
     var a = byId(after), n = 0;
     (before || []).forEach(function (r) {
       var m = a[r.id];
-      if (!m || !same(r, m)) n++;
+      if (!m || !same(r, m, ignored)) n++;
     });
     return n;
   }
 
   /** How many records existed before and are not in the result. Must always be zero. */
-  function removedCount(local, merged) {
+  function removedCount(local, merged, tombs) {
     var n = 0;
-    [['quotes', 'quotes'], ['items', 'items'], ['customers', 'customers']].forEach(function (p) {
+    tombs = tombs || {};
+    [['quotes', 'quotes', 'documents'], ['items', 'items', 'products'], ['customers', 'customers', 'customers']].forEach(function (p) {
       var after = byId(merged[p[1]]);
-      (local[p[0]] || []).forEach(function (r) { if (!after[r.id]) n++; });
+      /* a removal the user asked for on a device (a deletion note) is not a loss */
+      (local[p[0]] || []).forEach(function (r) { if (!after[r.id] && !tombs[p[2] + '|' + r.id]) n++; });
     });
     return n;
   }
@@ -544,7 +619,7 @@
    * is a complaint, and a complaint rolls the whole merge back.
    */
   var EXTENDABLE = {
-    documents: [],
+    documents: ['payments'],
     products: ['aliases', 'rateHistory', 'useCount'],
     customers: ['aliases', 'sources']
   };
@@ -578,10 +653,12 @@
       .forEach(function (pair) {
         var store = pair[0], key = pair[1], what = STORE_LABEL[store];
         var now = byId(after[key]);
+        var tombs = tombIndex(after.deletions);
         (before[key] || []).forEach(function (rec) {
           if (!rec || !rec.imported) return;              // only history is protected here
           var label = ' (' + nameOf(store, rec) + ')';
           var got = now[rec.id];
+          if (!got && tombs[store + '|' + rec.id]) return;  // deleted on purpose on a device
           if (!got) { bad.push('an imported ' + what + ' is missing after the merge' + label); return; }
           if (!got.imported) {
             bad.push('an imported ' + what + ' is no longer marked as history' + label); return;
@@ -594,6 +671,7 @@
             bad.push('an imported ' + what + ' changed' + label); return;
           }
           grow.forEach(function (f) {
+            if (f === 'payments') return;   /* a payment removed on purpose may go */
             if (!stillHasAll(rec[f], got[f])) {
               bad.push('an imported ' + what + ' lost part of its ' + f + label);
             }
@@ -637,6 +715,7 @@
     _same: same,
     _stable: stable,
     _duplicateNumbers: duplicateNumbers,
-    _newDuplicates: newDuplicates
+    _newDuplicates: newDuplicates,
+    _unionDeletions: unionDeletions
   };
 })(typeof window !== 'undefined' ? window : globalThis);
