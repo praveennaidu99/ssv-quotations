@@ -101,11 +101,22 @@ try {
   await shot('d-letterhead');
   await go('home'); await shot('d-sidebar');
 
-  // phone
+  // phone (390px and 360px web mobile nav bar checks)
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await js(`location.reload()`); await sleep(3000); await go('home');
   check('phone: no sideways scroll', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+  check('phone: side footer/signout hidden from bottom nav', await js(`getComputedStyle(document.querySelector('.side-foot')).display === 'none'`));
+  const navClean390 = await js(`(()=>{
+    const tabs=[...document.querySelectorAll('#tabs .tab:not([data-primary="no"]) .tab-label')];
+    const rects=tabs.map(t=>t.getBoundingClientRect());
+    return rects.every((r,i)=>i===0 || r.left >= rects[i-1].right - 1);
+  })()`);
+  check('phone: bottom tab labels never overlap each other', navClean390);
   await shot('d-phone'); await shot('d-phone-full', true);
+  await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 780, deviceScaleFactor: 1, mobile: true });
+  await sleep(400);
+  check('phone 360px: no sideways scroll', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+  await shot('d-phone-360');
   check('no script errors', errors.length === 0, errors.join(' | '));
 } catch (e) { fail++; console.log('FAIL harness: ' + e.message); }
 finally { console.log(`\n${pass} passed, ${fail} failed`); edge.kill(); }

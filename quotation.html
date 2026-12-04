@@ -718,9 +718,11 @@
     <section class="view" id="view-history" hidden>
       <div class="screen">
 
-        <div class="list-head">
+        <div class="list-head list-head-top">
           <h1>Documents</h1>
           <div class="hist-summary" id="histStats"></div>
+          <button type="button" class="btn btn-small btn-primary" id="btnUploadDoc" title="Upload Quotation, Invoice, Challan, Proforma or JSON from another device">+ Upload document</button>
+          <input type="file" id="docUploadFile" accept=".docx,.pdf,image/*,.json,.json.gz,.gz" multiple hidden>
         </div>
 
         <div class="list-tools">
@@ -1105,12 +1107,57 @@
             <h1 class="dash-title">Money</h1>
             <p class="dash-sub" id="moneySub"></p>
           </div>
-          <label class="field-inline money-fy"><span>Financial year</span>
-            <select id="moneyFy" class="inline-select" aria-label="Financial year"></select></label>
+          <div class="row-actions wrap money-head-actions">
+            <label class="field-inline money-fy"><span>Financial year</span>
+              <select id="moneyFy" class="inline-select" aria-label="Financial year"></select></label>
+            <button type="button" class="btn btn-small" id="btnPrintFinReport">Print / PDF Report</button>
+          </div>
         </div>
 
         <div class="due-banner" id="moneyDue" hidden></div>
         <div class="kw-row" id="moneyKpis"></div>
+
+        <!-- CA / CFO Financial Statements & Tax Summary -->
+        <div class="card fin-suite" id="finPnlCard">
+          <div class="card-head">
+            <div>
+              <h2>Financial statements &amp; tax</h2>
+              <span class="muted" id="finScopeNote">Profit &amp; Loss, GST balance, and multi-year comparison</span>
+            </div>
+            <span class="pill issued" id="finMarginBadge">Margin —</span>
+          </div>
+          <div class="fin-grid">
+            <div class="lines-wrap">
+              <table class="grid-table fin-pnl-table">
+                <thead><tr><th>Profit &amp; Loss (Ex-GST)</th><th class="col-n">Amount (INR)</th></tr></thead>
+                <tbody id="finPnlBody"></tbody>
+              </table>
+            </div>
+            <div class="lines-wrap">
+              <table class="grid-table fin-yoy-table">
+                <thead><tr><th>Financial Year</th><th class="col-n">Sales (Ex-GST)</th><th class="col-n">Purchases</th><th class="col-n">Gross Profit</th><th class="col-n">Margin</th></tr></thead>
+                <tbody id="finYoyBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Receivables Aging & Top Customers by Revenue -->
+        <div class="money-two" id="finAgingGrid">
+          <div class="card">
+            <div class="card-head"><h2>Receivables aging</h2><span class="muted" id="agingTotalNote">0–30 / 31–60 / 61–90 / 90+ days</span></div>
+            <div id="agingBuckets" class="aging-bars"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Top customers</h2><span class="muted" id="topCustFinNote">by turnover</span></div>
+            <div class="lines-wrap">
+              <table class="grid-table">
+                <thead><tr><th>Customer</th><th class="col-n">Inv</th><th class="col-n">Taxable Sales</th><th class="col-n">Pending</th><th class="col-a"></th></tr></thead>
+                <tbody id="topCustFinBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
 
         <div class="card">
           <div class="card-head">
@@ -1225,14 +1272,37 @@
         <div class="card">
           <div class="card-head">
             <h2>GST summary by month</h2>
-            <span class="muted">for GSTR-1 / GSTR-3B</span>
+            <span class="muted" id="gstReconcileNote">for GSTR-1 / GSTR-3B</span>
           </div>
+          <div class="gst-reconcile" id="gstReconcileBar"></div>
           <div class="lines-wrap">
             <table class="grid-table gst-table">
               <thead><tr><th>Month</th><th class="col-n">Taxable sales</th><th class="col-n">Output CGST</th><th class="col-n">Output SGST</th><th class="col-n">Output IGST</th><th class="col-n">Input GST</th><th class="col-n">Net GST</th></tr></thead>
               <tbody id="gstBody"></tbody>
             </table>
           </div>
+        </div>
+
+        <div class="card" id="finLedgersCard" hidden>
+          <div class="card-head">
+            <h2>Work-order party ledgers &amp; register audit</h2>
+            <span class="muted" id="finLedgersNote">reconciled contract tracking</span>
+          </div>
+          <div class="lines-wrap">
+            <table class="grid-table">
+              <thead><tr><th>Customer / Project</th><th class="col-n">Work Order</th><th class="col-n">Billed</th><th class="col-n">Received</th><th class="col-n">Balance</th><th>Collection</th></tr></thead>
+              <tbody id="moneyLedgerBody"></tbody>
+            </table>
+          </div>
+          <details class="audit-details" id="moneyAuditWrap" hidden>
+            <summary id="moneyAuditSummary">Register audit findings</summary>
+            <div class="lines-wrap" style="margin-top:8px">
+              <table class="grid-table">
+                <thead><tr><th>FY</th><th>Type</th><th>Audit Finding</th></tr></thead>
+                <tbody id="moneyAuditBody"></tbody>
+              </table>
+            </div>
+          </details>
         </div>
       </div>
     </section>
@@ -1754,6 +1824,79 @@
         <button class="btn btn-small" id="mergeCancel">Cancel</button>
         <button class="btn btn-small" id="mergeBackupFirst">Take a backup first</button>
         <button class="btn btn-small btn-primary" id="mergeGo">Add this work</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ---------------- UPLOAD EXTERNAL DOCUMENT ---------------- -->
+  <div class="modal" id="docUploadDialog" hidden>
+    <div class="modal-box modal-wide">
+      <div class="modal-head">
+        <h2 id="docUpTitle">Upload document</h2>
+        <button type="button" class="icon-btn" id="docUpClose" title="Close">×</button>
+      </div>
+      <p class="modal-sub" id="docUpSub"></p>
+      <div id="docUpReading" class="doc-up-reading" hidden>
+        <div class="bq-prog"><span id="docUpProgBar" style="width:0%"></span></div>
+        <p class="hint" id="docUpProgStep">Reading file…</p>
+      </div>
+      <div id="docUpBody">
+        <div id="docUpAutoInfo" class="doc-up-auto"></div>
+        <div class="grid grid-2 doc-up-grid">
+          <label class="field"><span>Document type</span>
+            <select id="docUp_layout">
+              <option value="C">Quotation (Letterhead)</option>
+              <option value="A">Tax Invoice</option>
+              <option value="C2">Proforma Invoice</option>
+              <option value="B">Delivery Challan</option>
+              <option value="CN">Credit Note</option>
+            </select>
+          </label>
+          <label class="field"><span>Document no.</span><input type="text" id="docUp_number"></label>
+          <label class="field"><span>Date</span><input type="date" id="docUp_date"></label>
+          <label class="field"><span>Valid until</span><input type="date" id="docUp_validUntil"></label>
+          <label class="field"><span>Reference / Project</span><input type="text" id="docUp_projectTitle"></label>
+          <label class="field"><span>Tax</span>
+            <select id="docUp_taxMode">
+              <option value="cgst_sgst">CGST 9% + SGST 9% (same state)</option>
+              <option value="igst">IGST 18% (other state)</option>
+              <option value="none">No tax</option>
+            </select>
+          </label>
+          <label class="field"><span>Customer name</span><input type="text" id="docUp_custName"></label>
+          <label class="field"><span>Customer GSTIN</span><input type="text" id="docUp_custGstin" placeholder="15-character GSTIN"></label>
+          <label class="field"><span>Phone</span><input type="text" id="docUp_custPhone"></label>
+          <label class="field"><span>Email</span><input type="email" id="docUp_custEmail"></label>
+          <label class="field"><span>Pin code</span><input type="text" id="docUp_custPin"></label>
+          <label class="field"><span>State</span><input type="text" id="docUp_custState"></label>
+          <label class="field span-2"><span>Customer address <small>(new details save automatically)</small></span><textarea id="docUp_custAddr" rows="2"></textarea></label>
+        </div>
+        <div class="lines-wrap doc-up-lines-wrap">
+          <table class="grid-table doc-up-table">
+            <thead>
+              <tr>
+                <th style="width:36px">#</th>
+                <th>Description / Product</th>
+                <th style="width:84px">HSN/SAC</th>
+                <th style="width:68px">Qty</th>
+                <th style="width:68px">Unit</th>
+                <th style="width:94px">Rate (₹)</th>
+                <th style="width:94px" class="col-n">Amount (₹)</th>
+                <th style="width:36px"></th>
+              </tr>
+            </thead>
+            <tbody id="docUpLinesBody"></tbody>
+          </table>
+        </div>
+        <div class="doc-up-bar">
+          <button type="button" class="btn btn-small" id="docUpAddLine">+ Add item</button>
+          <span class="doc-up-tot" id="docUpTotals"></span>
+        </div>
+      </div>
+      <div class="row-actions wrap pay-actions">
+        <button type="button" class="btn" id="docUpSkip">Skip</button>
+        <button type="button" class="btn" id="docUpEditor">Open in Editor</button>
+        <button type="button" class="btn btn-primary" id="docUpSave">Save document &amp; update records</button>
       </div>
     </div>
   </div>

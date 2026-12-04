@@ -228,7 +228,9 @@ function defaultDB() {
        recorded from other people's paperwork. Numbers only; images are never kept. */
     bills: [],
     /* What was deleted on purpose: {store, id, at}. See noteDeleted() and merge.js. */
-    deletions: []
+    deletions: [],
+    /* Reconciled work-order ledgers and register audit notes preserved across backups & cloud sync. */
+    archiveMeta: null
   };
 }
 
@@ -468,6 +470,7 @@ function normaliseDB() {
   if (!DB.migrations || typeof DB.migrations !== 'object') DB.migrations = {};
   if (!Array.isArray(DB.bills)) DB.bills = [];
   if (!Array.isArray(DB.deletions)) DB.deletions = [];
+  if (!DB.archiveMeta || typeof DB.archiveMeta !== 'object') DB.archiveMeta = null;
 
   /* A list read back from the store arrives in key order — which is id order, and ids are
      random. localStorage happened to preserve the order records were added in, and the
@@ -1013,6 +1016,7 @@ function buildPlan() {
                 : key === 'appMigrations' ? DB.migrations
                 : key === 'bills' ? DB.bills
                 : key === 'deletions' ? DB.deletions
+                : key === 'archiveMeta' ? DB.archiveMeta
                 : null;
     plan.meta.push({ key: key, value: value });
   });
@@ -2012,7 +2016,10 @@ function renderHomeSummary() {
   if (fySel) {
     fySel.innerHTML = fys.map((f) => '<option value="' + f + '"' + (f === HOME_FY ? ' selected' : '') + '>FY ' + homeFyText(f) + '</option>').join('') +
       '<option value="all"' + (HOME_FY === 'all' ? ' selected' : '') + '>All years</option>';
-    fySel.hidden = fys.length <= 1 && !(DB.quotes || []).length && !(DB.bills || []).length;
+    const hideFy = fys.length <= 1 && !(DB.quotes || []).length && !(DB.bills || []).length;
+    fySel.hidden = hideFy;
+    const fyWrap = fySel.closest('.dash-fy-wrap');
+    if (fyWrap) fyWrap.hidden = hideFy;
   }
   const F = dashFigures(HOME_FY);
   const fyLabel = homeFyText(F.fy);
@@ -2137,6 +2144,48 @@ function renderHomeCharts(F, fyLabel) {
   }
 }
 
+/** Shared FY rollup across invoices, credit notes, bills and quotations (used by Overview & Money). */
+function collectFySummary() {
+  const fys = homeFyOptions();
+  const byFy = {};
+  const emptyYr = () => ({ sales: 0, salesNet: 0, gstOut: 0, salesN: 0, purchases: 0, purchasesNet: 0, gstIn: 0, purN: 0, quotes: 0, qN: 0 });
+  fys.forEach((f) => { byFy[f] = emptyYr(); });
+
+  (DB.quotes || []).forEach((q) => {
+    if (!q || !q.committed || !q.date) return;
+    const f = dashFyStart(String(q.date));
+    const y = byFy[f] || (byFy[f] = emptyYr());
+    const t = moneyTotals(q);
+    const key = template(q).key;
+    if (key === 'invoice') {
+      const gr = num(t.grand) || 0, tx = num(t.taxSum) || 0;
+      y.sales += gr; y.salesNet += gr - tx; y.gstOut += tx; y.salesN++;
+    } else if (key === 'credit_note') {
+      const gr = num(t.grand) || 0, tx = num(t.taxSum) || 0;
+      y.sales -= gr; y.salesNet -= (gr - tx); y.gstOut -= tx;
+    } else if (key === 'quotation') {
+      y.quotes += num(t.grand) || 0; y.qN++;
+    }
+  });
+  (DB.bills || []).forEach((b) => {
+    if (!b || b.kind === 'cashin') return;
+    const f = billFyKey(b);
+    if (!f) return;
+    const y = byFy[f] || (byFy[f] = emptyYr());
+    const tx = billTax(b), nt = billNet(b), tot = num(b.total) || nt;
+    if (b.kind === 'sale') {
+      y.sales += tot; y.salesNet += nt; y.gstOut += tx;
+    } else {
+      y.purchases += tot; y.purchasesNet += nt; y.gstIn += tx; y.purN++;
+    }
+  });
+  const allYr = emptyYr();
+  Object.values(byFy).forEach((y) => {
+    Object.keys(allYr).forEach((k) => { allYr[k] += y[k]; });
+  });
+  return { fys, byFy, allYr };
+}
+
 /* ---------- multi-year comparison, top suppliers & party ledgers ---------- */
 function renderHomeMultiYear(F) {
   const box = $('homeMultiYear');
@@ -2145,41 +2194,7 @@ function renderHomeMultiYear(F) {
   if (!hasData) { box.hidden = true; box.innerHTML = ''; return; }
   box.hidden = false;
 
-  const fys = homeFyOptions();
-  const byFy = {};
-  const emptyYr = () => ({ sales: 0, salesNet: 0, gstOut: 0, salesN: 0, purchases: 0, purN: 0, quotes: 0, qN: 0 });
-  fys.forEach((f) => { byFy[f] = emptyYr(); });
-
-  (DB.quotes || []).forEach((q) => {
-    if (!q || !q.committed || !q.date) return;
-    const f = dashFyStart(String(q.date));
-    const y = byFy[f] || (byFy[f] = emptyYr());
-    const t = computeTotals(q);
-    const key = template(q).key;
-    if (key === 'invoice') {
-      y.sales += num(t.grand) || 0;
-      y.salesNet += (num(t.grand) || 0) - (num(t.taxSum) || 0);
-      y.gstOut += num(t.taxSum) || 0;
-      y.salesN++;
-    } else if (key === 'quotation') {
-      y.quotes += num(t.grand) || 0;
-      y.qN++;
-    }
-  });
-  (DB.bills || []).forEach((b) => {
-    if (!b || b.kind === 'cashin' || b.kind === 'sale') return;
-    const f = billFyKey(b);
-    if (!f) return;
-    const y = byFy[f] || (byFy[f] = emptyYr());
-    y.purchases += num(b.total) || num(b.taxable) || 0;
-    y.purN++;
-  });
-
-  const allYr = emptyYr();
-  Object.values(byFy).forEach((y) => {
-    allYr.sales += y.sales; allYr.salesNet += y.salesNet; allYr.gstOut += y.gstOut;
-    allYr.salesN += y.salesN; allYr.purchases += y.purchases; allYr.purN += y.purN;
-  });
+  const { fys, byFy, allYr } = collectFySummary();
 
   const curFy = dashFyStart(todayISO());
   const yrCards = fys.map((f) => {
@@ -2216,17 +2231,16 @@ function renderHomeMultiYear(F) {
         '<div class="tc-sub">' + v.n + ' purchase bill' + (v.n === 1 ? '' : 's') + '</div></div></li>').join('') + '</ul>'
     : '<p class="hint">Purchase bills imported or added on the Bills tab will rank top suppliers here.</p>';
 
-  /* Party Work-Order Ledgers & Audit Notes from SSV_ARCHIVE (when available) */
-  const A = archiveData();
-  const ledgers = (A && A.registers && Array.isArray(A.registers.partyLedgers)) ? A.registers.partyLedgers : [];
-  const findings = (A && A.registers && Array.isArray(A.registers.auditFindings)) ? A.registers.auditFindings : [];
+  /* Party Work-Order Ledgers & Audit Notes (works from DB.archiveMeta on web/synced devices or SSV_ARCHIVE locally) */
+  const ledgers = archiveLedgers();
+  const findings = archiveAuditFindings();
   const ledgerHtml = ledgers.length
     ? '<div style="max-height:220px;overflow:auto"><table class="grid-table" style="font-size:12px"><thead><tr><th>Customer Work Order</th><th class="col-n">Order</th><th class="col-n">Billed</th><th class="col-n">Recd</th><th class="col-n">Balance</th></tr></thead><tbody>' +
       ledgers.map((l) => '<tr><td><b>' + esc(l.party || '') + '</b></td><td class="col-n">' + esc(dashMoney(num(l.workOrderTotal))) +
         '</td><td class="col-n">' + esc(dashMoney(num(l.billed))) + '</td><td class="col-n">' + esc(dashMoney(num(l.received))) +
         '</td><td class="col-n"><b>' + esc(dashMoney(num(l.balance))) + '</b></td></tr>').join('') +
       '</tbody></table></div>' +
-      (findings.length ? '<p class="hint" style="margin-top:8px">' + findings.length + ' register audit notes checked (More &rarr; Import from archive to review).</p>' : '')
+      (findings.length ? '<p class="hint" style="margin-top:8px">' + findings.length + ' register audit notes checked (see Money &rarr; Work-order ledgers).</p>' : '')
     : '<p class="hint">Compare sales, purchases, and supplier spend across financial years by clicking any year card above.</p>';
 
   box.innerHTML =
@@ -3170,16 +3184,7 @@ function renderGridForm(H, opt) {
     H.push('</tr>');
   });
 
-  H.push('</tbody></table>');
-
-  /* ---- totals and closing information, in their OWN table ----
-     This is deliberately a separate table from the line items. thead repeats on
-     every page a table spans, so while the totals lived in the item table, a totals
-     block pushed onto page 2 dragged an empty "Sl.No. | Description of work | …"
-     header with it. With no thead of its own there is nothing to repeat, and the
-     item table's header still repeats whenever real line items continue onto a
-     later page. Same class and colgroup, so the columns and borders are unchanged. */
-  H.push('<table class="d-items d-tail">' + COLS + '<tbody>');
+  H.push('</tbody><tbody class="d-tail">');
 
   const totalRows = 1 + t.taxRows.length + (t.discount ? 1 : 0) + (t.taxRows.length ? 1 : 0);
   const sideNote = [
@@ -3456,9 +3461,7 @@ function renderLayoutC2(H) {
   sumRow('GROSS NET', fmtAmount(t.afterDiscount));
   t.taxRows.forEach((x) => sumRow(x.label + ' ' + fmtNum(x.rate, 2) + '% EXTRA', fmtAmount(x.amount)));
   sumRow('TOTAL AMOUNT', fmtAmount(t.grand), 'grand');
-  H.push('</tbody></table>');
-
-  H.push('<table class="d-items d-citems d-tail">' + COLS + '<tbody>');
+  H.push('</tbody><tbody class="d-tail">');
   if (Q.scopeNote) {
     H.push('<tr><td colspan="4"><div class="d-block-label">NOTE:</div>' +
            '<div class="d-block-body">' + esc(Q.scopeNote) + '</div></td></tr>');
@@ -3551,9 +3554,11 @@ function commitQuote(silent, server) {
     return false;
   }
 
-  /* Imported history is a record of what happened, not a fresh transaction — it must
-     not restate the price list with figures from 2024. */
-  if (!Q.imported) learnFromDocument(Q);
+  /* Imported archive history is a record of what happened, not a fresh transaction — it must
+     not restate the price list with figures from 2024. Uploaded external documents explicitly
+     enable _learnNewProducts so new customers & products save automatically. */
+  if (!Q.imported || Q._learnNewProducts) learnFromDocument(Q, { addNewProducts: !!Q._learnNewProducts });
+  delete Q._learnNewProducts;
 
   const idx = DB.quotes.findIndex((x) => x.id === Q.id);
   const clone = JSON.parse(JSON.stringify(Q));
@@ -4677,7 +4682,8 @@ function fillSettings() {
     else el.value = v == null ? '' : v;
   });
   renderImgPreview('logoPreview', activeLogoUrl(), 'No logo');
-  renderImgPreview('signPreview', DB.settings.signatureDataUrl, 'No signature');
+  const signPrev = (buildRole() === 'web' && /^assets\//.test(String(DB.settings.signatureDataUrl || ''))) ? '' : DB.settings.signatureDataUrl;
+  renderImgPreview('signPreview', signPrev, 'No signature');
   fillSeries();
   renderDeviceCard();
 }
@@ -5936,7 +5942,8 @@ function prepareMerge(text) {
 
   const plan = M.plan(currentData(), incoming, { now: new Date().toISOString(), from: from });
   MERGE = { plan: plan, from: from, exportedAt: incoming._export && incoming._export.at,
-            incomingBills: Array.isArray(incoming.bills) ? incoming.bills : [] };
+            incomingBills: Array.isArray(incoming.bills) ? incoming.bills : [],
+            incomingArchiveMeta: incoming.archiveMeta || null };
   renderMergePreview();
   $('mergeDialog').hidden = false;
 }
@@ -5953,7 +5960,8 @@ function currentData() {
     importLog: DB.importLog,
     migrations: DB.migrations,
     bills: DB.bills,
-    deletions: DB.deletions
+    deletions: DB.deletions,
+    archiveMeta: DB.archiveMeta
   };
 }
 
@@ -6071,6 +6079,7 @@ async function runMerge() {
     /* bills deleted on either device stay deleted */
     const goneBills = new Set((plan.merged.deletions || []).filter((t) => t.store === 'bills').map((t) => t.id));
     plan.merged.bills = plan.merged.bills.filter((b) => !goneBills.has(b.id));
+    plan.merged.archiveMeta = mergeArchiveMeta(DB.archiveMeta, MERGE.incomingArchiveMeta);
     await SSVStore.replaceAll(plan.merged);
     if (plan.conflicts.length) await SSVStore.write({ conflicts: plan.conflicts });
 
@@ -6372,6 +6381,41 @@ function archiveData() {
   return (typeof window !== 'undefined' && window.SSV_ARCHIVE) || null;
 }
 
+function archiveLedgers() {
+  if (DB && DB.archiveMeta && Array.isArray(DB.archiveMeta.partyLedgers) && DB.archiveMeta.partyLedgers.length) {
+    return DB.archiveMeta.partyLedgers;
+  }
+  const A = archiveData();
+  return (A && A.registers && Array.isArray(A.registers.partyLedgers)) ? A.registers.partyLedgers : [];
+}
+
+function archiveAuditFindings() {
+  if (DB && DB.archiveMeta && Array.isArray(DB.archiveMeta.auditFindings) && DB.archiveMeta.auditFindings.length) {
+    return DB.archiveMeta.auditFindings;
+  }
+  const A = archiveData();
+  return (A && A.registers && Array.isArray(A.registers.auditFindings)) ? A.registers.auditFindings : [];
+}
+
+function mergeArchiveMeta(a, b) {
+  const ma = a && typeof a === 'object' ? a : {};
+  const mb = b && typeof b === 'object' ? b : {};
+  const outL = [], seenL = new Set();
+  (ma.partyLedgers || []).concat(mb.partyLedgers || []).forEach((l) => {
+    if (!l || !l.party) return;
+    const k = String(l.party).trim().toUpperCase();
+    if (!seenL.has(k)) { seenL.add(k); outL.push(l); }
+  });
+  const outF = [], seenF = new Set();
+  (ma.auditFindings || []).concat(mb.auditFindings || []).forEach((f) => {
+    if (!f) return;
+    const k = [f.fy || '', f.kind || '', f.detail || ''].join('|');
+    if (!seenF.has(k)) { seenF.add(k); outF.push(f); }
+  });
+  if (!outL.length && !outF.length && !ma.generatedAt && !mb.generatedAt) return null;
+  return { generatedAt: mb.generatedAt || ma.generatedAt || '', partyLedgers: outL, auditFindings: outF };
+}
+
 /** Matching key for a customer: the GSTIN when there is one, since two firms cannot
     share it, and otherwise the name with punctuation and spacing removed. */
 function custKey(c) {
@@ -6636,7 +6680,15 @@ function runImport() {
     if (log.imported.bills) touchMeta('bills');
   }
 
-  /* Multi-year register audit findings (duplicates, formula checks, date corrections) */
+  /* Multi-year register audit findings & work-order ledgers (persisted into DB & cloud backups) */
+  if (A.registers) {
+    DB.archiveMeta = {
+      generatedAt: A.generatedAt || todayISO(),
+      partyLedgers: Array.isArray(A.registers.partyLedgers) ? JSON.parse(JSON.stringify(A.registers.partyLedgers)) : [],
+      auditFindings: Array.isArray(A.registers.auditFindings) ? JSON.parse(JSON.stringify(A.registers.auditFindings)) : []
+    };
+    touchMeta('archiveMeta');
+  }
   if (A.registers && Array.isArray(A.registers.auditFindings)) {
     A.registers.auditFindings.forEach((af) => {
       note('audit_' + (af.kind || 'check'), 'Register audit · FY ' + (af.fy || 'ALL'), af.detail || '', 'Historical Registers');
@@ -7689,17 +7741,34 @@ function openRateHistory(btn, line) {
   }
 }
 
+/* Indian GST state codes (first two digits of a valid 15-char GSTIN) */
+const GST_STATE_NAMES = {
+  '01': 'Jammu & Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh', '05': 'Uttarakhand',
+  '06': 'Haryana', '07': 'Delhi', '08': 'Rajasthan', '09': 'Uttar Pradesh', '10': 'Bihar',
+  '11': 'Sikkim', '12': 'Arunachal Pradesh', '13': 'Nagaland', '14': 'Manipur', '15': 'Mizoram',
+  '16': 'Tripura', '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal', '20': 'Jharkhand',
+  '21': 'Odisha', '22': 'Chhattisgarh', '23': 'Madhya Pradesh', '24': 'Gujarat', '26': 'Dadra & Nagar Haveli and Daman & Diu',
+  '27': 'Maharashtra', '29': 'Karnataka', '30': 'Goa', '31': 'Lakshadweep', '32': 'Kerala',
+  '33': 'Tamil Nadu', '34': 'Puducherry', '35': 'Andaman & Nicobar Islands', '36': 'Telangana',
+  '37': 'Andhra Pradesh', '38': 'Ladakh'
+};
+const stateFromGstin = (gstin) => GST_STATE_NAMES[String(gstin || '').trim().slice(0, 2)] || '';
+
 /* ---------- learning ----------
    Run when a document is saved, so a half-typed line never teaches the price list
-   anything. Nothing here deletes or renames a product. */
-function learnFromDocument(q) {
+   anything. Nothing here deletes or renames a product.
+   When opts.addNewProducts is true (e.g. uploaded external documents), any new product
+   not already in the price list is automatically added too. */
+function learnFromDocument(q, opts) {
+  opts = opts || {};
   const today = q.date || todayISO();
   let touched = false;
+  const stats = { addedCustomer: false, updatedCustFields: [], addedProducts: 0, updatedProducts: 0 };
 
-  q.lines.forEach((l) => {
+  (q.lines || []).forEach((l) => {
     if (l.sectionHeading || !printableLine(l)) return;
     const typed = String(l.description || '').trim();
-    if (!typed) return;
+    if (!typed || /^add items to see them here$/i.test(typed)) return;
 
     let it = l.productId ? DB.items.find((x) => x.id === l.productId) : null;
     if (!it) {
@@ -7709,7 +7778,29 @@ function learnFromDocument(q) {
       it = DB.items.find((x) => itemKey(x) === k) ||
            DB.items.find((x) => itemKey({ description: x.description }) === itemKey({ description: typed }));
     }
-    if (!it) return;                       /* genuinely new — added only on request */
+    const rate = num(l.unitPrice);
+    if (!it) {
+      if (!opts.addNewProducts) return;     /* in editor: added only on request */
+      it = blankItem({
+        description: typed,
+        hsn: String(l.hsn || '').trim(),
+        unit: String(l.unit || '').trim() || 'Nos',
+        unitPrice: rate > 0 ? rate : 0,
+        taxable: l.taxable !== false,
+        latestRate: rate > 0 ? rate : null,
+        latestRateDate: rate > 0 ? today : '',
+        rateHistory: rate > 0 ? [{ rate: rate, date: today, source: q.number || q.sourceFile || 'uploaded' }] : [],
+        useCount: 1,
+        lastUsed: today,
+        sourceFile: q.sourceFile || ''
+      });
+      DB.items.push(it);
+      l.productId = it.id;
+      touchProduct(it.id);
+      stats.addedProducts++;
+      touched = true;
+      return;
+    }
 
     it.useCount = (num(it.useCount) || 0) + 1;
     it.lastUsed = today;
@@ -7723,7 +7814,6 @@ function learnFromDocument(q) {
     }
 
     /* A price charged today is worth remembering, and the old ones are worth keeping. */
-    const rate = num(l.unitPrice);
     if (rate > 0) {
       if (!Array.isArray(it.rateHistory)) it.rateHistory = [];
       const already = it.rateHistory.some((r) => num(r.rate) === rate && r.date === today);
@@ -7736,13 +7826,19 @@ function learnFromDocument(q) {
     }
     l.productId = it.id;
     touchProduct(it.id);
+    stats.updatedProducts++;
     touched = true;
   });
+
+  if (q.customer && q.customer.gstin && !q.customer.state) {
+    const st = stateFromGstin(q.customer.gstin);
+    if (st) q.customer.state = st;
+  }
 
   let c = q.customerId ? DB.customers.find((x) => x.id === q.customerId) : null;
   /* A client typed straight in, never picked or saved: save them now, so they are
      suggested next time. Matched first on GSTIN, then on the name, so nobody is added twice. */
-  const typedName = String(q.customer.name || '').trim();
+  const typedName = String((q.customer && q.customer.name) || '').trim();
   if (!c && typedName) {
     const g = String(q.customer.gstin || '').toUpperCase().trim();
     const n = acNorm(typedName);
@@ -7752,14 +7848,20 @@ function learnFromDocument(q) {
       c = blankCustomer();
       PARTY_FIELDS.forEach((f) => { if (q.customer[f]) c[f] = q.customer[f]; });
       DB.customers.push(c);
+      stats.addedCustomer = true;
     }
     q.customerId = c.id;
   }
   if (c) {
     c.lastUsed = today;
     /* fill blanks from the document; never overwrite what is already on the record */
-    PARTY_FIELDS.forEach((f) => { if (!c[f] && q.customer[f]) c[f] = q.customer[f]; });
-    const typed = String(q.customer.name || '').trim();
+    PARTY_FIELDS.forEach((f) => {
+      if (!c[f] && q.customer && q.customer[f]) {
+        c[f] = q.customer[f];
+        if (!stats.addedCustomer) stats.updatedCustFields.push(f);
+      }
+    });
+    const typed = String((q.customer && q.customer.name) || '').trim();
     if (typed && typed !== c.name) {
       if (!Array.isArray(c.aliases)) c.aliases = [];
       if (c.aliases.indexOf(typed) < 0) c.aliases.push(typed);
@@ -7769,6 +7871,7 @@ function learnFromDocument(q) {
   }
 
   if (touched) acInvalidate();
+  return stats;
 }
 
 /* ---------------------------------------------------------
@@ -9703,6 +9806,758 @@ function buildPurchaseBillsXlsx(entries, title) {
   }], '2026-27');
 }
 
+/* ---------------------------------------------------------
+   18b-3. Upload External Documents (.docx, .pdf, photo, .json)
+   Lets users upload quotations, invoices, challans, proformas, or backups prepared
+   on other PCs/phones/apps into Documents, while automatically saving new customers,
+   missing customer details, and new products + rates into the master database.
+   --------------------------------------------------------- */
+let DOCQ = [];
+let DOC_UP_BIND = false;
+
+async function readZipFileEntries(file) {
+  const buf = await file.arrayBuffer();
+  const u8 = new Uint8Array(buf);
+  const dv = new DataView(buf);
+  let eocd = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65558); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('Not a valid .docx archive');
+  const cdCount = dv.getUint16(eocd + 10, true);
+  const cdOff = dv.getUint32(eocd + 16, true);
+  const td = new TextDecoder('utf-8');
+  const map = new Map();
+  let p = cdOff;
+  for (let i = 0; i < cdCount && p + 46 <= u8.length; i++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const comp = dv.getUint16(p + 10, true);
+    const csize = dv.getUint32(p + 20, true);
+    const nlen = dv.getUint16(p + 28, true);
+    const xlen = dv.getUint16(p + 30, true);
+    const clen = dv.getUint16(p + 32, true);
+    const lho = dv.getUint32(p + 42, true);
+    const name = td.decode(u8.subarray(p + 46, p + 46 + nlen));
+    p += 46 + nlen + xlen + clen;
+    if (!/\.xml$/i.test(name)) continue;
+    if (lho + 30 > u8.length || dv.getUint32(lho, true) !== 0x04034b50) continue;
+    const ln = dv.getUint16(lho + 26, true);
+    const lx = dv.getUint16(lho + 28, true);
+    const start = lho + 30 + ln + lx;
+    const slice = u8.subarray(start, start + csize);
+    if (comp === 0) map.set(name, td.decode(slice));
+    else if (comp === 8 && typeof DecompressionStream !== 'undefined') {
+      const ds = new DecompressionStream('deflate-raw');
+      map.set(name, await new Response(new Blob([slice]).stream().pipeThrough(ds)).text());
+    }
+  }
+  return map;
+}
+
+function docxParaText(pEl) {
+  let s = '';
+  const walk = (n) => {
+    if (!n) return;
+    if (n.nodeType === 3) { s += n.nodeValue || ''; return; }
+    const ln = n.localName || n.nodeName.replace(/^.*:/, '');
+    if (ln === 't') { s += n.textContent || ''; return; }
+    if (ln === 'tab') { s += ' '; return; }
+    if (ln === 'br' || ln === 'cr') { s += '\n'; return; }
+    if (ln === 'drawing' || ln === 'pict') return;
+    for (let c = n.firstChild; c; c = c.nextSibling) walk(c);
+  };
+  walk(pEl);
+  return s.replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim();
+}
+
+async function readDocxStructured(file) {
+  const entries = await readZipFileEntries(file);
+  const xmlStr = entries.get('word/document.xml');
+  if (!xmlStr) throw new Error('This .docx file has no document body');
+  const doc = new DOMParser().parseFromString(xmlStr, 'application/xml');
+  const body = doc.getElementsByTagNameNS('*', 'body')[0] || doc.documentElement;
+  const tables = [];
+  const textParts = [];
+
+  for (let ch = body.firstElementChild; ch; ch = ch.nextElementSibling) {
+    const ln = ch.localName || ch.nodeName.replace(/^.*:/, '');
+    if (ln === 'p') {
+      const t = docxParaText(ch);
+      if (t) textParts.push(t);
+    } else if (ln === 'tbl') {
+      const rows = [];
+      for (let tr = ch.firstElementChild; tr; tr = tr.nextElementSibling) {
+        if ((tr.localName || tr.nodeName.replace(/^.*:/, '')) !== 'tr') continue;
+        const cells = [];
+        for (let tc = tr.firstElementChild; tc; tc = tc.nextElementSibling) {
+          if ((tc.localName || tc.nodeName.replace(/^.*:/, '')) !== 'tc') continue;
+          let span = 1;
+          const tcPr = [...tc.children].find((x) => (x.localName || x.nodeName.replace(/^.*:/, '')) === 'tcPr');
+          if (tcPr) {
+            const gs = [...tcPr.children].find((x) => (x.localName || x.nodeName.replace(/^.*:/, '')) === 'gridSpan');
+            if (gs) span = Math.max(1, parseInt(gs.getAttribute('w:val') || gs.getAttribute('val') || '1', 10));
+          }
+          const lines = [];
+          for (let sub = tc.firstElementChild; sub; sub = sub.nextElementSibling) {
+            const sln = sub.localName || sub.nodeName.replace(/^.*:/, '');
+            if (sln === 'p') { const pt = docxParaText(sub); if (pt) lines.push(pt); }
+            else if (sln === 'tbl') {
+              for (let sr = sub.firstElementChild; sr; sr = sr.nextElementSibling) {
+                const sps = [...sr.getElementsByTagNameNS('*', 'p')].map(docxParaText).filter(Boolean);
+                if (sps.length) lines.push(sps.join('\n'));
+              }
+            }
+          }
+          const cellTxt = lines.join('\n').trim();
+          cells.push({ text: cellTxt, span: span });
+          for (let k = 1; k < span; k++) cells.push({ text: '', span: 0, cont: true });
+        }
+        if (cells.length) {
+          rows.push(cells);
+          const rowLine = cells.map((c) => c.text.replace(/\n+/g, ' / ')).filter(Boolean).join('   ');
+          if (rowLine) textParts.push(rowLine);
+        }
+      }
+      if (rows.length) tables.push(rows);
+    }
+  }
+  return { text: textParts.join('\n'), tables: tables, method: 'Word (.docx)' };
+}
+
+function ownFirmGuards() {
+  const co = (DB.settings && DB.settings.company) || {};
+  const gst = String(co.gst || '').replace(/\s+/g, '').toUpperCase();
+  const phones = new Set(String(co.phone || '').match(/\d{10}/g) || []);
+  String(co.contactMobile || '').replace(/\D+/g, ' ').trim().split(/\s+/).forEach((d) => {
+    const clean = d.replace(/^91(?=\d{10}$)/, '');
+    if (clean.length === 10) phones.add(clean);
+  });
+  const emails = new Set([co.email, co.contactEmail].map((e) => {
+    const m = String(e || '').match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+    return m ? m[0].toLowerCase() : '';
+  }).filter(Boolean));
+  return { gst: gst, phones: phones, emails: emails };
+}
+
+function inferDocTypeAndLayout(text, tables) {
+  const headLines = String(text || '').split('\n').slice(0, 22).join('\n');
+  const firstTableHead = (tables && tables[0]) ? tables[0].map((r) => r.map((c) => c.text).join(' ')).join('\n') : '';
+  const probe = headLines + '\n' + firstTableHead;
+  if (/proforma\s*invoice|\bPI\s*(?:no|num|#|:|\/)/i.test(probe)) return { layout: 'C2', docType: 'PROFORMA INVOICE' };
+  if (/credit\s*note|\bCN\/\d/i.test(probe)) return { layout: 'CN', docType: 'CREDIT NOTE' };
+  if (/delivery\s*challan|\bchallan\b|\bDC\/\d/i.test(probe)) return { layout: 'B', docType: 'DELIVERY CHALLAN' };
+  if (/\bquotation\b|\bestimate\b|\bproposal\b|\bQTN\s*(?:no|#|\/)/i.test(probe)) return { layout: 'C', docType: 'QUOTATION' };
+  if (/tax\s*invoice|\binvoice\b|\bSER\/\d|\bINV[-\/\d]/i.test(probe)) return { layout: 'A', docType: 'INVOICE' };
+  if (/\bquotation\b/i.test(text)) return { layout: 'C', docType: 'QUOTATION' };
+  if (/\bproforma/i.test(text)) return { layout: 'C2', docType: 'PROFORMA INVOICE' };
+  if (/challan/i.test(text)) return { layout: 'B', docType: 'DELIVERY CHALLAN' };
+  if (/invoice/i.test(text)) return { layout: 'A', docType: 'INVOICE' };
+  return { layout: 'C', docType: 'QUOTATION' };
+}
+
+function parsePartyLines(rawLines, guards) {
+  const out = blankParty();
+  const cleanLines = [];
+  rawLines.forEach((ln) => {
+    String(ln || '').split('\n').forEach((sub) => {
+      const s = sub.trim();
+      if (s) cleanLines.push(s);
+    });
+  });
+  const keepAddr = [];
+  const gstRe = /\b(\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z])\b/;
+  cleanLines.forEach((ln) => {
+    if (/^(?:billing\s*address|billed\s*to|shipping\s*address|to)\s*:?$/i.test(ln)) return;
+    if (/^telangana\s*state\s*code/i.test(ln)) return;
+    if (!out.name && !/^(?:gst|pin|state|cell|ph|phone|e-?mail|contact)\b/i.test(ln) && /[A-Za-z]{2}/.test(ln)) {
+      out.name = ln.replace(/^(?:m\/s\.?\s*)/i, '').trim();
+      return;
+    }
+    const gm = ln.toUpperCase().replace(/\s+/g, ' ').match(gstRe);
+    if (gm && gm[1] !== guards.gst && !out.gstin) { out.gstin = gm[1]; }
+    const pm = ln.match(/\bpin(?:\s*code)?\s*[:.\-]?\s*(\d{3})\s?(\d{3})\b/i);
+    if (pm && !out.pin) { out.pin = pm[1] + pm[2]; return; }
+    const sm = ln.match(/^state\s*[:.\-]?\s*(.+)$/i);
+    if (sm && !out.state) { out.state = sm[1].replace(/,?\s*india$/i, '').trim(); return; }
+    const cm = ln.match(/^contact(?:\s*person)?\s*[:.\-]?\s*(.+)$/i);
+    if (cm && !out.contact) { out.contact = cm[1].trim(); return; }
+    const em = ln.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+    if (em) {
+      const cleanEmail = em[0].replace(/GSTIN.*$/i, '');
+      if (!out.email && (!guards.emails.has(cleanEmail.toLowerCase()) || rawLines.length > 0)) out.email = cleanEmail;
+      if (/^e[-\s]*mail\b/i.test(ln) && !gm) return;
+    }
+    const phMatch = ln.match(/^(?:cell|ph|phone|mob(?:ile)?)\s*[:.\-]?\s*(.+)$/i);
+    if (phMatch) {
+      const digits = phMatch[1].replace(/\D+/g, '').slice(-10);
+      if (digits.length === 10 && !out.phone) out.phone = digits;
+      return;
+    }
+    if (/^gst(?:\s*in)?(?:\s*no\.?)?\s*[:.\-]?\s*/i.test(ln) && gm) return;
+    const indiaState = ln.match(/^([A-Za-z &]+),\s*India$/i);
+    if (indiaState && !out.state) { out.state = indiaState[1].trim(); return; }
+    keepAddr.push(ln.replace(gstRe, '').replace(/\bGST\s*IN\.?(?:No\.?)?\s*:?\s*/gi, '').trim());
+  });
+  out.address = keepAddr.filter(Boolean).join('\n');
+  if (!out.pin && out.address) {
+    const ap = out.address.match(/\b(\d{6})\b/);
+    if (ap) out.pin = ap[1];
+  }
+  if (!out.state && out.gstin) out.state = stateFromGstin(out.gstin);
+  return out;
+}
+
+function parseDocQtyAndUnit(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { qty: 1, unit: '' };
+  const m = s.match(/^(\d+(?:,\d+)*(?:\.\d+)?)\s*([A-Za-z.\-\/%]+)?$/);
+  if (m) return { qty: parseFloat(m[1].replace(/,/g, '')) || 1, unit: (m[2] || '').trim() };
+  const n = parseFloat(s.replace(/,/g, ''));
+  return { qty: isFinite(n) && n > 0 ? n : 1, unit: '' };
+}
+
+function parseDocRateCell(raw, qty) {
+  const s = String(raw || '').trim();
+  if (!s) return { unitPrice: 0, rateExpr: '' };
+  if (/^\d+(?:\.\d+)?\s*[x×*]\s*[\d,]+/i.test(s)) {
+    const nums = s.split(/\s*[x×*]\s*/i).map((x) => parseFloat(x.replace(/,/g, '')));
+    if (nums.length >= 2 && nums.every((v) => isFinite(v) && v >= 0)) {
+      const prod = nums.reduce((a, b) => a * b, 1);
+      return { unitPrice: qty ? Math.round((prod / qty) * 100) / 100 : prod, rateExpr: s };
+    }
+  }
+  const n = parseFloat(s.replace(/,/g, '').replace(/[^\d.\-]/g, ''));
+  return { unitPrice: isFinite(n) ? n : 0, rateExpr: '' };
+}
+
+function extractLinesFromDocTables(tables) {
+  const out = [];
+  if (!Array.isArray(tables)) return out;
+  const HEAD_RE = /description|particulars|item/i;
+  const SKIP_ROW = /^(?:net\s*total|gross\s*net|total\s*incl|grand\s*total|total\s*amount|total\b|cgst|sgst|igst|less\s*discount|amount\s*of\s*chargeable|notes?:|terms\s*&|payment\s*details|bank\s*account|add\s*items)/i;
+
+  for (const tbl of tables) {
+    let hdrIdx = -1;
+    for (let r = 0; r < Math.min(3, tbl.length); r++) {
+      const joined = tbl[r].map((c) => c.text).join(' ');
+      if (HEAD_RE.test(joined) && /amount|rate|price|qty|quantity|hsn/i.test(joined)) { hdrIdx = r; break; }
+    }
+    if (hdrIdx < 0) continue;
+    const hCells = tbl[hdrIdx];
+    const findCol = (re) => hCells.findIndex((c) => re.test(c.text));
+    let iSl = findCol(/\bsl\.?\s*no|s\.?\s*no\b/i);
+    let iDesc = findCol(/description|particulars|item/i);
+    const iHsn = findCol(/hsn|sac/i);
+    const iQty = findCol(/qty|quantity/i);
+    const iRate = findCol(/unit\s*(?:price|rate)|rate/i);
+    const iDisc = findCol(/disc/i);
+    let iAmt = findCol(/total\s*amount|amount/i);
+    if (iAmt < 0 && hCells.length >= 2) iAmt = hCells.length - 1;
+    if (iDesc < 0) continue;
+
+    for (let r = hdrIdx + 1; r < tbl.length; r++) {
+      const row = tbl[r];
+      const joined = row.map((c) => c.text).join(' ').trim();
+      if (!joined) continue;
+      if (SKIP_ROW.test(joined) || /\b(?:net\s*total|gross\s*net|amount\s*of\s*chargeable|grand\s*total|total\s*incl\.?\s*taxes)\b/i.test(joined)) {
+        if (/net\s*total|gross\s*net|cgst|sgst|igst|grand\s*total|total\b|amount\s*of\s*chargeable/i.test(joined)) break;
+        continue;
+      }
+      const firstCell = row[0] || {};
+      if (firstCell.span >= hCells.length - 1 && firstCell.text && !/^\d/.test(firstCell.text)) {
+        out.push(sectionLine(firstCell.text));
+        continue;
+      }
+      const desc = String((row[iDesc] && row[iDesc].text) || '').trim();
+      if (!desc) continue;
+      const slTxt = iSl >= 0 && row[iSl] ? row[iSl].text.trim() : '';
+      const hsnTxt = iHsn >= 0 && row[iHsn] ? row[iHsn].text.trim() : '';
+      const qRaw = iQty >= 0 && row[iQty] ? parseDocQtyAndUnit(row[iQty].text) : { qty: 1, unit: '' };
+      const rParsed = iRate >= 0 && row[iRate] ? parseDocRateCell(row[iRate].text, qRaw.qty) : { unitPrice: 0, rateExpr: '' };
+      const amtRaw = iAmt >= 0 && row[iAmt] ? parseFloat(String(row[iAmt].text).replace(/,/g, '').replace(/[^\d.\-]/g, '')) : 0;
+      const discRaw = iDisc >= 0 && row[iDisc] ? parseFloat(String(row[iDisc].text).replace(/[^\d.]/g, '')) : 0;
+      let rate = rParsed.unitPrice;
+      if (!rate && isFinite(amtRaw) && amtRaw > 0 && qRaw.qty > 0) {
+        rate = Math.round((amtRaw / qRaw.qty) * 100) / 100;
+      }
+      if (!slTxt && !rate && !amtRaw && desc.length < 40) continue;
+      out.push(blankLine({
+        description: desc,
+        hsn: /^\d{4,8}$/.test(hsnTxt) ? hsnTxt : hsnTxt,
+        qty: qRaw.qty,
+        unit: qRaw.unit,
+        unitPrice: rate,
+        rateExpr: rParsed.rateExpr,
+        discountPct: isFinite(discRaw) ? discRaw : 0
+      }));
+    }
+  }
+  return out;
+}
+
+function extractLinesFromDocText(text) {
+  const lines = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const start = lines.findIndex((l) => /(?:s\.?\s*no|sl\.?\s*no|description|particulars)/i.test(l) && /(?:amount|rate|price|qty|hsn)/i.test(l));
+  const slice = start >= 0 ? lines.slice(start + 1) : lines;
+  const STOP = /^(?:net\s*total|gross\s*net|total\s*incl|grand\s*total|cgst|sgst|igst|amount\s*of\s*chargeable|terms\s*&|payment\s*details|bank\s*account)/i;
+  const out = [];
+  for (const ln of slice) {
+    if (STOP.test(ln)) break;
+    if (/^(?:s\.?\s*no|sl\.?\s*no|code|inr\))$/i.test(ln)) continue;
+    const cols = ln.split(/\s{2,}/).map((x) => x.trim()).filter(Boolean);
+    const m = ln.match(/^0?(\d{1,2})[.)]?\s+(.+)$/);
+    if (!m) {
+      if (out.length && !amountsIn(ln).length && ln.length < 70 && !/^(?:date|gst|for\s+ssv)/i.test(ln)) {
+        out[out.length - 1].description += '\n' + ln;
+      }
+      continue;
+    }
+    let desc = m[2];
+    let hsn = '', qty = 1, unit = '', rate = 0, amt = 0;
+    if (cols.length >= 3) {
+      const rest = cols.slice(/^\d+[.)]?$/.test(cols[0]) ? 1 : 0);
+      desc = rest[0] || desc;
+      const tail = rest.slice(1);
+      const nums = tail.map((t) => ({ raw: t, num: parseFloat(t.replace(/,/g, '')) }));
+      const hsnIdx = nums.findIndex((x, idx) => idx === 0 && /^\d{4,8}$/.test(x.raw));
+      if (hsnIdx >= 0) hsn = nums.splice(hsnIdx, 1)[0].raw;
+      if (nums.length >= 3) {
+        const q = parseDocQtyAndUnit(nums[0].raw); qty = q.qty; unit = q.unit;
+        const rp = parseDocRateCell(nums[1].raw, qty); rate = rp.unitPrice;
+        amt = isFinite(nums[nums.length - 1].num) ? nums[nums.length - 1].num : 0;
+      } else if (nums.length === 2) {
+        const q = parseDocQtyAndUnit(nums[0].raw); qty = q.qty; unit = q.unit;
+        amt = isFinite(nums[1].num) ? nums[1].num : 0;
+        rate = qty > 0 ? Math.round((amt / qty) * 100) / 100 : amt;
+      } else if (nums.length === 1 && isFinite(nums[0].num)) {
+        amt = nums[0].num; rate = amt;
+      }
+    } else {
+      const trailing = ln.match(/^(?:0?\d{1,2}[.)]?\s+)(.+?)\s+(?:(\d{4,8})\s+)?(\d+(?:\.\d+)?)\s*(?:([A-Za-z]+)\s+)?(\d[\d,]*(?:\.\d{1,2})?)\s+(\d[\d,]*(?:\.\d{1,2})?)$/);
+      if (trailing) {
+        desc = trailing[1]; hsn = trailing[2] || ''; qty = parseFloat(trailing[3]) || 1;
+        unit = trailing[4] || ''; rate = parseFloat(trailing[5].replace(/,/g, '')) || 0;
+        amt = parseFloat(trailing[6].replace(/,/g, '')) || 0;
+      } else {
+        const ams = amountsIn(m[2]);
+        if (ams.length >= 2) { rate = ams[ams.length - 2]; amt = ams[ams.length - 1]; }
+        else if (ams.length === 1) { rate = ams[0]; amt = ams[0]; }
+        desc = m[2].replace(/\s+\d[\d.,]*(?:\s+\d[\d.,]*)*\s*$/, '').trim();
+      }
+    }
+    if (!rate && amt > 0 && qty > 0) rate = Math.round((amt / qty) * 100) / 100;
+    desc = desc.replace(/^0?\d{1,2}[.)]?\s+/, '').trim();
+    if (desc) out.push(blankLine({ description: desc, hsn: hsn, qty: qty, unit: unit, unitPrice: rate }));
+  }
+  return out;
+}
+
+function parseUploadedDocument(parsed) {
+  const text = String((parsed && parsed.text) || '');
+  const tables = (parsed && parsed.tables) || [];
+  const fileName = String((parsed && parsed.fileName) || '');
+  const guards = ownFirmGuards();
+  const kind = inferDocTypeAndLayout(text, tables);
+  const doc = newQuote(kind.layout);
+  doc.docType = kind.docType;
+  doc.sourceFile = fileName;
+
+  // 1. Metadata: Date, Valid Until, Number, Reference, Project
+  let metaCellTexts = [];
+  let billCell = null, shipCell = null, toCell = null;
+  tables.forEach((tbl) => {
+    tbl.forEach((row) => {
+      row.forEach((c) => {
+        const t = c.text;
+        if (!t) return;
+        if (/billing\s*address\s*:/i.test(t) && !billCell) billCell = t;
+        else if (/shipping\s*address\s*:/i.test(t) && !shipCell) shipCell = t;
+        else if (/^TO:\s*\n/i.test(t) && !toCell) toCell = t;
+        else if (/^(?:DATE|INVOICE\s*NO|VALID\s*UNTIL|REFERENCE)/i.test(t)) metaCellTexts.push(t);
+      });
+    });
+  });
+
+  const metaAll = metaCellTexts.join('\n') + '\n' + text.split('\n').slice(0, 30).join('\n');
+  const numM = metaAll.match(/\b(?:qtn|pi|dc|cn|invoice|inv|bill)\s*(?:no\.?|num|#)?\s*[:\-]?\s*([A-Z]{2,5}\/\d+[A-Z0-9\/\-]*|[A-Z0-9][A-Z0-9\/\-]{2,24})/i);
+  if (numM && /\d/.test(numM[1]) && !/^(?:SER\/033\/25-26)$/.test(numM[1])) doc.number = numM[1].trim();
+  else {
+    const fnNum = fileName.match(/\b(QTN|SER|PI|DC|CN)[-_ ](\d+)[-_ ](\d{2})[-_ ](\d{2})/i);
+    if (fnNum) doc.number = fnNum[1].toUpperCase() + '/' + fnNum[2] + '/' + fnNum[3] + '-' + fnNum[4];
+    else doc.number = '';
+  }
+
+  const dateLine = metaAll.split('\n').find((l) => /^\s*date\s*:/i.test(l));
+  const dFound = findDate(dateLine || text);
+  if (dFound.v) doc.date = dFound.v;
+  const valLine = metaAll.split('\n').find((l) => /valid\s*(?:until|till|upto)/i.test(l));
+  if (valLine) { const vd = findDate(valLine); if (vd.v) doc.validUntil = vd.v; }
+  const refM = metaAll.match(/\b(?:reference|ref\.?|p\.?o\.?\s*no\.?)\s*[:\-]?\s*([^\n]{2,50})/i);
+  if (refM) doc.reference = refM[1].trim();
+
+  // Project title in Letterhead (line right before items table)
+  const docLines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const itemHdrIdx = docLines.findIndex((l) => /(?:s\.?\s*no|sl\.?\s*no)/i.test(l) && /description|particulars/i.test(l));
+  if (kind.layout === 'C' && itemHdrIdx > 0) {
+    const cand = docLines[itemHdrIdx - 1];
+    if (cand && cand.length >= 4 && cand.length <= 90 && !/(?:telangana|valid|qtn|date:|india|cell|gmail|gst)/i.test(cand)) {
+      doc.projectTitle = cand;
+    }
+  }
+
+  // 2. Customer + optional Shipping
+  if (billCell) doc.customer = parsePartyLines([billCell], guards);
+  else if (toCell) doc.customer = parsePartyLines([toCell], guards);
+  else {
+    const pStart = docLines.findIndex((l) => /^(?:billing\s*address|billed?\s*to|customer|buyer|to\s*:|m\/s\.?)/i.test(l));
+    if (pStart >= 0) {
+      const pEnd = docLines.findIndex((l, idx) => idx > pStart && /^(?:from:|s\.?\s*no|sl\.?\s*no|description|date\s*:|tax\s*invoice)/i.test(l));
+      const leftCols = docLines.slice(pStart, pEnd > pStart ? pEnd : pStart + 10)
+        .map((ln) => ln.split(/\s{3,}/)[0].trim()).filter(Boolean);
+      doc.customer = parsePartyLines(leftCols, guards);
+    }
+  }
+  if (shipCell) {
+    const sh = parsePartyLines([shipCell], guards);
+    if (sh.name && (acNorm(sh.name) !== acNorm(doc.customer.name) || acNorm(sh.address) !== acNorm(doc.customer.address))) {
+      doc.shipSame = false; doc.shipping = sh;
+    }
+  }
+  if (!doc.customer.gstin) {
+    const gM = text.toUpperCase().match(GSTIN_RE);
+    const otherG = (gM || []).find((g) => g !== guards.gst);
+    if (otherG) doc.customer.gstin = otherG;
+  }
+  if (doc.customer.gstin && !doc.customer.state) doc.customer.state = stateFromGstin(doc.customer.gstin);
+
+  // 3. Items
+  const tLines = extractLinesFromDocTables(tables);
+  const parsedLines = tLines.length ? tLines : extractLinesFromDocText(text);
+  doc.lines = parsedLines.length ? parsedLines : [blankLine()];
+
+  // 4. Tax detection
+  if (TEMPLATES[doc.layout] && TEMPLATES[doc.layout].tax === false) {
+    doc.tax1 = { on: false, label: 'CGST', rate: 9 };
+    doc.tax2 = { on: false, label: 'SGST', rate: 9 };
+  } else if (/\bigst\b/i.test(text) && !/\bcgst\b/i.test(text)) {
+    doc.tax1 = Object.assign({}, TAX_STD.igst[0]);
+    doc.tax2 = Object.assign({}, TAX_STD.igst[1]);
+  } else if (/\bcgst\b|\bsgst\b/i.test(text)) {
+    doc.tax1 = Object.assign({}, TAX_STD.cgst_sgst[0]);
+    doc.tax2 = Object.assign({}, TAX_STD.cgst_sgst[1]);
+  } else if (guards.gst && doc.customer.gstin) {
+    const pair = guards.gst.slice(0, 2) === doc.customer.gstin.slice(0, 2) ? TAX_STD.cgst_sgst : TAX_STD.igst;
+    doc.tax1 = Object.assign({}, pair[0]);
+    doc.tax2 = Object.assign({}, pair[1]);
+  }
+  return doc;
+}
+
+function findMatchingCustomerForUpload(cust) {
+  const g = String((cust && cust.gstin) || '').toUpperCase().trim();
+  const n = acNorm((cust && cust.name) || '');
+  if (!g && !n) return null;
+  return (g && DB.customers.find((x) => String(x.gstin || '').toUpperCase().trim() === g)) ||
+         (n && DB.customers.find((x) => acNorm(x.name) === n || (x.aliases || []).some((a) => acNorm(a) === n))) || null;
+}
+
+function analyzeDocLearnImpact(doc) {
+  const pills = [];
+  const cust = doc.customer || {};
+  const existingC = findMatchingCustomerForUpload(cust);
+  if (String(cust.name || '').trim()) {
+    if (!existingC) pills.push({ cls: 'is-new', text: '+ New customer "' + cust.name.trim() + '" will be saved' });
+    else {
+      const fills = PARTY_FIELDS.filter((f) => !existingC[f] && cust[f]);
+      pills.push(fills.length
+        ? { cls: 'is-new', text: 'Updates "' + existingC.name + '" (+ ' + fills.join(', ') + ')' }
+        : { cls: '', text: 'Matches saved customer "' + existingC.name + '"' });
+    }
+  }
+  let newProds = 0, updProds = 0;
+  (doc.lines || []).forEach((l) => {
+    if (l.sectionHeading || !printableLine(l)) return;
+    const desc = String(l.description || '').trim();
+    if (!desc) return;
+    const k = itemKey({ description: desc, hsn: l.hsn });
+    const match = DB.items.find((x) => itemKey(x) === k) ||
+                  DB.items.find((x) => itemKey({ description: x.description }) === itemKey({ description: desc }));
+    if (match) updProds++; else newProds++;
+  });
+  if (newProds) pills.push({ cls: 'is-new', text: '+ ' + newProds + ' new product' + (newProds > 1 ? 's' : '') + ' added to Price List' });
+  if (updProds) pills.push({ cls: '', text: 'Updates rate/usage on ' + updProds + ' saved product' + (updProds > 1 ? 's' : '') });
+  const numClean = String(doc.number || '').trim().toLowerCase();
+  if (numClean && (DB.quotes || []).some((x) => x.committed && String(x.number || '').trim().toLowerCase() === numClean)) {
+    pills.push({ cls: 'is-warn', text: 'Number ' + doc.number + ' already exists — saving adds a copy' });
+  }
+  return pills;
+}
+
+function docUpReadForm(doc) {
+  doc.layout = $('docUp_layout').value || 'C';
+  doc.docType = (TEMPLATES[doc.layout] && TEMPLATES[doc.layout].title) || doc.docType;
+  doc.number = String($('docUp_number').value || '').trim();
+  doc.date = $('docUp_date').value || todayISO();
+  doc.validUntil = $('docUp_validUntil').value || '';
+  doc.projectTitle = String($('docUp_projectTitle').value || '').trim();
+  const mode = $('docUp_taxMode').value;
+  if (mode === 'none' || (TEMPLATES[doc.layout] && TEMPLATES[doc.layout].tax === false)) {
+    doc.tax1 = { on: false, label: 'CGST', rate: 9 }; doc.tax2 = { on: false, label: 'SGST', rate: 9 };
+  } else {
+    const pair = TAX_STD[mode === 'igst' ? 'igst' : 'cgst_sgst'];
+    doc.tax1 = Object.assign({}, pair[0]); doc.tax2 = Object.assign({}, pair[1]);
+  }
+  doc.customer = Object.assign({}, doc.customer || blankParty(), {
+    name: String($('docUp_custName').value || '').trim(),
+    gstin: String($('docUp_custGstin').value || '').replace(/\s+/g, '').toUpperCase(),
+    phone: String($('docUp_custPhone').value || '').trim(),
+    email: String($('docUp_custEmail').value || '').trim(),
+    pin: String($('docUp_custPin').value || '').trim(),
+    state: String($('docUp_custState').value || '').trim(),
+    address: String($('docUp_custAddr').value || '').trim()
+  });
+  if (doc.customer.gstin && !doc.customer.state) {
+    doc.customer.state = stateFromGstin(doc.customer.gstin);
+    $('docUp_custState').value = doc.customer.state;
+  }
+}
+
+function renderDocUpLines(doc) {
+  const tbody = $('docUpLinesBody');
+  if (!tbody) return;
+  tbody.innerHTML = (doc.lines || []).map((l, i) =>
+    '<tr data-up-idx="' + i + '"' + (l.sectionHeading ? ' class="section-row"' : '') + '>' +
+    '<td>' + (i + 1) + '</td>' +
+    '<td><input type="text" data-upf="description"' + (l.sectionHeading ? ' class="section-input"' : '') + ' value="' + esc(l.description || '') + '"></td>' +
+    '<td><input type="text" data-upf="hsn"' + (l.sectionHeading ? ' disabled' : '') + ' value="' + esc(l.hsn || '') + '"></td>' +
+    '<td><input type="number" step="any" data-upf="qty"' + (l.sectionHeading ? ' disabled' : '') + ' value="' + esc(l.qty == null ? 1 : l.qty) + '"></td>' +
+    '<td><input type="text" data-upf="unit"' + (l.sectionHeading ? ' disabled' : '') + ' value="' + esc(l.unit || '') + '"></td>' +
+    '<td><input type="number" step="0.01" data-upf="unitPrice"' + (l.sectionHeading ? ' disabled' : '') + ' value="' + esc(l.unitPrice || 0) + '"></td>' +
+    '<td class="col-n">' + (l.sectionHeading ? '—' : esc(fmtAmount(lineAmount(l)))) + '</td>' +
+    '<td><button type="button" class="icon-btn" data-up-del="' + i + '" title="Remove row">×</button></td>' +
+    '</tr>'
+  ).join('');
+  updateDocUpSummary(doc);
+}
+
+function updateDocUpSummary(doc) {
+  const t = computeTotals(doc);
+  if ($('docUpTotals')) {
+    $('docUpTotals').textContent = 'Net ' + money(t.netTotal) + (t.taxSum ? ' + Tax ' + money(t.taxSum) : '') + ' = Total ' + money(t.grand);
+  }
+  const box = $('docUpAutoInfo');
+  if (box) {
+    const pills = analyzeDocLearnImpact(doc);
+    box.innerHTML = pills.length
+      ? pills.map((p) => '<span class="doc-up-pill ' + esc(p.cls) + '">' + esc(p.text) + '</span>').join('')
+      : '<span class="doc-up-pill">Ready to import into Documents</span>';
+  }
+}
+
+function renderDocUploadModal() {
+  const dlg = $('docUploadDialog');
+  if (!dlg) return;
+  if (!DOCQ.length) { dlg.hidden = true; return; }
+  dlg.hidden = false;
+  const item = DOCQ[0];
+  $('docUpTitle').textContent = 'Upload document' + (DOCQ.length > 1 ? ' (' + DOCQ.length + ' waiting)' : '');
+  $('docUpSub').textContent = item.name + (item.method ? ' · Read via ' + item.method : '');
+  if (item.status === 'reading') {
+    $('docUpReading').hidden = false;
+    $('docUpBody').hidden = true;
+    $('docUpSave').disabled = true;
+    $('docUpEditor').disabled = true;
+    $('docUpProgBar').style.width = Math.round((item.p || 0) * 100) + '%';
+    $('docUpProgStep').textContent = (item.step || 'Reading file') + '…';
+    return;
+  }
+  $('docUpReading').hidden = true;
+  $('docUpBody').hidden = false;
+  $('docUpSave').disabled = false;
+  $('docUpEditor').disabled = false;
+  const doc = item.doc;
+  $('docUp_layout').value = TEMPLATES[doc.layout] ? doc.layout : 'C';
+  $('docUp_number').value = doc.number || '';
+  $('docUp_date').value = doc.date || todayISO();
+  $('docUp_validUntil').value = doc.validUntil || '';
+  $('docUp_projectTitle').value = doc.projectTitle || '';
+  $('docUp_taxMode').value = !doc.tax1.on ? 'none' : (/igst/i.test(doc.tax1.label) ? 'igst' : 'cgst_sgst');
+  const c = doc.customer || blankParty();
+  $('docUp_custName').value = c.name || '';
+  $('docUp_custGstin').value = c.gstin || '';
+  $('docUp_custPhone').value = c.phone || '';
+  $('docUp_custEmail').value = c.email || '';
+  $('docUp_custPin').value = c.pin || '';
+  $('docUp_custState').value = c.state || '';
+  $('docUp_custAddr').value = c.address || '';
+  renderDocUpLines(doc);
+}
+
+function saveCurrentUploadedDoc() {
+  const item = DOCQ[0];
+  if (!item || !item.doc) return;
+  const doc = item.doc;
+  docUpReadForm(doc);
+  if (!String(doc.customer.name || '').trim()) { toast('Enter the customer name first', true); return; }
+  doc.id = uid();
+  doc.committed = true;
+  doc.imported = true;
+  doc.importStatus = 'verified';
+  doc.importedAt = new Date().toISOString();
+  doc.updatedAt = doc.importedAt;
+  doc.sourceFile = item.name;
+  if (!doc.status || doc.status === 'draft') doc.status = 'issued';
+  if (!doc.number) doc.number = nextNumber(doc.date, seriesKeyOf(doc));
+  doc.lines = (doc.lines || []).filter((l) => l.sectionHeading || String(l.description || '').trim());
+  if (!doc.lines.length) doc.lines = [blankLine()];
+
+  const learned = learnFromDocument(doc, { addNewProducts: true });
+  DB.quotes.push(doc);
+  touchDoc(doc.id);
+  save();
+
+  const summary = [doc.number || doc.docType];
+  if (learned.addedCustomer) summary.push('+1 new customer');
+  else if (learned.updatedCustFields.length) summary.push('customer updated (' + learned.updatedCustFields.join(', ') + ')');
+  if (learned.addedProducts) summary.push('+' + learned.addedProducts + ' new product' + (learned.addedProducts > 1 ? 's' : ''));
+  toast('Saved ' + summary.join(' · '));
+
+  DOCQ.shift();
+  renderDocUploadModal();
+  refreshPickers();
+  renderHistory();
+  renderItems();
+  renderCustomers();
+  renderHomeSummary();
+}
+
+function openUploadedInEditor() {
+  const item = DOCQ[0];
+  if (!item || !item.doc) return;
+  const doc = item.doc;
+  docUpReadForm(doc);
+  doc._learnNewProducts = true;
+  DOCQ.shift();
+  $('docUploadDialog').hidden = true;
+  Q = doc;
+  DB.working = Q;
+  showView('editor');
+  fillEditor();
+  renderDocument();
+  toast('Loaded in Editor — press Save to record document and new customer/products');
+}
+
+async function startDocUploadFiles(files) {
+  const list = Array.from(files || []);
+  if (!list.length) return;
+  for (const f of list) {
+    const low = f.name.toLowerCase();
+    if (/\.json(\.gz)?$|\.gz$/i.test(low)) {
+      try {
+        const txt = await readBackupFile(f);
+        const obj = JSON.parse(txt);
+        if (obj && (Array.isArray(obj.quotes) || Array.isArray(obj.documents) || Array.isArray(obj.customers))) {
+          prepareMerge(txt);
+          continue;
+        }
+        if (obj && (obj.customer || obj.lines)) {
+          const single = mergeDefaults(obj, newQuote(obj.layout || 'C'));
+          single.committed = false; single.id = uid();
+          DOCQ.push({ key: uid(), name: f.name, status: 'ready', method: 'JSON document', doc: single });
+          renderDocUploadModal();
+          continue;
+        }
+      } catch (e) { toast('Could not read JSON file ' + f.name, true); continue; }
+    }
+    const isDocx = /\.docx$/i.test(low) || /wordprocessingml/i.test(f.type);
+    const isPdfImg = /\.pdf$/i.test(low) || /pdf$/i.test(f.type) || /^image\//.test(f.type) || /\.(png|jpe?g|webp)$/i.test(low);
+    if (!isDocx && !isPdfImg) { toast('Supported files: .docx, .pdf, photos, or .json', true); continue; }
+    if (isPdfImg && !readersAvailable()) {
+      toast('Reading PDFs or photos needs the website or PC app (.docx and .json work anywhere).', true);
+      continue;
+    }
+    const it = { key: uid(), name: f.name, status: 'reading', step: 'Reading file', p: 0.1 };
+    DOCQ.push(it);
+    renderDocUploadModal();
+    try {
+      const extracted = isDocx
+        ? await readDocxStructured(f)
+        : await readBillFile(f, (step, p) => {
+            it.step = step; it.p = p || 0;
+            if (DOCQ[0] === it) renderDocUploadModal();
+          });
+      it.method = extracted.method;
+      it.doc = parseUploadedDocument({ text: extracted.text, tables: extracted.tables || [], fileName: f.name });
+      it.status = 'ready';
+    } catch (e) {
+      it.status = 'ready';
+      it.method = 'Manual check';
+      it.doc = newQuote('C');
+      it.doc.number = '';
+      toast('Could not auto-read ' + f.name + ' (' + ((e && e.message) || e) + ') — fill in below', true);
+    }
+    if (DOCQ[0] === it) renderDocUploadModal();
+  }
+}
+
+function bindDocUpload() {
+  if (DOC_UP_BIND) return;
+  DOC_UP_BIND = true;
+  const btn = $('btnUploadDoc'), inp = $('docUploadFile'), view = $('view-history');
+  if (btn && inp) {
+    btn.addEventListener('click', () => inp.click());
+    inp.addEventListener('change', (e) => { startDocUploadFiles(e.target.files); e.target.value = ''; });
+  }
+  if (view) {
+    const scr = view.querySelector('.screen');
+    if (scr) {
+      ['dragenter', 'dragover'].forEach((ev) => scr.addEventListener(ev, (e) => { e.preventDefault(); scr.classList.add('drag-over'); }));
+      ['dragleave', 'drop'].forEach((ev) => scr.addEventListener(ev, (e) => { e.preventDefault(); scr.classList.remove('drag-over'); }));
+      scr.addEventListener('drop', (e) => { if (e.dataTransfer && e.dataTransfer.files) startDocUploadFiles(e.dataTransfer.files); });
+    }
+  }
+  const dlg = $('docUploadDialog');
+  if (!dlg) return;
+  $('docUpClose').addEventListener('click', () => { DOCQ = []; dlg.hidden = true; });
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) { DOCQ = []; dlg.hidden = true; } });
+  $('docUpSkip').addEventListener('click', () => { DOCQ.shift(); renderDocUploadModal(); });
+  $('docUpSave').addEventListener('click', saveCurrentUploadedDoc);
+  $('docUpEditor').addEventListener('click', openUploadedInEditor);
+  $('docUpAddLine').addEventListener('click', () => {
+    const item = DOCQ[0]; if (!item || !item.doc) return;
+    item.doc.lines.push(blankLine());
+    renderDocUpLines(item.doc);
+  });
+  dlg.addEventListener('input', (e) => {
+    const item = DOCQ[0]; if (!item || !item.doc) return;
+    const fInp = e.target.getAttribute('data-upf');
+    if (fInp) {
+      const tr = e.target.closest('[data-up-idx]');
+      const l = tr && item.doc.lines[+tr.getAttribute('data-up-idx')];
+      if (!l) return;
+      l[fInp] = (fInp === 'qty' || fInp === 'unitPrice') ? num(e.target.value) : e.target.value;
+      tr.querySelector('.col-n').textContent = fmtAmount(lineAmount(l));
+      updateDocUpSummary(item.doc);
+      return;
+    }
+    docUpReadForm(item.doc);
+    updateDocUpSummary(item.doc);
+  });
+  dlg.addEventListener('change', (e) => {
+    if (e.target.id === 'docUp_layout' || e.target.id === 'docUp_taxMode') {
+      const item = DOCQ[0]; if (!item || !item.doc) return;
+      docUpReadForm(item.doc);
+      updateDocUpSummary(item.doc);
+    }
+  });
+  $('docUpLinesBody').addEventListener('click', (e) => {
+    const del = e.target.closest('[data-up-del]');
+    const item = DOCQ[0]; if (!del || !item || !item.doc) return;
+    item.doc.lines.splice(+del.getAttribute('data-up-del'), 1);
+    if (!item.doc.lines.length) item.doc.lines.push(blankLine());
+    renderDocUpLines(item.doc);
+  });
+}
 
 /* ---------------------------------------------------------
    18c. Money — the financial assistant  (2026-11-20)
@@ -9845,16 +10700,27 @@ function moneyFigures(fy) {
     for (let i = 11; i >= 0; i--) months.push(dashMonthKey(new Date(d.getFullYear(), d.getMonth() - i, 1)));
   }
   const M = {}; months.forEach((m) => { M[m] = { sales: 0, costs: 0, taxable: 0, c: 0, s: 0, i: 0, input: 0 }; });
-  const F = { S: S, months: M, monthKeys: months, sales: 0, costs: 0, gstOut: 0, gstIn: 0, received: 0, receivedN: 0,
-              invoices: [], open: [], cats: {}, groups: {}, vendors: {} };
+  const F = { S: S, fy: fy || dashFyStart(todayISO()), months: M, monthKeys: months, sales: 0, costs: 0,
+              matCosts: 0, dirCosts: 0, gstOut: 0, gstIn: 0, received: 0, receivedN: 0,
+              cashIn: 0, cashOut: 0, credits: 0,
+              invoices: [], open: [], cats: {}, groups: {}, vendors: {}, custSales: {} };
+
+  const addCustSale = (key, name, gstin, nInc, taxable, billed, pending, tracked) => {
+    const cs = F.custSales[key] || (F.custSales[key] = {
+      key: key, name: name || '(no name)', gstin: gstin || '', n: 0, taxable: 0, billed: 0, pending: 0, tracked: false
+    });
+    cs.n += nInc; cs.taxable += taxable; cs.billed += billed; cs.pending += pending;
+    if (tracked) cs.tracked = true;
+    if (gstin && !cs.gstin) cs.gstin = gstin;
+  };
 
   (DB.quotes || []).forEach((q) => {
     if (!isOwnInvoice(q)) return;
     const st = invState(q, S);
     if (st.balance > 0) F.open.push(st);
     paymentsOf(q).forEach((p) => { if (inP(p.date)) { F.received += num(p.amount); F.receivedN++; } });
+    const c = moneyCustKey(q);
     if (st.tracked) {
-      const c = moneyCustKey(q);
       const g = F.groups[c.k] || (F.groups[c.k] = { key: c.k, name: c.name, phone: c.phone, gstin: c.gstin, n: 0, billed: 0, paid: 0, pending: 0, late: 0, list: [] });
       if (!g.phone && c.phone) g.phone = c.phone;
       g.n++; g.billed += st.grand; g.paid += st.paid; g.pending += st.balance; g.late = Math.max(g.late, st.late); g.list.push(st);
@@ -9863,6 +10729,7 @@ function moneyFigures(fy) {
     F.invoices.push(st);
     const net = st.grand - st.tax, tx = taxSplit(q), m = String(q.date).slice(0, 7);
     F.sales += net; F.gstOut += st.tax;
+    addCustSale(c.k, c.name, c.gstin, 1, net, st.grand, st.balance, st.tracked);
     if (M[m]) { M[m].sales += net; M[m].taxable += net; M[m].c += tx.c; M[m].s += tx.s; M[m].i += tx.i; }
   });
 
@@ -9870,7 +10737,7 @@ function moneyFigures(fy) {
     if (!isCreditNote(c) || !inP(c.date)) return;
     const t = moneyTotals(c), tx = taxSplit(c), m = String(c.date).slice(0, 7);
     const net = (num(t.grand) || 0) - (num(t.taxSum) || 0);
-    F.sales -= net; F.gstOut -= num(t.taxSum) || 0; F.credits = (F.credits || 0) + (num(t.grand) || 0);
+    F.sales -= net; F.gstOut -= num(t.taxSum) || 0; F.credits += (num(t.grand) || 0);
     if (M[m]) { M[m].sales -= net; M[m].taxable -= net; M[m].c -= tx.c; M[m].s -= tx.s; M[m].i -= tx.i; }
   });
 
@@ -9880,11 +10747,18 @@ function moneyFigures(fy) {
     if (!matchFy) return;
     const m = String(b.date || '').slice(0, 7), net = billNet(b);
     if (b.kind === 'sale') {
-      F.sales += net; F.gstOut += billTax(b);
+      const tx = billTax(b), tot = num(b.total) || (net + tx);
+      F.sales += net; F.gstOut += tx;
+      const pname = String(b.party || '').trim();
+      if (pname) {
+        const ck = 'sb:' + pname.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        addCustSale(ck, pname, b.gstin || '', 1, net, tot, 0, false);
+      }
       if (M[m]) { M[m].sales += net; M[m].taxable += net; M[m].c += num(b.cgst); M[m].s += num(b.sgst); M[m].i += num(b.igst); }
     } else {
       F.costs += net; F.gstIn += billTax(b);
       const cat = BILL_CATS[b.cat] ? b.cat : 'material';
+      if (cat === 'material') F.matCosts += net; else F.dirCosts += net;
       F.cats[cat] = (F.cats[cat] || 0) + net;
       const vname = String(b.party || '').trim();
       if (vname) {
@@ -9896,6 +10770,27 @@ function moneyFigures(fy) {
       if (M[m]) { M[m].costs += net; M[m].input += billTax(b); }
     }
   });
+
+  cashEntries().forEach((ce) => {
+    if (all || (ce.date && inP(ce.date))) { F.cashIn += num(ce.cin); F.cashOut += num(ce.cout); }
+  });
+
+  const today = todayISO();
+  const aging = {
+    b0:  { key: '0-30 days',  n: 0, amt: 0, cls: '#2E6FE8' },
+    b31: { key: '31-60 days', n: 0, amt: 0, cls: '#E8A33D' },
+    b61: { key: '61-90 days', n: 0, amt: 0, cls: '#EA580C' },
+    b90: { key: '90+ days',   n: 0, amt: 0, cls: '#C0392B' },
+    overdueAmt: 0, overdueN: 0, total: 0
+  };
+  F.open.forEach((st) => {
+    const age = Math.max(0, isoDaysBetween(st.q.date, today));
+    const slot = age <= 30 ? aging.b0 : age <= 60 ? aging.b31 : age <= 90 ? aging.b61 : aging.b90;
+    slot.n++; slot.amt += st.balance;
+    aging.total += st.balance;
+    if (st.status === 'overdue') { aging.overdueN++; aging.overdueAmt += st.balance; }
+  });
+  F.aging = aging;
   F.open.sort((a, b) => b.late - a.late || b.balance - a.balance);
   return F;
 }
@@ -9970,13 +10865,132 @@ function renderMoney() {
   $('followDays').value = num(DB.settings.followDays) || 3;
   $('quickN').value = DB.settings.quickN == null ? 8 : num(DB.settings.quickN);
 
+  renderFinancialSuite(F, lbl);
+  renderAgingAndCusts(F, lbl);
   renderPayTable(F);
   renderProfitChart(F);
   renderExpBars(F);
   renderVendorBars(F);
   renderGstTable(F);
+  renderMoneyLedgers();
   renderJobs();
   renderCashBook();
+}
+
+function buildPnlRows(F) {
+  const grossBilled = F.sales + F.gstOut;
+  const profit = F.sales - F.costs;
+  const marginPct = F.sales > 0 ? (profit / F.sales) * 100 : 0;
+  const netGst = F.gstOut - F.gstIn;
+  const cashNet = F.cashIn - F.cashOut;
+  const pending = F.open.reduce((a, x) => a + x.balance, 0);
+  const rows = [
+    { label: 'Taxable Sales (Ex-GST, net of credit notes)', val: F.sales },
+    { label: 'Output GST Collected (CGST + SGST + IGST)', val: F.gstOut },
+    { label: 'Gross Turnover (Incl. GST)', val: grossBilled, kind: 'sub' },
+    { label: 'Less: Material Purchases (Ex-GST)', val: -F.matCosts },
+    { label: 'Less: Direct & Operating Costs (Ex-GST)', val: -F.dirCosts },
+    { label: (profit >= 0 ? 'Gross Operating Profit (Ex-GST)' : 'Operating Deficit (Ex-GST)') + ' · ' + marginPct.toFixed(1) + '% margin',
+      val: profit, kind: profit >= 0 ? 'pos' : 'neg' },
+    { label: 'Input GST Credit (ITC on Purchase Bills)', val: F.gstIn },
+    { label: netGst >= 0 ? 'Net GST Payable (Output − Input ITC)' : 'Net Input GST Credit Balance', val: netGst, kind: 'sub' },
+    { label: 'Customer Collections Recorded', val: F.received },
+    { label: 'Cash Book Net Flow (In − Out)', val: cashNet },
+    { label: 'Total Pending Receivables (Tracked)', val: pending }
+  ];
+  return { rows, grossBilled, profit, marginPct, netGst, pending };
+}
+
+function renderFinancialSuite(F, lbl) {
+  const pnlBody = $('finPnlBody'), yoyBody = $('finYoyBody');
+  if (!pnlBody || !yoyBody) return;
+  const P = buildPnlRows(F);
+  if ($('finScopeNote')) $('finScopeNote').textContent = 'P&L, GST position, and YoY comparison for ' + lbl;
+  const badge = $('finMarginBadge');
+  if (badge) {
+    badge.className = 'pill ' + (P.profit >= 0 ? 'accepted' : 'rejected');
+    badge.textContent = (F.sales > 0 ? 'Margin ' + P.marginPct.toFixed(1) + '%' : 'Margin —');
+  }
+  pnlBody.innerHTML = P.rows.map((r) => {
+    const cls = r.kind === 'sub' ? ' class="fin-sub"' : r.kind === 'pos' ? ' class="fin-pos"' : r.kind === 'neg' ? ' class="fin-neg"' : '';
+    const txt = (r.val < 0 ? '−' : '') + money(Math.abs(r.val));
+    return '<tr' + cls + '><td>' + esc(r.label) + '</td><td class="col-n">' + esc(txt) + '</td></tr>';
+  }).join('');
+
+  const { fys, byFy, allYr } = collectFySummary();
+  const rowHtml = (fyKey, label, y, clickable) => {
+    const prof = y.salesNet - y.purchasesNet;
+    const pct = y.salesNet > 0 ? ((prof / y.salesNet) * 100).toFixed(1) + '%' : '—';
+    const act = clickable && (MONEY.fy === fyKey) ? ' fin-row-active' : '';
+    return '<tr class="' + (clickable ? 'fin-yoy-row' : 'gst-total') + act + '"' + (clickable ? ' data-fin-fy="' + esc(fyKey) + '" title="Click to view ' + esc(label) + '"' : '') + '>' +
+      '<td><b>' + esc(label) + '</b><div class="muted">' + y.salesN + ' inv · ' + y.purN + ' bills</div></td>' +
+      '<td class="col-n">' + esc(dashMoney(y.salesNet)) + '</td>' +
+      '<td class="col-n">' + esc(dashMoney(y.purchasesNet)) + '</td>' +
+      '<td class="col-n" style="color:' + (prof >= 0 ? '#128047' : '#C0392B') + '"><b>' + esc((prof >= 0 ? '+' : '−') + dashMoney(Math.abs(prof))) + '</b></td>' +
+      '<td class="col-n">' + esc(pct) + '</td></tr>';
+  };
+  const yRows = fys.map((f) => rowHtml(f, 'FY ' + fyLabelOf(f), byFy[f], true));
+  if (fys.length > 1) yRows.push(rowHtml('all', 'All years combined', allYr, true));
+  yoyBody.innerHTML = yRows.join('');
+}
+
+function renderAgingAndCusts(F, lbl) {
+  const aBox = $('agingBuckets'), cBody = $('topCustFinBody');
+  if (aBox) {
+    const A = F.aging || { b0: { n: 0, amt: 0 }, b31: { n: 0, amt: 0 }, b61: { n: 0, amt: 0 }, b90: { n: 0, amt: 0 }, total: 0, overdueAmt: 0, overdueN: 0 };
+    if ($('agingTotalNote')) {
+      $('agingTotalNote').textContent = A.total > 0
+        ? dashMoney(A.total) + ' open · ' + (A.overdueN ? dashMoney(A.overdueAmt) + ' overdue' : 'all within due date')
+        : 'no open receivables';
+    }
+    const list = [A.b0, A.b31, A.b61, A.b90];
+    aBox.innerHTML = A.total > 0 ? list.map((b) => {
+      const pct = Math.round((b.amt / A.total) * 100);
+      return '<div class="exp-row"><div class="exp-k"><span>' + esc(b.key) + ' <small>(' + b.n + ' inv)</small></span>' +
+        '<b>' + esc(money(b.amt)) + ' <small>' + pct + '%</small></b></div>' +
+        '<div class="exp-bar"><span style="width:' + Math.max(b.amt > 0 ? 3 : 0, pct) + '%;background:' + b.cls + '"></span></div></div>';
+    }).join('') : '<p class="hint">No pending receivables right now across tracked invoices.</p>';
+  }
+  if (cBody) {
+    const list = Object.values(F.custSales || {}).sort((a, b) => b.taxable - a.taxable);
+    const totalSales = list.reduce((a, x) => a + x.taxable, 0) || 1;
+    if ($('topCustFinNote')) $('topCustFinNote').textContent = list.length ? list.length + ' clients in ' + lbl : 'no invoiced clients in ' + lbl;
+    const top = list.slice(0, 8);
+    cBody.innerHTML = top.length ? top.map((c) => {
+      const share = Math.round((c.taxable / totalSales) * 100);
+      return '<tr><td><b>' + esc(c.name) + '</b>' + (c.gstin ? '<div class="muted">' + esc(c.gstin) + '</div>' : '') + '</td>' +
+        '<td class="col-n">' + c.n + '</td>' +
+        '<td class="col-n"><b>' + esc(dashMoney(c.taxable)) + '</b><div class="muted">' + share + '% share</div></td>' +
+        '<td class="col-n">' + (c.pending > 0.5 ? esc(dashMoney(c.pending)) : '—') + '</td>' +
+        '<td class="col-a">' + (c.tracked ? '<button type="button" class="btn btn-tiny" data-stmt="' + esc(c.key) + '">Statement</button>' : '') + '</td></tr>';
+    }).join('') : '<tr class="empty-row"><td colspan="5">No customer invoices in this period yet.</td></tr>';
+  }
+}
+
+function renderMoneyLedgers() {
+  const card = $('finLedgersCard'), body = $('moneyLedgerBody'), auditWrap = $('moneyAuditWrap'), auditBody = $('moneyAuditBody');
+  if (!card || !body) return;
+  const ledgers = archiveLedgers(), findings = archiveAuditFindings();
+  if (!ledgers.length && !findings.length) { card.hidden = true; return; }
+  card.hidden = false;
+  if ($('finLedgersNote')) $('finLedgersNote').textContent = ledgers.length + ' tracked project work order' + (ledgers.length === 1 ? '' : 's');
+  body.innerHTML = ledgers.length ? ledgers.map((l) => {
+    const wo = num(l.workOrderTotal), rec = num(l.received), pct = wo > 0 ? Math.min(100, Math.round((rec / wo) * 100)) : 0;
+    const bal = num(l.balance);
+    return '<tr><td><b>' + esc(l.party || '') + '</b>' + (l.note ? '<div class="muted">' + esc(l.note) + '</div>' : '') + '</td>' +
+      '<td class="col-n">' + esc(money(wo)) + '</td>' +
+      '<td class="col-n">' + esc(money(num(l.billed))) + '</td>' +
+      '<td class="col-n">' + esc(money(rec)) + '</td>' +
+      '<td class="col-n"><b>' + esc(money(bal)) + '</b></td>' +
+      '<td><span class="pill ' + (bal <= 0.5 ? 'accepted' : 'sent') + '">' + pct + '% recd</span></td></tr>';
+  }).join('') : '<tr class="empty-row"><td colspan="6">No project work-order ledgers stored yet.</td></tr>';
+  if (auditWrap && auditBody) {
+    auditWrap.hidden = !findings.length;
+    if ($('moneyAuditSummary')) $('moneyAuditSummary').textContent = 'Register reconciliation & audit notes (' + findings.length + ')';
+    auditBody.innerHTML = findings.map((f) =>
+      '<tr><td><b>' + esc(f.fy || 'ALL') + '</b></td><td>' + esc(String(f.kind || '').replace(/_/g, ' ')) + '</td><td>' + esc(f.detail || '') + '</td></tr>'
+    ).join('');
+  }
 }
 
 function renderPayTable(F) {
@@ -10063,10 +11077,23 @@ function renderGstTable(F) {
       '</td><td class="col-n"><b>' + esc((net < 0 ? '−' : '') + money(Math.abs(net))) + '</b></td></tr>';
   });
   const net = T.c + T.s + T.i - T.input;
+  const outAll = T.c + T.s + T.i;
   rows.push('<tr class="gst-total"><td><b>Total</b></td><td class="col-n"><b>' + esc(money(T.taxable)) + '</b></td><td class="col-n"><b>' + esc(money(T.c)) +
     '</b></td><td class="col-n"><b>' + esc(money(T.s)) + '</b></td><td class="col-n"><b>' + esc(money(T.i)) + '</b></td><td class="col-n"><b>' + esc(money(T.input)) +
     '</b></td><td class="col-n"><b>' + esc((net < 0 ? '−' : '') + money(Math.abs(net))) + '</b></td></tr>');
   $('gstBody').innerHTML = rows.join('');
+  if ($('gstReconcileNote')) {
+    $('gstReconcileNote').textContent = 'GSTR-1 Output ' + dashMoney(outAll) + ' · Purchase ITC ' + dashMoney(T.input) +
+      ' · ' + (net >= 0 ? 'Payable ' : 'Credit ') + dashMoney(Math.abs(net));
+  }
+  if ($('gstReconcileBar')) {
+    $('gstReconcileBar').innerHTML =
+      '<span class="gst-pill">Taxable Sales <b>' + esc(dashMoney(T.taxable)) + '</b></span>' +
+      '<span class="gst-pill">Output Tax (CGST+SGST+IGST) <b>' + esc(dashMoney(outAll)) + '</b></span>' +
+      '<span class="gst-pill">Input ITC <b>' + esc(dashMoney(T.input)) + '</b></span>' +
+      '<span class="gst-pill ' + (net >= 0 ? 'is-pay' : 'is-cr') + '">' + (net >= 0 ? 'Net GST Payable' : 'Net ITC Credit') +
+      ' <b>' + esc(dashMoney(Math.abs(net))) + '</b></span>';
+  }
 }
 
 /* ---------- payments for one invoice ---------- */
@@ -10428,11 +11455,60 @@ function exportBackupGz() {
   }, (e) => toast('Could not compress: ' + ((e && e.message) || e), true));
 }
 
+function printFinReport() {
+  const fy = MONEY.fy || dashFyStart(todayISO());
+  const F = moneyFigures(fy);
+  const P = buildPnlRows(F);
+  const lbl = fy === 'all' ? 'All Financial Years' : 'FY ' + fyLabelOf(fy);
+  const s = DB.settings, co = s.company || {};
+  const { fys, byFy, allYr } = collectFySummary();
+  const topC = Object.values(F.custSales || {}).sort((a, b) => b.taxable - a.taxable).slice(0, 10);
+  const topV = Object.values(F.vendors || {}).sort((a, b) => b.total - a.total).slice(0, 8);
+  const ledgers = archiveLedgers();
+  const aging = F.aging || {};
+  const A = [aging.b0, aging.b31, aging.b61, aging.b90].filter(Boolean);
+  const html = '<div class="stmt"><div class="stmt-h"><div><b class="stmt-co">' + esc(firmName()) + '</b>' +
+    (co.gst ? '<div>GSTIN ' + esc(co.gst) + '</div>' : '') + '</div><div class="stmt-r"><b>FINANCIAL &amp; GST REPORT</b><div>' + esc(lbl) + ' · Generated ' + esc(fmtBillDate(todayISO())) + '</div></div></div>' +
+    '<h3>1. Profit &amp; Loss Statement (Ex-GST)</h3><table class="stmt-t"><thead><tr><th>Particulars</th><th class="n">Amount</th></tr></thead><tbody>' +
+    P.rows.map((r) => '<tr><td>' + esc(r.label) + '</td><td class="n"><b>' + esc((r.val < 0 ? '−' : '') + money(Math.abs(r.val))) + '</b></td></tr>').join('') +
+    '</tbody></table>' +
+    (fys.length > 1 ? '<h3>2. Year-on-Year Comparison</h3><table class="stmt-t"><thead><tr><th>Year</th><th class="n">Sales (Ex-GST)</th><th class="n">Output GST</th><th class="n">Purchases</th><th class="n">Input ITC</th><th class="n">Gross Profit</th></tr></thead><tbody>' +
+      fys.map((f) => { const y = byFy[f]; return '<tr><td>FY ' + esc(fyLabelOf(f)) + '</td><td class="n">' + esc(money(y.salesNet)) + '</td><td class="n">' + esc(money(y.gstOut)) + '</td><td class="n">' + esc(money(y.purchasesNet)) + '</td><td class="n">' + esc(money(y.gstIn)) + '</td><td class="n"><b>' + esc(money(y.salesNet - y.purchasesNet)) + '</b></td></tr>'; }).join('') +
+      '<tr><td><b>All Years Combined</b></td><td class="n"><b>' + esc(money(allYr.salesNet)) + '</b></td><td class="n"><b>' + esc(money(allYr.gstOut)) + '</b></td><td class="n"><b>' + esc(money(allYr.purchasesNet)) + '</b></td><td class="n"><b>' + esc(money(allYr.gstIn)) + '</b></td><td class="n"><b>' + esc(money(allYr.salesNet - allYr.purchasesNet)) + '</b></td></tr></tbody></table>' : '') +
+    '<h3>3. Receivables Aging &amp; Top Customers</h3><table class="stmt-t"><thead><tr><th>Aging Bucket</th><th class="n">Invoices</th><th class="n">Pending</th></tr></thead><tbody>' +
+    A.map((b) => '<tr><td>' + esc(b.key) + '</td><td class="n">' + b.n + '</td><td class="n">' + esc(money(b.amt)) + '</td></tr>').join('') +
+    '<tr><td><b>Total Open Receivables</b></td><td class="n"><b>' + F.open.length + '</b></td><td class="n"><b>' + esc(money(aging.total || 0)) + '</b></td></tr></tbody></table>' +
+    (topC.length ? '<table class="stmt-t" style="margin-top:8px"><thead><tr><th>Top Customer</th><th class="n">Inv</th><th class="n">Taxable Sales</th><th class="n">Pending</th></tr></thead><tbody>' +
+      topC.map((c) => '<tr><td>' + esc(c.name) + '</td><td class="n">' + c.n + '</td><td class="n">' + esc(money(c.taxable)) + '</td><td class="n">' + esc(money(c.pending)) + '</td></tr>').join('') + '</tbody></table>' : '') +
+    (topV.length ? '<h3>4. Top Suppliers</h3><table class="stmt-t"><thead><tr><th>Supplier</th><th class="n">Bills</th><th class="n">Total Spend</th></tr></thead><tbody>' +
+      topV.map((v) => '<tr><td>' + esc(v.name) + '</td><td class="n">' + v.n + '</td><td class="n">' + esc(money(v.total)) + '</td></tr>').join('') + '</tbody></table>' : '') +
+    (ledgers.length ? '<h3>5. Work-Order Party Ledgers</h3><table class="stmt-t"><thead><tr><th>Project / Party</th><th class="n">Order</th><th class="n">Billed</th><th class="n">Received</th><th class="n">Balance</th></tr></thead><tbody>' +
+      ledgers.map((l) => '<tr><td>' + esc(l.party || '') + '</td><td class="n">' + esc(money(num(l.workOrderTotal))) + '</td><td class="n">' + esc(money(num(l.billed))) + '</td><td class="n">' + esc(money(num(l.received))) + '</td><td class="n">' + esc(money(num(l.balance))) + '</td></tr>').join('') + '</tbody></table>' : '') +
+    '</div>';
+  const f = document.createElement('iframe');
+  f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  document.body.appendChild(f);
+  const d = f.contentWindow.document;
+  d.open();
+  d.write('<!doctype html><html><head><meta charset="utf-8"><title>Financial Report ' + esc(lbl) + '</title><style>' +
+    STMT_CSS + 'h3{margin:14px 0 6px;font-size:13px;color:#172B4D}</style></head><body>' + html + '</body></html>');
+  d.close();
+  setTimeout(() => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { toast('Could not open printing', true); }
+    setTimeout(() => f.remove(), 60000); }, 250);
+}
+
 /* ---------- wiring ---------- */
 function bindMoney() {
   const view = $('view-money');
   if (!view) return;
   $('moneyFy').addEventListener('change', (e) => { MONEY.fy = e.target.value; renderMoney(); });
+  if ($('btnPrintFinReport')) $('btnPrintFinReport').addEventListener('click', printFinReport);
+  if ($('finYoyBody')) $('finYoyBody').addEventListener('click', (e) => {
+    const tr = e.target.closest('[data-fin-fy]');
+    if (!tr) return;
+    MONEY.fy = tr.dataset.finFy;
+    renderMoney();
+  });
   $('payFilter').addEventListener('change', () => renderMoney());
   $('btnPaySettings').addEventListener('click', () => { const b = $('paySettings'); b.hidden = !b.hidden; });
   $('payTrackFrom').addEventListener('change', (e) => {
@@ -10456,6 +11532,16 @@ function bindMoney() {
     const tr = e.target.closest('[data-pay-row]'); if (tr) openQuote(tr.getAttribute('data-pay-row'));
   });
   $('btnYearBook').addEventListener('click', downloadYearBook);
+  if ($('btnOpenRegHub')) $('btnOpenRegHub').addEventListener('click', () => {
+    const f = MONEY.fy || dashFyStart(todayISO());
+    const regFy = f === 'all' ? 'all' : (f.slice(0, 4) + '-' + String(+f.slice(2, 4) + 1).padStart(2, '0'));
+    showView('bills');
+    if ($('regFySelect')) {
+      if ([...$('regFySelect').options].some((o) => o.value === regFy)) $('regFySelect').value = regFy;
+      if (typeof loadRegEntriesForFy === 'function') loadRegEntriesForFy($('regFySelect').value);
+    }
+    setTimeout(() => { const hub = $('excelHubCard'); if (hub) hub.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 80);
+  });
   $('btnCsvSales').addEventListener('click', () => downloadCsv('sales'));
   $('btnCsvPurch').addEventListener('click', () => downloadCsv('purch'));
   $('btnCsvPay').addEventListener('click', () => downloadCsv('pays'));
@@ -10510,7 +11596,7 @@ function bindMoney() {
    rows, as the printed copy does. The Word file is the same page as a .doc (Word
    opens it and it can be edited); the PDF is the exact copy.
    --------------------------------------------------------- */
-const PDF_LIBS = [VENDOR + 'pdfmake/html2canvas.min.js', VENDOR + 'pdfmake/jspdf.umd.min.js'];
+const PDF_LIBS = [VENDOR + 'pdfmake/jspdf.umd.min.js'];
 let PDF_CACHE = null;           /* { key, file } — the last PDF made, for "tap to share" */
 
 function docFileBase(q) {
@@ -10520,8 +11606,7 @@ function docFileBase(q) {
   return (kind + ' ' + String(q.number || '').replace(/[\\/:*?"<>|]+/g, '-') + (who ? ' ' + who : '')).trim().replace(/\s+/g, ' ');
 }
 
-/** A copy of the A4 page, laid out as it prints (no page padding — each PDF page adds its margin). */
-/** A page laid out as it prints (no page padding — each PDF page adds its margin).
+/** A copy of the A4 page, laid out as it prints (no page padding — each PDF page adds its margin).
     With no html, a copy of the document on screen; with html, any page in the same style. */
 function printClone(html) {
   renderDocument();
@@ -10537,19 +11622,94 @@ function printClone(html) {
   return { box: box, sheet: c };
 }
 
-/** Any page (see printClone) as an A4 PDF file, pages breaking between table rows. */
-function pdfFromPage(html, name, opt) {
-  opt = opt || {};
+function pdfSafeText(s) {
+  return String(s == null ? '' : s)
+    .replace(/\u20B9/g, 'Rs. ')
+    .replace(/[\u2212\u2013\u2014]/g, '-')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[^\x20-\xFF]/g, ' ');
+}
+
+function pdfParseRgb(cssCol) {
+  const m = String(cssCol || '').match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?/i);
+  if (!m) return null;
+  const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
+  return { r: +m[1], g: +m[2], b: +m[3], a: isFinite(a) ? a : 1 };
+}
+
+function pdfVisualLines(textNode) {
+  const raw = String(textNode.nodeValue || '');
+  if (!raw.trim()) return [];
+  const rg = document.createRange();
+  const out = [];
+  let idx = 0;
+  raw.split('\n').forEach((seg, si) => {
+    if (si > 0) idx += 1;
+    const sLen = seg.length;
+    const trimmed = seg.trim();
+    if (!trimmed) { idx += sLen; return; }
+    const lead = seg.length - seg.trimStart().length;
+    const trail = seg.length - seg.trimEnd().length;
+    const startOff = idx + lead;
+    const endOff = idx + sLen - trail;
+    idx += sLen;
+    if (endOff <= startOff) return;
+    rg.setStart(textNode, startOff);
+    rg.setEnd(textNode, endOff);
+    const rects = [...rg.getClientRects()].filter((r) => r.width > 0.4 && r.height > 0.4);
+    if (!rects.length) return;
+    if (rects.length === 1) {
+      out.push({ text: trimmed, top: rects[0].top, bottom: rects[0].bottom, left: rects[0].left, right: rects[0].right, height: rects[0].height });
+      return;
+    }
+    const tokRe = /\S+/g;
+    let m, cur = null;
+    while ((m = tokRe.exec(trimmed))) {
+      rg.setStart(textNode, startOff + m.index);
+      rg.setEnd(textNode, startOff + m.index + m[0].length);
+      const tr = rg.getClientRects()[0];
+      if (!tr) continue;
+      if (!cur || Math.abs(tr.top - cur.top) > 3) {
+        if (cur) out.push(cur);
+        cur = { text: m[0], top: tr.top, bottom: tr.bottom, left: tr.left, right: tr.right, height: tr.height };
+      } else {
+        cur.text += ' ' + m[0];
+        cur.right = Math.max(cur.right, tr.right);
+        cur.bottom = Math.max(cur.bottom, tr.bottom);
+        cur.height = Math.max(cur.height, tr.height);
+      }
+    }
+    if (cur) out.push(cur);
+  });
+  return out;
+}
+
+/** True vector A4 PDF (real selectable/editable text, vector table grid lines, crisp logo/signature PNGs).
+    Converts cleanly to editable Word documents instead of exporting a flattened JPEG screenshot. */
+function pdfFromPage(html, name) {
   return Promise.all(PDF_LIBS.map(loadScript)).then(() => {
     const { box, sheet } = printClone(html);
     const done = (x) => { box.remove(); return x; };
-    return (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(() => {
+    return (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(async () => {
       const mm = mmToPx();
       const pageH = 283 * mm;                   /* 297 mm less the 7 mm top and bottom margins */
-      const top = sheet.getBoundingClientRect().top;
-      /* where a page may end: under any table row or top-level block */
+      const sr = sheet.getBoundingClientRect();
+      const top = sr.top, sw = sr.width || 1, px2mm = 210 / sw;
+
       const breaks = [...sheet.querySelectorAll('tr, :scope > *, .d-items, table')]
+        .filter((el) => {
+          if (el.tagName === 'TR' && el.closest('tbody.d-tail')) {
+            const rows = [...el.parentElement.children];
+            const first = rows[0];
+            const rSpan = first && first.firstElementChild ? (+first.firstElementChild.getAttribute('rowspan') || 1) : 1;
+            return rows.indexOf(el) >= rSpan - 1;
+          }
+          return true;
+        })
         .map((el) => el.getBoundingClientRect().bottom - top).filter((y) => y > 0).sort((a, b) => a - b);
+
       const total = sheet.scrollHeight;
       const cuts = [0];
       while (total - cuts[cuts.length - 1] > pageH + 1) {
@@ -10558,45 +11718,117 @@ function pdfFromPage(html, name, opt) {
         cuts.push(fit.length ? fit[fit.length - 1] : start + pageH);
       }
       cuts.push(total);
-      /* An invisible copy of the words goes over each page picture, so the PDF can be
-         searched and its text copied — the page still LOOKS exactly like the preview. */
-      const sr = sheet.getBoundingClientRect(), sw = sr.width || 1;
-      const words = [];
+
+      // Preload actual inline images (logo + signature only)
+      const imgEls = [...sheet.querySelectorAll('img')];
+      const imgRecords = (await Promise.all(imgEls.map((im) => {
+        const src = im.getAttribute('src');
+        const r = im.getBoundingClientRect();
+        if (!src || !r.width || !r.height) return Promise.resolve(null);
+        return loadDocxImage(src).then((d) => ({
+          r: r, fmt: d.ext === 'jpg' ? 'JPEG' : 'PNG',
+          dataUrl: 'data:' + d.mime + ';base64,' + bytesToB64(d.u8)
+        })).catch(() => null);
+      }))).filter(Boolean);
+
+      // Snapshot cell geometries once
+      const cellRecords = [...sheet.querySelectorAll('td, th, .d-net .n')].map((el) => {
+        const cs = getComputedStyle(el);
+        return {
+          r: el.getBoundingClientRect(),
+          bg: pdfParseRgb(cs.backgroundColor),
+          bt: parseFloat(cs.borderTopWidth) || 0,
+          br: parseFloat(cs.borderRightWidth) || 0,
+          bb: parseFloat(cs.borderBottomWidth) || 0,
+          bl: parseFloat(cs.borderLeftWidth) || 0,
+          bCol: pdfParseRgb(cs.borderTopColor || cs.borderLeftColor) || { r: 0, g: 0, b: 0 }
+        };
+      });
+
+      // Snapshot visual text lines once
+      const textRecords = [];
       const walk = document.createTreeWalker(sheet, NodeFilter.SHOW_TEXT);
       for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-        const text = String(n.nodeValue || '').replace(/\s+/g, ' ').trim();
-        if (!text) continue;
-        const rg = document.createRange(); rg.selectNodeContents(n);
-        const r = rg.getClientRects()[0];
-        if (!r || !r.height) continue;
-        const y = r.top - top;
-        let page = 0; while (page < cuts.length - 2 && y >= cuts[page + 1]) page++;
-        words.push({ page: page, text: text.replace(/₹/g, 'Rs.').replace(/[^\x20-\xFF]/g, ' '),
-                     x: (r.left - sr.left) / sw * 210, y: 7 + (r.bottom - top - cuts[page]) / sw * 210 - (r.height / sw * 210) * 0.22,
-                     pt: Math.max(4, Math.min(30, r.height / sw * 210 * 2.835 * 0.78)) });
+        const el = n.parentElement;
+        if (!el) continue;
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        const vLines = pdfVisualLines(n);
+        if (!vLines.length) continue;
+        const bold = parseInt(cs.fontWeight, 10) >= 600 || /bold/i.test(cs.fontWeight);
+        const italic = /italic/i.test(cs.fontStyle);
+        const pt = Math.max(5, Math.min(40, (parseFloat(cs.fontSize) || 13.33) * 0.75));
+        const col = pdfParseRgb(cs.color) || { r: 0, g: 0, b: 0 };
+        const align = cs.textAlign === 'center' ? 'center' : (cs.textAlign === 'right' ? 'right' : 'left');
+        vLines.forEach((vl) => {
+          const safe = pdfSafeText(vl.text);
+          if (!safe.trim()) return;
+          textRecords.push({
+            text: safe, rect: vl, bold: bold, italic: italic, pt: pt, col: col, align: align,
+            midY: (vl.top + vl.bottom) / 2 - top
+          });
+        });
       }
-      return window.html2canvas(sheet, { scale: opt.scale || 1.75, backgroundColor: '#ffffff', useCORS: true, logging: false }).then((canvas) => {
-        const k = canvas.height / total;
-        const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
-        for (let i = 0; i < cuts.length - 1; i++) {
-          const y0 = Math.round(cuts[i] * k), y1 = Math.round(cuts[i + 1] * k);
-          const part = document.createElement('canvas');
-          part.width = canvas.width; part.height = Math.max(1, y1 - y0);
-          const g = part.getContext('2d');
-          g.fillStyle = '#fff'; g.fillRect(0, 0, part.width, part.height);
-          g.drawImage(canvas, 0, y0, canvas.width, y1 - y0, 0, 0, canvas.width, y1 - y0);
-          if (i) pdf.addPage();
-          pdf.addImage(part.toDataURL('image/jpeg', opt.quality || 0.85), 'JPEG', 0, 7, 210, (y1 - y0) / canvas.width * 210);
-          try {
-            words.filter((w) => w.page === i).forEach((w) => {
-              pdf.setFontSize(w.pt);
-              pdf.text(w.text, w.x, w.y, { renderingMode: 'invisible', baseline: 'alphabetic' });
-            });
-          } catch (e) { /* the picture is the page; the search layer is a bonus */ }
-        }
-        pdf.setProperties({ title: name, author: firmName(), creator: 'SSV Quotations' });
-        return done(new File([pdf.output('blob')], name + '.pdf', { type: 'application/pdf' }));
-      });
+
+      const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
+      for (let p = 0; p < cuts.length - 1; p++) {
+        if (p > 0) pdf.addPage();
+        const y0 = cuts[p], y1 = cuts[p + 1];
+
+        // 1. Background fills (section rows, summary bands)
+        cellRecords.forEach((c) => {
+          if (!c.bg || c.bg.a < 0.05 || (c.bg.r > 252 && c.bg.g > 252 && c.bg.b > 252)) return;
+          const eT = c.r.top - top, eB = c.r.bottom - top;
+          const cT = Math.max(eT, y0), cB = Math.min(eB, y1);
+          if (cB <= cT + 0.5) return;
+          pdf.setFillColor(c.bg.r, c.bg.g, c.bg.b);
+          pdf.rect((c.r.left - sr.left) * px2mm, 7 + (cT - y0) * px2mm, c.r.width * px2mm, (cB - cT) * px2mm, 'F');
+        });
+
+        // 2. Vector cell borders
+        pdf.setLineCap(2);
+        cellRecords.forEach((c) => {
+          const hasB = c.bt + c.br + c.bb + c.bl > 0.1;
+          if (!hasB) return;
+          const eT = c.r.top - top, eB = c.r.bottom - top;
+          const cT = Math.max(eT, y0), cB = Math.min(eB, y1);
+          if (cB <= cT + 0.5) return;
+          const xL = (c.r.left - sr.left) * px2mm, xR = (c.r.right - sr.left) * px2mm;
+          const yT = 7 + (cT - y0) * px2mm, yB = 7 + (cB - y0) * px2mm;
+          pdf.setDrawColor(c.bCol.r, c.bCol.g, c.bCol.b);
+          const lw = Math.max(0.2, Math.min(0.45, Math.max(c.bt, c.br, c.bb, c.bl, 0.8) * px2mm));
+          pdf.setLineWidth(lw);
+          if (c.bt > 0.1 || eT < y0) pdf.line(xL, yT, xR, yT);
+          if (c.bb > 0.1 || eB > y1) pdf.line(xL, yB, xR, yB);
+          if (c.bl > 0.1) pdf.line(xL, yT, xL, yB);
+          if (c.br > 0.1) pdf.line(xR, yT, xR, yB);
+        });
+
+        // 3. Embedded logo & signature images only
+        imgRecords.forEach((im) => {
+          const mid = (im.r.top + im.r.bottom) / 2 - top;
+          if (mid < y0 || mid >= y1) return;
+          pdf.addImage(im.dataUrl, im.fmt, (im.r.left - sr.left) * px2mm, 7 + (im.r.top - top - y0) * px2mm,
+            im.r.width * px2mm, im.r.height * px2mm);
+        });
+
+        // 4. Crisp editable vector text
+        textRecords.forEach((t) => {
+          if (t.midY < y0 || t.midY >= y1) return;
+          const style = t.bold && t.italic ? 'bolditalic' : (t.bold ? 'bold' : (t.italic ? 'italic' : 'normal'));
+          pdf.setFont('times', style);
+          pdf.setFontSize(t.pt);
+          pdf.setTextColor(t.col.r, t.col.g, t.col.b);
+          const yMm = 7 + (t.rect.bottom - top - y0) * px2mm - (t.rect.height * px2mm) * 0.22;
+          const xMm = t.align === 'center'
+            ? ((t.rect.left + t.rect.right) / 2 - sr.left) * px2mm
+            : (t.align === 'right' ? (t.rect.right - sr.left) * px2mm : (t.rect.left - sr.left) * px2mm);
+          pdf.text(t.text, xMm, yMm, { align: t.align, baseline: 'alphabetic' });
+        });
+      }
+
+      pdf.setProperties({ title: name, author: firmName(), creator: 'SSV Quotations' });
+      return done(new File([pdf.output('blob')], name + '.pdf', { type: 'application/pdf' }));
     }).catch((e) => { done(); throw e; });
   });
 }
@@ -10635,176 +11867,683 @@ function downloadPdf() {
     (e) => toast('Could not make the PDF: ' + ((e && e.message) || e), true));
 }
 
-/* ---------- Word ----------
-   A .doc in Word's own web-page format (MHTML): the page HTML with the styles written
-   onto each element — Word does not understand the CSS variables the page uses — and
-   the logo and signature carried inside the file. */
-const WORD_PROPS = ['color', 'background-color', 'font-family', 'font-size', 'font-weight', 'font-style', 'text-align',
-  'vertical-align', 'text-decoration', 'text-transform', 'letter-spacing', 'line-height', 'white-space',
-  'border-top', 'border-right', 'border-bottom', 'border-left', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
-  'width', 'height', 'border-collapse'];
+/* ---------- Word (.docx) ----------
+   Genuine ECMA-376 Office Open XML (.docx) built natively from the rendered #sheet:
+   exact A4 dimensions, fixed-layout tables (summing strictly to 186 mm inside 12 mm
+   left/right margins so columns never clip), proper paragraph/line breaks, repeating item
+   headers, and crisp embedded PNG logo & signature. Opens cleanly without warnings in
+   Microsoft Word (Windows/Mac/Android), Google Docs, WPS Office, and LibreOffice. */
+const DOCX_A4_W = 11906;       // 210 mm in twips (1 mm = 56.692913 dxa)
+const DOCX_A4_H = 16838;       // 297 mm in twips
+const DOCX_MAR_X = 680;        // 12 mm
+const DOCX_MAR_Y = 397;        // 7 mm
+const DOCX_BODY_W = DOCX_A4_W - DOCX_MAR_X * 2; // 10546 dxa = 186.0 mm printable width
 
-function inlineStyles(live, copy) {
-  const cs = getComputedStyle(live);
-  if (cs.display === 'none') { copy.remove(); return; }
-  const keep = WORD_PROPS.map((p) => {
-    let v = cs.getPropertyValue(p);
-    if (!v || v === 'normal' || v === 'none' || v === 'auto' || /^0px$/.test(v) || v === 'rgba(0, 0, 0, 0)') return '';
-    if ((p === 'width' || p === 'height') && !/^(TABLE|TD|TH|IMG|COL)$/.test(live.tagName)) return '';
-    if (/^border-/.test(p) && /^0px|none/.test(v)) return '';
-    return p + ':' + v;
-  }).filter(Boolean).join(';');
-  copy.setAttribute('style', keep);
-  copy.removeAttribute('class');
-  const a = live.children, b = [...copy.children];
-  for (let i = 0; i < a.length && i < b.length; i++) inlineStyles(a[i], b[i]);
+let CRC32_TABLE = null;
+function crc32Bytes(bytes) {
+  if (!CRC32_TABLE) {
+    CRC32_TABLE = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      CRC32_TABLE[i] = c >>> 0;
+    }
+  }
+  let crc = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+  return (crc ^ 0xFFFFFFFF) >>> 0;
 }
 
-function imageToBase64(src) {
-  return fetch(src).then((r) => r.blob()).then((blob) => new Promise((res) => {
+function buildZipStore(entries) {
+  const te = new TextEncoder();
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  entries.forEach((ent) => {
+    const nameBytes = te.encode(ent.name);
+    const data = ent.data instanceof Uint8Array ? ent.data : te.encode(String(ent.data || ''));
+    const crc = crc32Bytes(data);
+    const lh = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034B50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true); // STORE
+    lv.setUint16(10, 0, true);
+    lv.setUint16(12, 0x5421, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    lh.set(nameBytes, 30);
+    localParts.push(lh, data);
+
+    const ch = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014B50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, 0, true);
+    cv.setUint16(14, 0x5421, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    ch.set(nameBytes, 46);
+    centralParts.push(ch);
+    offset += lh.length + data.length;
+  });
+  const cdSize = centralParts.reduce((a, p) => a + p.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054B50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  const out = new Uint8Array(offset + cdSize + eocd.length);
+  let p = 0;
+  localParts.forEach((b) => { out.set(b, p); p += b.length; });
+  centralParts.forEach((b) => { out.set(b, p); p += b.length; });
+  out.set(eocd, p);
+  return out;
+}
+
+const mmToDxa = (mm) => Math.round(mm * 56.692913);
+const mmToEmu = (mm) => Math.round(mm * 36000);
+const xmlEsc = (s) => String(s == null ? '' : s)
+  .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+function hexColor(c, fb) {
+  const s = String(c || '').trim();
+  if (/^#[0-9a-f]{6}$/i.test(s)) return s.slice(1).toUpperCase();
+  if (/^#[0-9a-f]{3}$/i.test(s)) return s.slice(1).replace(/./g, (ch) => ch + ch).toUpperCase();
+  const m = s.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (m) return [m[1], m[2], m[3]].map((n) => Math.max(0, Math.min(255, +n)).toString(16).padStart(2, '0')).join('').toUpperCase();
+  return fb || '000000';
+}
+
+function loadDocxImage(src) {
+  return fetch(src).then((r) => r.blob()).then((blob) => new Promise((resolve) => {
+    const finish = (u8, ext, mime, natW, natH) => resolve({ u8: u8, ext: ext, mime: mime, natW: natW || 100, natH: natH || 100 });
     const fr = new FileReader();
-    fr.onload = () => { const s = String(fr.result); res({ type: blob.type || 'image/png', b64: s.slice(s.indexOf(',') + 1) }); };
+    fr.onload = () => {
+      const dataUrl = String(fr.result || '');
+      const im = new Image();
+      im.onload = () => {
+        const mime = blob.type || (/^data:([^;]+)/.exec(dataUrl) || [])[1] || 'image/png';
+        if (mime === 'image/png' || mime === 'image/jpeg') {
+          blob.arrayBuffer().then((buf) => finish(new Uint8Array(buf), mime === 'image/jpeg' ? 'jpg' : 'png', mime, im.naturalWidth, im.naturalHeight));
+        } else {
+          const cv = document.createElement('canvas');
+          cv.width = im.naturalWidth || 200; cv.height = im.naturalHeight || 200;
+          cv.getContext('2d').drawImage(im, 0, 0);
+          cv.toBlob((pb) => pb.arrayBuffer().then((buf) => finish(new Uint8Array(buf), 'png', 'image/png', cv.width, cv.height)), 'image/png');
+        }
+      };
+      im.onerror = () => blob.arrayBuffer().then((buf) => finish(new Uint8Array(buf), 'png', 'image/png', 100, 100));
+      im.src = dataUrl;
+    };
     fr.readAsDataURL(blob);
   }));
+}
+
+function wRun(text, o) {
+  o = o || {};
+  const parts = String(text == null ? '' : text).replace(/\r\n?/g, '\n').split('\n');
+  const sz = Math.max(2, Math.round((o.pt || 10) * 2));
+  const rPr = '<w:rPr>' +
+    '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>' +
+    (o.bold ? '<w:b/><w:bCs/>' : '') +
+    (o.color ? '<w:color w:val="' + o.color + '"/>' : '') +
+    '<w:sz w:val="' + sz + '"/><w:szCs w:val="' + sz + '"/>' +
+    (o.spacingTw ? '<w:spacing w:val="' + o.spacingTw + '"/>' : '') +
+    '</w:rPr>';
+  return '<w:r>' + rPr + parts.map((p, i) => (i ? '<w:br/>' : '') + '<w:t xml:space="preserve">' + xmlEsc(p) + '</w:t>').join('') + '</w:r>';
+}
+
+function wP(innerXml, o) {
+  o = o || {};
+  const bef = o.before != null ? o.before : 0;
+  const aft = o.after != null ? o.after : 0;
+  const line = o.line != null ? o.line : 264;
+  const rule = o.lineRule || 'auto';
+  const jc = o.align ? '<w:jc w:val="' + o.align + '"/>' : '';
+  const rPr = o.tiny ? '<w:rPr><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr>' : '';
+  return '<w:p><w:pPr>' + (o.keepNext ? '<w:keepNext/>' : '') +
+    '<w:spacing w:before="' + bef + '" w:after="' + aft + '" w:line="' + line + '" w:lineRule="' + rule + '"/>' +
+    jc + rPr + '</w:pPr>' + (innerXml || '') + '</w:p>';
+}
+
+function wDrawing(rId, docPrId, cxEmu, cyEmu, descr) {
+  return '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">' +
+    '<wp:extent cx="' + cxEmu + '" cy="' + cyEmu + '"/>' +
+    '<wp:effectExtent l="0" t="0" r="0" b="0"/>' +
+    '<wp:docPr id="' + docPrId + '" name="' + xmlEsc(descr || 'Picture') + '"/>' +
+    '<wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr>' +
+    '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+    '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+    '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+    '<pic:nvPicPr><pic:cNvPr id="' + docPrId + '" name="' + xmlEsc(descr || 'Picture') + '"/><pic:cNvPicPr/></pic:nvPicPr>' +
+    '<pic:blipFill><a:blip r:embed="' + rId + '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>' +
+    '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cxEmu + '" cy="' + cyEmu + '"/></a:xfrm>' +
+    '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>' +
+    '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+}
+
+function wBorderEdge(side, sz) {
+  return sz ? '<w:' + side + ' w:val="single" w:sz="' + sz + '" w:space="0" w:color="000000"/>'
+            : '<w:' + side + ' w:val="none" w:sz="0" w:space="0" w:color="auto"/>';
+}
+
+function wCell(bodyXml, o) {
+  o = o || {};
+  const b = o.borders !== undefined ? o.borders : 4;
+  const pad = o.mar || { top: 68, bottom: 68, left: 95, right: 95 };
+  const tcB = typeof b === 'number'
+    ? (wBorderEdge('top', b) + wBorderEdge('left', b) + wBorderEdge('bottom', b) + wBorderEdge('right', b))
+    : (wBorderEdge('top', b.top || 0) + wBorderEdge('left', b.left || 0) + wBorderEdge('bottom', b.bottom || 0) + wBorderEdge('right', b.right || 0));
+  const tcPr = '<w:tcPr>' +
+    '<w:tcW w:w="' + o.w + '" w:type="dxa"/>' +
+    (o.gridSpan && o.gridSpan > 1 ? '<w:gridSpan w:val="' + o.gridSpan + '"/>' : '') +
+    (o.vMerge ? '<w:vMerge' + (o.vMerge === 'restart' ? ' w:val="restart"' : '') + '/>' : '') +
+    '<w:tcBorders>' + tcB + '</w:tcBorders>' +
+    (o.shd ? '<w:shd w:val="clear" w:color="auto" w:fill="' + o.shd + '"/>' : '') +
+    '<w:tcMar><w:top w:w="' + pad.top + '" w:type="dxa"/><w:left w:w="' + pad.left + '" w:type="dxa"/>' +
+    '<w:bottom w:w="' + pad.bottom + '" w:type="dxa"/><w:right w:w="' + pad.right + '" w:type="dxa"/></w:tcMar>' +
+    (o.vAlign ? '<w:vAlign w:val="' + o.vAlign + '"/>' : '') +
+    '</w:tcPr>';
+  return '<w:tc>' + tcPr + (bodyXml || wP('')) + '</w:tc>';
+}
+
+function wRow(cellsXml, o) {
+  o = o || {};
+  const trPr = (o.cantSplit || o.tblHeader)
+    ? '<w:trPr>' + (o.cantSplit ? '<w:cantSplit/>' : '') + (o.tblHeader ? '<w:tblHeader/>' : '') + '</w:trPr>'
+    : '';
+  return '<w:tr>' + trPr + cellsXml + '</w:tr>';
+}
+
+function wTbl(colsDxa, rowsXml, o) {
+  o = o || {};
+  const totalW = colsDxa.reduce((a, b) => a + b, 0);
+  const b = o.borderSz != null ? o.borderSz : 4;
+  const tblB = '<w:tblBorders>' + wBorderEdge('top', b) + wBorderEdge('left', b) + wBorderEdge('bottom', b) +
+    wBorderEdge('right', b) + wBorderEdge('insideH', b) + wBorderEdge('insideV', b) + '</w:tblBorders>';
+  const tblPr = '<w:tblPr>' +
+    '<w:tblW w:w="' + totalW + '" w:type="dxa"/>' +
+    '<w:jc w:val="center"/>' +
+    tblB +
+    '<w:tblLayout w:type="fixed"/>' +
+    '<w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/>' +
+    '<w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>' +
+    '<w:tblLook w:val="0000"/>' +
+    '</w:tblPr>';
+  const grid = '<w:tblGrid>' + colsDxa.map((w) => '<w:gridCol w:w="' + w + '"/>').join('') + '</w:tblGrid>';
+  return '<w:tbl>' + tblPr + grid + rowsXml + '</w:tbl>';
+}
+
+function extractNodeLines(el) {
+  if (!el) return '';
+  let out = '';
+  const walk = (n) => {
+    if (n.nodeType === 3) { out += n.nodeValue; return; }
+    if (n.nodeType !== 1) return;
+    const tag = n.tagName;
+    if (tag === 'BR') { out += '\n'; return; }
+    const isBlk = tag === 'DIV' || tag === 'P' || n.classList.contains('gst') || n.classList.contains('veh');
+    if (isBlk && out && !out.endsWith('\n')) out += '\n';
+    n.childNodes.forEach(walk);
+    if (isBlk && out && !out.endsWith('\n')) out += '\n';
+  };
+  walk(el);
+  return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function buildSheetDocxXml(sheet, mediaMap) {
+  const s = DB.settings;
+  const fsPt = num(s.docFontPt) || 10;
+  const cBrand = hexColor(s.colors.brand, '9C1006');
+  const cAccent = hexColor(s.colors.accent, '1F4E9C');
+  const cTitle = hexColor(s.colors.title, 'E8A33D');
+  const marStd = { top: 68, bottom: 68, left: 95, right: 95 };
+  const marZero = { top: 0, bottom: 0, left: 0, right: 0 };
+  const borderHair = 4;
+  const body = [];
+  let docPrSeq = 1;
+
+  // 1. Letterhead (.d-head): 3-column table so company name & address stay centered over full 186mm page
+  const headEl = sheet.querySelector('.d-head');
+  if (headEl) {
+    const logoBox = headEl.querySelector('.d-head-logo');
+    const logoImg = logoBox && logoBox.querySelector('img');
+    const logoKey = logoImg && logoImg.getAttribute('src');
+    const logoMedia = logoKey ? mediaMap.get(logoKey) : null;
+    const isBoiler = !!(logoBox && logoBox.classList.contains('is-boiler'));
+    let logoXml = wP('');
+    let sideMm = 0;
+    if (logoMedia) {
+      const hMm = isBoiler ? 26 : Math.min(num(s.logoHeightMm) || 18, MAX_LOGO_MM);
+      const ratio = logoMedia.natH ? (logoMedia.natW / logoMedia.natH) : 1;
+      let wMm = hMm * ratio;
+      let finalHmm = hMm;
+      const maxLogoW = isBoiler ? 30 : 54;
+      if (wMm > maxLogoW) { wMm = maxLogoW; finalHmm = wMm / ratio; }
+      sideMm = Math.max(30, Math.ceil(wMm) + 2);
+      logoXml = wP(wDrawing(logoMedia.rId, docPrSeq++, mmToEmu(wMm), mmToEmu(finalHmm), 'Company Logo'), { align: 'left', line: 240 });
+    }
+    const sideDxa = sideMm ? mmToDxa(sideMm) : 0;
+    const midDxa = DOCX_BODY_W - sideDxa * 2;
+    const colsH = sideDxa ? [sideDxa, midDxa, sideDxa] : [DOCX_BODY_W];
+
+    const brandParas = [];
+    const bEl = headEl.querySelector('.d-brand');
+    if (bEl) {
+      [...bEl.children].forEach((ln) => {
+        const isB1 = ln.classList.contains('d-brand-1');
+        const isB2 = ln.classList.contains('d-brand-2');
+        const pt = isB1 ? (isBoiler ? 34 : 35) : (isB2 ? (isBoiler ? 28 : 32) : 20);
+        const sp = isB1 ? 65 : 8;
+        brandParas.push(wP(wRun(ln.textContent, { pt: pt, bold: true, color: cBrand, spacingTw: sp }),
+          { align: 'center', line: 228, lineRule: 'auto' }));
+      });
+    }
+    const midCell = brandParas.join('') || wP('');
+    const row1 = sideDxa
+      ? wRow(
+          wCell(logoXml, { w: sideDxa, borders: 0, mar: marZero, vAlign: 'top' }) +
+          wCell(midCell, { w: midDxa, borders: 0, mar: marZero, vAlign: 'top' }) +
+          wCell(wP(''), { w: sideDxa, borders: 0, mar: marZero }),
+          { cantSplit: true })
+      : wRow(wCell(midCell, { w: DOCX_BODY_W, borders: 0, mar: marZero }), { cantSplit: true });
+
+    const hlines = [...headEl.querySelectorAll('.d-hline')].map((el) =>
+      wP(wRun(el.textContent, { pt: isBoiler ? 7.5 : 8, bold: true, color: cAccent }),
+        { align: 'center', before: el.classList.contains('tight') ? 16 : 26, line: 250 })
+    ).join('');
+    const row2 = hlines
+      ? wRow(wCell(hlines, { w: DOCX_BODY_W, gridSpan: colsH.length, borders: 0, mar: marZero }), { cantSplit: true })
+      : '';
+    body.push(wTbl(colsH, row1 + row2, { borderSz: 0 }));
+  }
+
+  // Helper to convert any .d-items / .d-citems / .d-c2items / .d-hsn table using exact fixed mm columns summing to 10546 dxa
+  const pushDocTable = (tbl, colsDxa, opts) => {
+    opts = opts || {};
+    const nCols = colsDxa.length;
+    const sumCols = (from, span) => {
+      let sum = 0;
+      for (let k = from; k < from + span && k < nCols; k++) sum += colsDxa[k];
+      return sum;
+    };
+    const rowsXml = [];
+    const thead = tbl.querySelector('thead');
+    const parseSectionRows = (trs, isHead) => {
+      // Track active vMerge rowspan counts per column across trs
+      const spanLeft = new Array(nCols).fill(0);
+      const spanW = new Array(nCols).fill(0);
+      const spanG = new Array(nCols).fill(1);
+      trs.forEach((tr) => {
+        const isSection = tr.classList.contains('d-section');
+        const isC2Sum = tr.classList.contains('d-c2sum');
+        const isHsnTot = tr.classList.contains('d-hsn-total');
+        const tds = [...tr.children];
+        let tdIdx = 0;
+        let col = 0;
+        const cells = [];
+        while (col < nCols) {
+          if (spanLeft[col] > 0) {
+            cells.push(wCell(wP(''), { w: spanW[col], gridSpan: spanG[col], vMerge: 'cont', borders: borderHair, mar: marStd, vAlign: 'center' }));
+            spanLeft[col]--;
+            col += spanG[col];
+            continue;
+          }
+          const td = tds[tdIdx++];
+          if (!td) {
+            cells.push(wCell(wP(''), { w: colsDxa[col], borders: borderHair, mar: marStd }));
+            col++;
+            continue;
+          }
+          const gSpan = Math.max(1, parseInt(td.getAttribute('colspan') || '1', 10));
+          const rSpan = Math.max(1, parseInt(td.getAttribute('rowspan') || '1', 10));
+          const wDxa = sumCols(col, gSpan);
+          if (rSpan > 1) {
+            spanLeft[col] = rSpan - 1;
+            spanW[col] = wDxa;
+            spanG[col] = gSpan;
+          }
+          const paras = [];
+          const netEl = td.classList.contains('d-net') ? td.querySelector('.wrap') : null;
+          if (netEl) {
+            const kTxt = extractNodeLines(netEl.querySelector('.k')) || 'NET\nTOTAL';
+            const nTxt = extractNodeLines(netEl.querySelector('.n'));
+            const innerLeft = Math.max(100, wDxa - 420);
+            const innerRight = wDxa - innerLeft;
+            const innerTbl = wTbl([innerLeft, innerRight], wRow(
+              wCell(wP(wRun(kTxt, { pt: fsPt * 0.9, bold: true }), { align: 'center', line: 230 }),
+                { w: innerLeft, borders: { top: 0, left: 0, bottom: 0, right: 0 }, mar: { top: 34, bottom: 34, left: 40, right: 40 }, vAlign: 'center' }) +
+              wCell(wP(wRun(nTxt, { pt: fsPt * 0.95, bold: true }), { align: 'center', line: 230 }),
+                { w: innerRight, borders: { top: 0, left: borderHair, bottom: 0, right: 0 }, mar: { top: 34, bottom: 34, left: 20, right: 20 }, vAlign: 'center' }),
+              { cantSplit: true }), { borderSz: 0 });
+            paras.push(innerTbl);
+            paras.push(wP('', { line: 20, lineRule: 'exact', tiny: true }));
+          } else if (td.querySelector('.d-words-label, .d-block-label')) {
+            const wLbl = td.querySelector('.d-words-label');
+            const wVal = td.querySelector('.d-words');
+            if (wLbl) paras.push(wP(wRun(wLbl.textContent, { pt: fsPt * 0.8, bold: true }), { align: 'center', after: 28, line: 240 }));
+            if (wVal) paras.push(wP(wRun(extractNodeLines(wVal), { pt: fsPt * 0.85, bold: true }), { align: 'center', line: 250 }));
+            const bLbl = td.querySelector('.d-block-label');
+            const bBody = td.querySelector('.d-block-body');
+            if (bLbl) paras.push(wP(wRun(bLbl.textContent, { pt: fsPt, bold: true }), { align: 'left', after: 24, line: 240 }));
+            if (bBody) paras.push(wP(wRun(extractNodeLines(bBody), { pt: fsPt * 0.95 }), { align: 'left', line: 264 }));
+            const bLines = td.querySelectorAll('.d-bank-line');
+            bLines.forEach((bl) => paras.push(wP(wRun(bl.textContent, { pt: fsPt, bold: true }), { align: 'left', line: 268 })));
+          } else if (td.classList.contains('d-sidenote')) {
+            const sideTxt = extractNodeLines(td);
+            if (sideTxt) paras.push(wP(wRun(sideTxt, { pt: fsPt * 1.05, bold: true }), { align: 'center', line: 280 }));
+          } else {
+            const cls = td.classList;
+            const bold = isHead || isSection || isC2Sum || isHsnTot ||
+              cls.contains('d-ctot-label') || cls.contains('d-ctot-amt') || cls.contains('d-grandlabel') || cls.contains('d-grandamt');
+            let pt = fsPt * 0.95;
+            if (isHead && cls.contains('desc')) pt = fsPt * 1.1;
+            else if (opts.isHsn) pt = fsPt * 0.85;
+            else if (opts.isC && isHead) pt = fsPt * 0.88;
+            else if (cls.contains('grand') || cls.contains('d-grandlabel') || cls.contains('d-grandamt')) pt = fsPt * 1.2;
+            else if (cls.contains('d-taxrow') || cls.contains('d-taxamt') || cls.contains('d-ctot-label')) pt = fsPt * 1.05;
+            else if (cls.contains('sl') && !opts.isC) pt = fsPt * 1.05;
+            let align = 'center';
+            if (isHead) align = 'center';
+            else if (cls.contains('desc')) align = (cls.contains('long') || (opts.isC && !isC2Sum)) ? 'left' : 'center';
+            else if (cls.contains('qty')) align = opts.isC ? 'center' : 'left';
+            else if (cls.contains('d-ctot-label')) align = 'right';
+            else if (opts.isHsn && cls.contains('num')) align = 'right';
+            else if (cls.contains('num') || cls.contains('sl') || cls.contains('rateexpr') || cls.contains('hsn') || cls.contains('d-taxrow') || cls.contains('d-taxamt') || cls.contains('d-grandlabel') || cls.contains('d-grandamt')) align = 'center';
+            const txt = extractNodeLines(td);
+            paras.push(wP(txt ? wRun(txt, { pt: pt, bold: bold }) : '', { align: align, line: 252 }));
+          }
+          const shd = isSection ? 'F0F0F0' : (isC2Sum ? 'FAFAFA' : '');
+          const cellMar = netEl ? marZero : (col === 0 && !isSection && gSpan === 1 ? { top: 68, bottom: 68, left: 42, right: 42 } : marStd);
+          cells.push(wCell(paras.join(''), {
+            w: wDxa,
+            gridSpan: gSpan,
+            vMerge: rSpan > 1 ? 'restart' : '',
+            borders: borderHair,
+            shd: shd,
+            mar: cellMar,
+            vAlign: isHead || td.classList.contains('d-sidenote') || td.classList.contains('mid') ? 'center' : 'top'
+          }));
+          col += gSpan;
+        }
+        rowsXml.push(wRow(cells.join(''), { cantSplit: true, tblHeader: isHead }));
+      });
+    };
+    if (thead) parseSectionRows([...thead.querySelectorAll('tr')], true);
+    tbl.querySelectorAll('tbody').forEach((tb) => parseSectionRows([...tb.querySelectorAll(':scope > tr')], false));
+    body.push(wTbl(colsDxa, rowsXml.join(''), { borderSz: borderHair }));
+  };
+
+  // Walk direct top-level document blocks inside #sheet
+  const titleEl = sheet.querySelector(':scope > .d-title, :scope > .d-ctitle');
+  if (titleEl) {
+    body.push(wP(wRun(titleEl.textContent, { pt: 15, bold: true, color: cTitle, spacingTw: 6 }),
+      { align: 'center', before: 40, after: 40, line: 240, keepNext: true }));
+  }
+
+  // 2a. Grid Billing / Shipping / Meta / FROM / Contact (.d-grid)
+  const gridEl = sheet.querySelector(':scope > .d-grid');
+  if (gridEl) {
+    const gCols = [mmToDxa(5), mmToDxa(62), mmToDxa(62), DOCX_BODY_W - mmToDxa(5) - mmToDxa(62) * 2]; // 283+3515+3515+3233 = 10546
+    const trs = [...gridEl.querySelectorAll(':scope > tbody > tr')];
+    const gRows = [];
+    if (trs[0]) {
+      const tds = [...trs[0].children];
+      const renderParty = (td) => {
+        if (!td) return wP('');
+        const p = [];
+        const lbl = td.querySelector('.d-addr-label');
+        const nm = td.querySelector('.d-addr-name');
+        const linesEl = td.querySelector('.d-addr-lines');
+        if (lbl) p.push(wP(wRun(lbl.textContent, { pt: fsPt * 1.1, bold: true }), { after: 28, line: 240 }));
+        if (nm) p.push(wP(wRun(nm.textContent, { pt: fsPt * 1.1, bold: true }), { after: 34, line: 246 }));
+        if (linesEl) {
+          const gstEl = linesEl.querySelector('.gst');
+          const mainText = [...linesEl.childNodes].filter((n) => n !== gstEl).map((n) => n.textContent || '').join('');
+          mainText.split('\n').filter((x) => x.trim() !== '').forEach((ln) => {
+            p.push(wP(wRun(ln, { pt: fsPt * 0.95 }), { line: 250 }));
+          });
+          if (gstEl && gstEl.textContent.trim()) {
+            p.push(wP(wRun(gstEl.textContent.trim(), { pt: fsPt * 0.95 }), { before: 34, line: 250 }));
+          }
+        }
+        return p.join('') || wP('');
+      };
+      const metaTrs = tds[3] ? [...tds[3].querySelectorAll('.d-meta tr')] : [];
+      const metaRowsData = metaTrs.length ? metaTrs : [null];
+      metaRowsData.forEach((mtr, i) => {
+        const mTd = mtr ? mtr.querySelector('td') : null;
+        let mXml = wP('');
+        if (mTd) {
+          if (mTd.children.length) {
+            mXml = [...mTd.children].map((ch) =>
+              wP(wRun(ch.textContent, { pt: fsPt * (ch.classList.contains('k') ? 0.85 : 0.9), bold: ch.classList.contains('k') || ch.classList.contains('big') }),
+                { align: 'center', line: 248 })
+            ).join('');
+          } else {
+            mXml = wP(wRun(mTd.textContent, { pt: fsPt * 0.85, bold: true }), { align: 'center', line: 248 });
+          }
+        }
+        gRows.push(wRow(
+          wCell(wP(''), { w: gCols[0], vMerge: i === 0 ? 'restart' : 'cont', borders: borderHair, mar: marStd }) +
+          wCell(i === 0 ? renderParty(tds[1]) : wP(''), { w: gCols[1], vMerge: i === 0 ? 'restart' : 'cont', borders: borderHair, mar: marStd }) +
+          wCell(i === 0 ? renderParty(tds[2]) : wP(''), { w: gCols[2], vMerge: i === 0 ? 'restart' : 'cont', borders: borderHair, mar: marStd }) +
+          wCell(mXml, { w: gCols[3], borders: borderHair, mar: marStd, vAlign: 'center' }),
+          { cantSplit: true }));
+      });
+    }
+    if (trs[1]) {
+      const tds = [...trs[1].children];
+      const fParas = [];
+      const fLbl = tds[1] && tds[1].querySelector('.d-from-label');
+      const fBody = tds[1] && tds[1].querySelector('.d-from-body');
+      if (fLbl) fParas.push(wP(wRun(fLbl.textContent, { pt: fsPt, bold: true }), { after: 28, line: 240 }));
+      if (fBody) extractNodeLines(fBody).split('\n').forEach((ln) => fParas.push(wP(wRun(ln, { pt: fsPt * 0.95 }), { line: 260 })));
+      const cEl = tds[2] && tds[2].querySelector('.d-contact');
+      const cParas = cEl
+        ? extractNodeLines(cEl).split('\n').map((ln) => wP(wRun(ln, { pt: fsPt * 0.9 }), { before: 12, line: 270 }))
+        : [wP('')];
+      gRows.push(wRow(
+        wCell(wP(''), { w: gCols[0], borders: borderHair, mar: marStd }) +
+        wCell(fParas.join(''), { w: gCols[1], borders: borderHair, mar: marStd }) +
+        wCell(cParas.join(''), { w: gCols[2] + gCols[3], gridSpan: 2, borders: borderHair, mar: marStd }),
+        { cantSplit: true }));
+    }
+    body.push(wTbl(gCols, gRows.join(''), { borderSz: borderHair }));
+    body.push(wP('', { line: 20, lineRule: 'exact', tiny: true }));
+  }
+
+  // 2b. Letterhead TO / Meta (.d-cletter) + Project Title (.d-cproject)
+  const cLetEl = sheet.querySelector(':scope > .d-cletter');
+  if (cLetEl) {
+    const toTd = cLetEl.querySelector('.d-cto');
+    const metaTd = cLetEl.querySelector('.d-cmeta');
+    const cCols = [Math.round(DOCX_BODY_W * 0.62), DOCX_BODY_W - Math.round(DOCX_BODY_W * 0.62)];
+    const toP = [];
+    if (toTd) {
+      const tl = toTd.querySelector('.d-cto-label');
+      const tn = toTd.querySelector('.d-cto-name');
+      const tls = toTd.querySelector('.d-cto-lines');
+      const tc = toTd.querySelector('.d-cto-code');
+      if (tl) toP.push(wP(wRun(tl.textContent, { pt: fsPt, bold: true }), { after: 20, line: 240 }));
+      if (tn) toP.push(wP(wRun(tn.textContent, { pt: fsPt * 1.1, bold: true }), { after: 20, line: 244 }));
+      if (tls) extractNodeLines(tls).split('\n').forEach((ln) => toP.push(wP(wRun(ln, { pt: fsPt * 0.95 }), { line: 256 })));
+      if (tc) toP.push(wP(wRun(tc.textContent, { pt: fsPt * 0.9, bold: true }), { before: 28, line: 250 }));
+    }
+    const metaP = metaTd
+      ? [...metaTd.querySelectorAll('.d-cdate')].map((el) => wP(wRun(el.textContent, { pt: fsPt * 0.95 }), { align: 'right', line: 276 }))
+      : [wP('')];
+    body.push(wTbl(cCols, wRow(
+      wCell(toP.join('') || wP(''), { w: cCols[0], borders: 0, mar: { top: 20, bottom: 20, left: 0, right: 120 } }) +
+      wCell(metaP.join('') || wP(''), { w: cCols[1], borders: 0, mar: { top: 20, bottom: 20, left: 0, right: 0 } }),
+      { cantSplit: true }), { borderSz: 0 }));
+  }
+
+  const cProjEl = sheet.querySelector(':scope > .d-cproject');
+  if (cProjEl && cProjEl.textContent.trim()) {
+    body.push(wP(wRun(cProjEl.textContent, { pt: fsPt * 1.15, bold: true }),
+      { align: 'left', before: 70, after: 40, line: 250, keepNext: true }));
+  }
+
+  // 3. Data Tables (Item table, Totals tail table, C/C2 table, HSN summary table)
+  const itemTables = [...sheet.querySelectorAll(':scope > table.d-items')];
+  itemTables.forEach((tbl, idx) => {
+    if (idx > 0) body.push(wP('', { line: 20, lineRule: 'exact', tiny: true }));
+    if (tbl.classList.contains('d-hsn')) {
+      const ths = tbl.querySelectorAll('thead th').length || 4;
+      const wEach = Math.floor(DOCX_BODY_W / ths);
+      const hCols = Array.from({ length: ths }, (_, i) => i === ths - 1 ? (DOCX_BODY_W - wEach * (ths - 1)) : wEach);
+      body.push(wP('', { before: 45, line: 20, lineRule: 'exact', tiny: true }));
+      pushDocTable(tbl, hCols, { isHsn: true });
+    } else if (tbl.classList.contains('d-c2items')) {
+      const c2 = [mmToDxa(10), 0, mmToDxa(24), mmToDxa(28)];
+      c2[1] = DOCX_BODY_W - c2[0] - c2[2] - c2[3];
+      pushDocTable(tbl, c2, { isC: true });
+    } else if (tbl.classList.contains('d-citems')) {
+      const cC = [mmToDxa(10), 0, mmToDxa(24), mmToDxa(24), mmToDxa(26), mmToDxa(28)];
+      cC[1] = DOCX_BODY_W - cC[0] - cC[2] - cC[3] - cC[4] - cC[5];
+      pushDocTable(tbl, cC, { isC: true });
+    } else {
+      const hasDisc = tbl.querySelectorAll('colgroup col').length === 7;
+      const fixed = hasDisc
+        ? [mmToDxa(12.5), 0, mmToDxa(20), mmToDxa(24), mmToDxa(24), mmToDxa(14), mmToDxa(28)]
+        : [mmToDxa(12.5), 0, mmToDxa(20), mmToDxa(24), mmToDxa(24), mmToDxa(28)];
+      fixed[1] = DOCX_BODY_W - fixed.reduce((a, b) => a + b, 0);
+      pushDocTable(tbl, fixed, { isC: false });
+    }
+  });
+
+  // 4. E.&O.E. + Right-aligned Signature Block
+  const eoeEl = sheet.querySelector(':scope > .d-eoe');
+  if (eoeEl && eoeEl.textContent.trim()) {
+    body.push(wP(wRun(eoeEl.textContent, { pt: fsPt * 0.75 }), { align: 'right', before: 24, line: 220, keepNext: true }));
+  }
+  const signEl = sheet.querySelector(':scope > .d-sign .d-sign-box');
+  if (signEl) {
+    const sParas = [];
+    const sFor = signEl.querySelector('.d-sign-for');
+    if (sFor) sParas.push(wP(wRun(sFor.textContent, { pt: fsPt * 0.95, bold: true }), { align: 'center', line: 240 }));
+    const sImg = signEl.querySelector('.d-sign-img img');
+    const sMedia = sImg && mediaMap.get(sImg.getAttribute('src'));
+    if (sMedia) {
+      let wMm = Math.min(num(s.signWidthMm) || 46, 58);
+      const ratio = sMedia.natH ? (sMedia.natW / sMedia.natH) : 2.5;
+      let hMm = wMm / ratio;
+      if (hMm > 20) { hMm = 20; wMm = hMm * ratio; }
+      sParas.push(wP(wDrawing(sMedia.rId, docPrSeq++, mmToEmu(wMm), mmToEmu(hMm), 'Authorised Signature'),
+        { align: 'center', before: 16, after: 12, line: 240 }));
+    } else {
+      sParas.push(wP(wRun(' ', { pt: fsPt }), { align: 'center', before: 260, after: 140, line: 240 }));
+    }
+    const sNm = signEl.querySelector('.d-sign-name');
+    const sRl = signEl.querySelector('.d-sign-role');
+    if (sNm) sParas.push(wP(wRun(sNm.textContent, { pt: fsPt * 0.9, bold: true }), { align: 'center', line: 230 }));
+    if (sRl) sParas.push(wP(wRun(sRl.textContent, { pt: fsPt * 0.85 }), { align: 'center', line: 230 }));
+    const rightW = mmToDxa(64);
+    const leftW = DOCX_BODY_W - rightW;
+    body.push(wP('', { before: 40, line: 20, lineRule: 'exact', tiny: true }));
+    body.push(wTbl([leftW, rightW], wRow(
+      wCell(wP(''), { w: leftW, borders: 0, mar: marZero }) +
+      wCell(sParas.join(''), { w: rightW, borders: 0, mar: marZero }),
+      { cantSplit: true }), { borderSz: 0 }));
+  }
+
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+    'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+    'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+    '<w:body>' + body.join('') +
+    '<w:sectPr>' +
+    '<w:pgSz w:w="' + DOCX_A4_W + '" w:h="' + DOCX_A4_H + '"/>' +
+    '<w:pgMar w:top="' + DOCX_MAR_Y + '" w:right="' + DOCX_MAR_X + '" w:bottom="' + DOCX_MAR_Y + '" w:left="' + DOCX_MAR_X + '" w:header="0" w:footer="0" w:gutter="0"/>' +
+    '</w:sectPr></w:body></w:document>';
 }
 
 function downloadWord() {
   if (!readyToExport(downloadWord)) return;
   renderDocument();
-  const live = $('sheet');
-  const copy = live.cloneNode(true);
-  copy.removeAttribute('id');
-
-  // 1. Capture references to layout-critical elements in copy before inlineStyles strips classes
-  const liveLogo = live.querySelector('.d-head-logo img');
-  const liveSign = live.querySelector('.d-sign-img img');
-  const copyLogo = copy.querySelector('.d-head-logo img');
-  const copySign = copy.querySelector('.d-sign-img img');
-  const copyHead = copy.querySelector('.d-head');
-  const copyLogoBox = copy.querySelector('.d-head-logo');
-  const copyMid = copy.querySelector('.d-head-mid');
-  const copySignBlock = copy.querySelector('.d-sign');
-  const copySignBox = copy.querySelector('.d-sign-box');
-
-  inlineStyles(live, copy);
-
-  // 2. Restructure letterhead into a 2-column table for Word (Word ignores position:absolute and flex)
-  const isBoilerHead = !!(liveLogo && liveLogo.closest('.d-head-logo.is-boiler'));
-  const colMm = isBoilerHead ? '32mm' : '32mm';
-  if (copyHead && copyLogoBox && copyMid) {
-    const headTable = document.createElement('table');
-    headTable.setAttribute('border', '0');
-    headTable.setAttribute('cellpadding', '0');
-    headTable.setAttribute('cellspacing', '0');
-    headTable.setAttribute('style', 'width:100%;border:none;border-collapse:collapse;margin-bottom:2mm;mso-table-lspace:0pt;mso-table-rspace:0pt;');
-    const htr = document.createElement('tr');
-
-    // Logo column: top-aligned next to company title
-    const tdL = document.createElement('td');
-    tdL.setAttribute('style', 'width:' + colMm + ';vertical-align:top;padding-top:' + (isBoilerHead ? '0.5mm' : '2mm') + ';text-align:left;border:none;mso-border-alt:none;');
-    while (copyLogoBox.firstChild) tdL.appendChild(copyLogoBox.firstChild);
-
-    // Company details column: centered on page, with matching right padding to balance the logo
-    const tdM = document.createElement('td');
-    tdM.setAttribute('style', 'vertical-align:top;text-align:center;padding-right:' + colMm + ';border:none;mso-border-alt:none;');
-    while (copyMid.firstChild) tdM.appendChild(copyMid.firstChild);
-
-    htr.appendChild(tdL);
-    htr.appendChild(tdM);
-    headTable.appendChild(htr);
-    copyHead.parentNode.replaceChild(headTable, copyHead);
-  }
-
-  // 3. Restructure signature block into a right-aligned table for Word
-  if (copySignBlock && copySignBox) {
-    const signTable = document.createElement('table');
-    signTable.setAttribute('border', '0');
-    signTable.setAttribute('cellpadding', '0');
-    signTable.setAttribute('cellspacing', '0');
-    signTable.setAttribute('style', 'width:100%;border:none;border-collapse:collapse;margin-top:3mm;');
-    const str = document.createElement('tr');
-    const stdEmpty = document.createElement('td');
-    stdEmpty.setAttribute('style', 'border:none;mso-border-alt:none;padding:0;');
-    const stdSign = document.createElement('td');
-    stdSign.setAttribute('style', 'width:70mm;border:none;mso-border-alt:none;text-align:center;padding:0;');
-    while (copySignBox.firstChild) stdSign.appendChild(copySignBox.firstChild);
-    str.appendChild(stdEmpty);
-    str.appendChild(stdSign);
-    signTable.appendChild(str);
-    copySignBlock.parentNode.replaceChild(signTable, copySignBlock);
-  }
-
-  // 4. Force explicit HTML width & height attributes on all images so Word renders them sharply and proportionally
-  if (copyLogo) {
-    const hPx = isBoilerHead ? 105 : 98;
-    const natW = liveLogo && liveLogo.naturalWidth;
-    const natH = liveLogo && liveLogo.naturalHeight;
-    const rect = liveLogo ? liveLogo.getBoundingClientRect() : null;
-    const ratio = (natW && natH) ? (natW / natH)
-      : (rect && rect.height ? (rect.width / rect.height) : (isBoilerHead ? (347 / 315) : 1));
-    const wPx = Math.round(hPx * ratio);
-    copyLogo.setAttribute('width', String(wPx));
-    copyLogo.setAttribute('height', String(hPx));
-    copyLogo.setAttribute('style', 'width:' + wPx + 'px;height:' + hPx + 'px;display:block;border:none;');
-  }
-  if (liveSign && copySign) {
-    const r = liveSign.getBoundingClientRect();
-    const w = Math.round(r.width || liveSign.offsetWidth || 150);
-    const h = Math.round(r.height || liveSign.offsetHeight || 60);
-    copySign.setAttribute('width', String(w));
-    copySign.setAttribute('height', String(h));
-    copySign.setAttribute('style', 'width:' + w + 'px;height:' + h + 'px;display:block;margin:0 auto;border:none;');
-  }
-
-  // Fallback for any other images
-  const allCopyImgs = copy.querySelectorAll('img');
-  const allLiveImgs = live.querySelectorAll('img');
-  allCopyImgs.forEach((im, idx) => {
-    if (!im.getAttribute('width')) {
-      const lim = allLiveImgs[idx];
-      if (lim) {
-        const r = lim.getBoundingClientRect();
-        const w = Math.round(r.width || lim.offsetWidth || 100);
-        const h = Math.round(r.height || lim.offsetHeight || 50);
-        im.setAttribute('width', String(w));
-        im.setAttribute('height', String(h));
-        im.style.width = w + 'px';
-        im.style.height = h + 'px';
-      }
-    }
-  });
-
-  copy.setAttribute('style', 'width:185mm;font-family:' + getComputedStyle(live).fontFamily);
-  const imgs = [...copy.querySelectorAll('img')];
-  Promise.all(imgs.map((im, i) => imageToBase64(im.getAttribute('src')).then((d) => {
-    const loc = 'file:///C:/ssv/image' + (i + 1) + (d.type.indexOf('jpeg') >= 0 ? '.jpg' : '.png');
-    im.setAttribute('src', loc);
-    return Object.assign(d, { loc: loc });
-  }).catch(() => null))).then((parts) => {
-    const B = '----=_SSV_' + Date.now();
-    const html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" ' +
-      'xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8">' +
-      '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-      '<title>' + esc(docFileBase(Q)) + '</title>' +
-      '<!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View><w:Zoom>100</w:Zoom></w:WordDocument></xml><![endif]-->' +
-      '<style>@page WordSection1{size:210mm 297mm;margin:8mm 10mm 8mm 10mm;mso-header-margin:0;mso-footer-margin:0}' +
-      'div.WordSection1{page:WordSection1;max-width:185mm;margin:0 auto}' +
-      'table{border-collapse:collapse;mso-table-lspace:0pt;mso-table-rspace:0pt}' +
-      'td,th{mso-line-height-rule:exactly}' +
-      'img{display:block;max-width:100%}' +
-      '@media screen and (max-width:768px){div.WordSection1{width:100%!important;max-width:100%!important}table{width:100%!important}}' +
-      '</style></head>' +
-      '<body><div class="WordSection1">' + copy.outerHTML + '</div></body></html>';
-    let mht = 'MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary="' + B + '"\r\n\r\n' +
-      '--' + B + '\r\nContent-Type: text/html; charset="utf-8"\r\nContent-Transfer-Encoding: base64\r\nContent-Location: file:///C:/ssv/document.htm\r\n\r\n' +
-      bytesToB64(new TextEncoder().encode(html)).replace(/.{76}/g, '$&\r\n') + '\r\n';
-    parts.filter(Boolean).forEach((p) => {
-      mht += '--' + B + '\r\nContent-Type: ' + p.type + '\r\nContent-Transfer-Encoding: base64\r\nContent-Location: ' + p.loc + '\r\n\r\n' +
-        p.b64.replace(/.{76}/g, '$&\r\n') + '\r\n';
+  const sheet = $('sheet');
+  const srcs = [...new Set([...sheet.querySelectorAll('img')].map((im) => im.getAttribute('src')).filter(Boolean))];
+  Promise.all(srcs.map((src) => loadDocxImage(src).then((d) => ({ src: src, d: d })).catch(() => null))).then((loaded) => {
+    const mediaMap = new Map();
+    const entries = [];
+    const rels = [];
+    const exts = new Set();
+    let idx = 1;
+    loaded.filter(Boolean).forEach((item) => {
+      const rId = 'rId' + idx;
+      const fname = 'media/image' + idx + '.' + item.d.ext;
+      exts.add(item.d.ext + '|' + item.d.mime);
+      mediaMap.set(item.src, Object.assign({ rId: rId }, item.d));
+      entries.push({ name: 'word/' + fname, data: item.d.u8 });
+      rels.push('<Relationship Id="' + rId + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="' + fname + '"/>');
+      idx++;
     });
-    mht += '--' + B + '--\r\n';
-    saveBlob(docFileBase(Q) + '.doc', new Blob([mht], { type: 'application/msword' }));
-    toast('Word file downloaded — open it in Word to edit');
+
+    const docXml = buildSheetDocxXml(sheet, mediaMap);
+    const stylesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:docDefaults>' +
+      '<w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:rPrDefault>' +
+      '<w:pPrDefault><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault>' +
+      '</w:docDefaults>' +
+      '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' +
+      '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr>' +
+      '<w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>' +
+      '</w:styles>';
+    const contentTypes = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      [...exts].map((x) => { const [e, m] = x.split('|'); return '<Default Extension="' + e + '" ContentType="' + m + '"/>'; }).join('') +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+      '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
+      '</Types>';
+    const rootRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+      '</Relationships>';
+    const docRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rIdS1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+      rels.join('') +
+      '</Relationships>';
+
+    const zipBytes = buildZipStore([
+      { name: '[Content_Types].xml', data: contentTypes },
+      { name: '_rels/.rels', data: rootRels },
+      { name: 'word/document.xml', data: docXml },
+      { name: 'word/styles.xml', data: stylesXml },
+      { name: 'word/_rels/document.xml.rels', data: docRels },
+      ...entries
+    ]);
+    saveBlob(docFileBase(Q) + '.docx', new Blob([zipBytes], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
+    toast('Word file (.docx) downloaded — open it in Word or Docs to edit');
   });
 }
 
@@ -11516,7 +13255,7 @@ const assistLocalDev = () => typeof location !== 'undefined' && /^(localhost|127
 function assistUrl() {
   if (assistLocalDev()) return '/api/assist';
   const here = typeof location !== 'undefined' && /^https?:$/.test(location.protocol) && !/^(localhost|127\.|tauri\.localhost)/.test(location.hostname);
-  return (here ? '' : 'https://ssv-quotations.gandhampraveen004.workers.dev') + '/api/assist';
+  return (here ? '' : 'https://ssvquotations.pages.dev') + '/api/assist';
 }
 
 /* ---- the words typed, matched against this device's own customers and products ---- */
@@ -11826,6 +13565,7 @@ function bindAssist() {
     const open = (id) => $(id) && !$(id).hidden;
     if (open('mergeDialog')) { closeMergeDialog(); return; }
     if (open('payDialog')) { $('payDialog').hidden = true; MONEY.payId = null; return; }
+    if (open('docUploadDialog')) { DOCQ = []; $('docUploadDialog').hidden = true; return; }
     ['stmtDialog', 'custDialog', 'newDocDialog'].some((id) => { if (open(id)) { $(id).hidden = true; return true; } return false; });
   });
 }
@@ -12013,6 +13753,7 @@ function init() {
   bindTemplates();
   bindLines();
   bindHistory();
+  bindDocUpload();
   bindItems();
   bindCustomers();
   bindBills();

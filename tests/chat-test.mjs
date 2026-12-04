@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
 const [url, out] = process.argv.slice(2);
 const port = 9363, prof = path.join(out, 'cdp-chat'); fs.rmSync(prof, { recursive: true, force: true });
-const SB = 'https://test.supabase.co', WK = 'https://ssv-quotations.gandhampraveen004.workers.dev';
+const SB = 'https://test.supabase.co', WK = 'https://ssvquotations.pages.dev';
 const edge = spawn('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', ['--headless=new', '--disable-gpu', '--hide-scrollbars',
   `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`, 'about:blank'], { stdio: 'ignore' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -14,7 +14,7 @@ let pass = 0, fail = 0; const ok = (n, c, x = '') => { if (c) { pass++; console.
 const type = (sel, v) => js(`(()=>{const i=${sel};i.focus();i.value=${JSON.stringify(v)};i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
 const click = (sel) => js(`(()=>{const b=${sel};if(!b)throw new Error('no element');b.click();})()`);
 const tab = (v) => click(`document.querySelector('#tabs .tab[data-view="${v}"]')`);
-const shot = async (name) => { const r = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true }); fs.writeFileSync(path.join(out, name), Buffer.from(r.result.data, 'base64')); };
+const shot = async (name, full = true) => { const r = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: full }); fs.writeFileSync(path.join(out, name), Buffer.from(r.result.data, 'base64')); };
 try {
   for (let i = 0; i < 200 && !ws; i++) { try { const l = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); const p = l.find((t) => t.type === 'page'); if (p) ws = new WebSocket(p.webSocketDebuggerUrl); } catch {} await sleep(200); }
   if (ws.readyState !== 1) await new Promise((r) => ws.addEventListener('open', r));
@@ -33,6 +33,11 @@ try {
   ok('Money screen shows 4 KPI tiles', (await js(`document.querySelectorAll('#moneyKpis .kw').length`)) === 4);
   ok('archive invoices are not shown as owed', (await js(`document.querySelector('#recvBody .empty-row')!==null`)));
   ok('GST table has 12 months + total', (await js(`document.querySelectorAll('#gstBody tr').length`)) === 13);
+  ok('CA financial suite renders P&L, YoY comparison, and GST reconcile pills',
+    (await js(`document.querySelectorAll('#finPnlBody tr').length >= 10 && document.querySelectorAll('#finYoyBody tr').length >= 3 && document.querySelectorAll('#gstReconcileBar .gst-pill').length === 4`)));
+  ok('Top customers by revenue populated for selected FY', (await js(`document.querySelectorAll('#topCustFinBody tr:not(.empty-row)').length >= 1`)));
+  ok('Work-order party ledgers and register audit notes populated from archiveMeta',
+    (await js(`!document.getElementById('finLedgersCard').hidden && document.querySelectorAll('#moneyLedgerBody tr').length === 8 && document.querySelectorAll('#moneyAuditBody tr').length >= 7`)));
   const profitTxt = await js(`document.querySelectorAll('#moneyKpis .kw')[1].textContent`);
   ok('profit tile filled from archive sales', /Profit|Loss/.test(profitTxt), profitTxt.replace(/\s+/g, ' ').slice(0, 60));
 
@@ -64,6 +69,8 @@ try {
   await tab('money'); await sleep(700);
   ok('customer now listed under Who owes you', (await js(`document.getElementById('recvBody').textContent`)).includes('ARMTEC'));
   ok('invoice listed as Part paid', (await js(`document.getElementById('payBody').textContent`)).includes('Part paid'));
+  ok('Receivables aging shows all 4 day buckets (0-30, 31-60, 61-90, 90+)',
+    (await js(`document.querySelectorAll('#agingBuckets .exp-row').length === 4 && /0-30 days/.test(document.getElementById('agingBuckets').textContent)`)));
   await shot('money-screen.png');
   await tab('home'); await sleep(700);
   ok('Home shows the to-collect reminder', !(await js(`document.getElementById('homeDue').hidden`)), (await js(`document.getElementById('homeDue').textContent`)).replace(/\s+/g, ' ').slice(0, 80));
@@ -133,8 +140,34 @@ try {
   if (gz) {
     const doc = await send('DOM.getDocument', {}); const n = await send('DOM.querySelector', { nodeId: doc.result.root.nodeId, selector: '#importFile' });
     await send('DOM.setFileInputFiles', { nodeId: n.result.nodeId, files: [path.join(dl, gz)] }); await sleep(3500);
+    await js(`window.SSV_ARCHIVE = null`);
     await tab('money'); await sleep(600);
     ok('restoring the compressed backup brings the labour bill and payments back', (await js(`document.getElementById('expBars').textContent`)).includes('Labour'));
+    ok('restored backup preserves party ledgers & audit notes even without SSV_ARCHIVE (web mode)',
+      (await js(`!document.getElementById('finLedgersCard').hidden && document.querySelectorAll('#moneyLedgerBody tr').length === 8`)));
+  }
+  // 11. Annual Excel Registers hub link in Money navigates to Bills Excel Hub
+  await click(`document.getElementById('btnOpenRegHub')`); await sleep(700);
+  ok('Annual Excel Registers button switches to Bills Excel Hub', await js(`!document.getElementById('view-bills').hidden && !!document.getElementById('excelHubCard')`));
+  await tab('money'); await sleep(400);
+
+  // 12. Master backup restore + 1440px / 390px CA Financial Suite verification
+  const masterGz = path.resolve(path.dirname(out), '..', 'backups', 'SSV-complete-backup-latest.json.gz');
+  if (fs.existsSync(masterGz)) {
+    await tab('settings'); await sleep(400);
+    const doc2 = await send('DOM.getDocument', {}); const n2 = await send('DOM.querySelector', { nodeId: doc2.result.root.nodeId, selector: '#importFile' });
+    await send('DOM.setFileInputFiles', { nodeId: n2.result.nodeId, files: [masterGz] }); await sleep(4000);
+    ok('master .json.gz embeds signature as base64 data URI', await js(`/^data:image\\/png;base64,/.test(document.querySelector('#signPreview img')?.getAttribute('src')||'')`));
+    await tab('money'); await sleep(800);
+    await js(`(()=>{const sel=document.getElementById('moneyFy');sel.value='all';sel.dispatchEvent(new Event('change',{bubbles:true}));})()`); await sleep(600);
+    ok('All-years CA P&L shows multi-year rows and net sales', await js(`document.querySelectorAll('#finYoyBody tr').length >= 4 && /Gross Operating Profit/.test(document.getElementById('finPnlBody').textContent)`));
+    await shot('money-desktop-1440.png');
+    await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 780, deviceScaleFactor: 1, mobile: true });
+    await sleep(500);
+    ok('360px mobile Money CA suite has no sideways overflow', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
+    ok('360px mobile Money FY select and Print button do not overlap', await js(`(()=>{const a=document.getElementById('moneyFy').getBoundingClientRect(),b=document.getElementById('btnPrintFinReport').getBoundingClientRect();return a.right<=b.left+1||b.right<=a.left+1||a.bottom<=b.top+1||b.bottom<=a.top+1;})()`));
+    await shot('money-mobile-360.png', false);
+    await send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
   }
   ok('no script errors', errors.length === 0, errors.slice(0, 3).join(' || '));
 } catch (e) { fail++; console.log('FAIL (crash)', e.message); console.log(errors.slice(0, 3)); }

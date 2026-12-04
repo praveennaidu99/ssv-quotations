@@ -23,12 +23,19 @@ alter table public.allowed_users enable row level security;
 -- no policies on purpose: the app can neither list nor edit this table
 revoke all on public.allowed_users from anon, authenticated;
 
--- PUT YOUR 3 EMAIL ADDRESSES HERE (lower case), then run.
+-- Allowed SSV Engineering Works email addresses (lower case).
+-- Re-running this safely keeps the 3 company emails allowed and removes old placeholders.
 insert into public.allowed_users (email) values
-  ('first.person@example.com'),
-  ('second.person@example.com'),
-  ('third.person@example.com')
+  ('gandhampraveen004@gmail.com'),
+  ('gandhamsatheesh111@gmail.com'),
+  ('navyasrianumula999@gmail.com')
 on conflict do nothing;
+delete from public.allowed_users
+where email in (
+  'first.person@example.com',
+  'second.person@example.com',
+  'third.person@example.com'
+);
 
 -- true only for a signed-in user whose email is on the list
 create or replace function public.is_allowed() returns boolean

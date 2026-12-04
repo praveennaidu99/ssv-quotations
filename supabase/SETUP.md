@@ -13,11 +13,13 @@ invoice, quotation, challan and proforma formats do not change.
 ## 2. Create the backups table and the 3-email rule
 1. Open **SQL Editor** → **New query**.
 2. Open `supabase/schema.sql` from this folder, copy all of it, and paste it in.
-3. Near the top, replace the three example addresses with **your 3 real email addresses** (lower case):
+3. Verify the 3 allowed Gmail addresses near the top (all **lowercase**):
    ```sql
    insert into public.allowed_users (email) values
-     ('first.person@example.com'),
-     ...
+     ('gandhampraveen004@gmail.com'),
+     ('gandhamsatheesh111@gmail.com'),
+     ('navyasrianumula999@gmail.com')
+   on conflict do nothing;
    ```
 4. Press **Run**. It should finish with "Success". (Running it again later is safe.)
 
@@ -29,9 +31,9 @@ invoice, quotation, challan and proforma formats do not change.
 ## 4. Set Site URL & Redirect URLs (fixes broken `localhost:3000` email links!)
 1. Go to **Authentication → URL Configuration**.
 2. Set **Site URL** to your live Cloudflare website address:
-   `https://ssv-quotations.gandhampraveen004.workers.dev` *(or your renamed / custom domain)*.
+   `https://ssvquotations.pages.dev` *(or a custom domain on Cloudflare)*.
 3. Under **Redirect URLs**, add:
-   - `https://ssv-quotations.gandhampraveen004.workers.dev/**`
+   - `https://ssvquotations.pages.dev/**`
    - `http://localhost:5173/**` *(for local testing)*
 4. Press **Save**.
 

@@ -374,6 +374,7 @@ async function loadAll() {
     migrations: meta.appMigrations || {},
     bills: Array.isArray(meta.bills) ? meta.bills : [],
     deletions: Array.isArray(meta.deletions) ? meta.deletions : [],
+    archiveMeta: meta.archiveMeta || null,
     _meta: meta
   };
 }
@@ -436,6 +437,7 @@ async function replaceAll(data) {
     t.objectStore('meta').put({ key: 'appMigrations', value: data.migrations || {}, updatedAt: when });
     t.objectStore('meta').put({ key: 'bills', value: Array.isArray(data.bills) ? data.bills : [], updatedAt: when });
     t.objectStore('meta').put({ key: 'deletions', value: Array.isArray(data.deletions) ? data.deletions : [], updatedAt: when });
+    t.objectStore('meta').put({ key: 'archiveMeta', value: data.archiveMeta || null, updatedAt: when });
   });
 }
 

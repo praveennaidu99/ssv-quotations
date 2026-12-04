@@ -85,6 +85,12 @@ if (/archive-data/.test(html.replace(/<!--[\s\S]*?-->/g, ''))) throw new Error('
 fs.writeFileSync(path.join(DIST, 'index.html'), html);
 bytes += Buffer.byteLength(html);
 
+/* Cloudflare Pages Functions (Advanced Mode): /api/assist + clean / redirect */
+const WORKER_SRC = path.join(HERE, 'worker', 'index.js');
+if (!fs.existsSync(WORKER_SRC)) throw new Error('missing source file: worker/index.js');
+fs.copyFileSync(WORKER_SRC, path.join(DIST, '_worker.js'));
+bytes += fs.statSync(path.join(DIST, '_worker.js')).size;
+
 /* Cloudflare Pages reads this: keep search engines out, never frame the app, send no referrer */
 fs.writeFileSync(path.join(DIST, '_headers'),
   '/*\n' +
@@ -95,4 +101,4 @@ fs.writeFileSync(path.join(DIST, '_headers'),
   '  Permissions-Policy: camera=(), microphone=(), geolocation=()\n');
 fs.writeFileSync(path.join(DIST, 'robots.txt'), 'User-agent: *\nDisallow: /\n');
 
-console.log('web/dist ready: ' + (FILES.length + 3) + ' files, ' + Math.round(bytes / 1024) + ' KB (archive left out)');
+console.log('web/dist ready: ' + (FILES.length + 4) + ' files, ' + Math.round(bytes / 1024) + ' KB (archive left out)');

@@ -9,8 +9,10 @@ const edge = spawn('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let ws, id = 0; const P = new Map(); const errors = []; let promptAnswer = ''; const dialogs = [];
 const send = (m, p = {}) => new Promise((r) => { const i = ++id; P.set(i, r); ws.send(JSON.stringify({ id: i, method: m, params: p })); });
-const js = async (e) => { const r = await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true });
-  if (r.result?.exceptionDetails) throw new Error(e.slice(0, 80) + ' -> ' + r.result.exceptionDetails.exception?.description); return r.result?.result?.value; };
+const js = async (e) => {
+  const r = await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true });
+  if (r.result?.exceptionDetails) throw new Error(e.slice(0, 80) + ' -> ' + r.result.exceptionDetails.exception?.description); return r.result?.result?.value;
+};
 let pass = 0, fail = 0; const ok = (n, c, x = '') => { if (c) { pass++; console.log('PASS', n, x); } else { fail++; console.log('FAIL', n, x); } };
 const type = (sel, v) => js(`(()=>{const i=${sel};i.focus();i.value=${JSON.stringify(v)};i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));i.dispatchEvent(new Event('blur'));})()`);
 const click = (sel) => js(`(()=>{const b=${sel};if(!b)throw new Error('no element: '+${JSON.stringify(sel)});b.click();})()`);
@@ -39,17 +41,20 @@ function handle(method, u, body) {
   return [404, { message: 'not found' }];
 }
 const CORS = [{ name: 'Access-Control-Allow-Origin', value: '*' }, { name: 'Access-Control-Allow-Headers', value: 'apikey, authorization, content-type, prefer' },
-  { name: 'Access-Control-Allow-Methods', value: 'GET, POST, PUT, OPTIONS' }, { name: 'Content-Type', value: 'application/json' }];
+{ name: 'Access-Control-Allow-Methods', value: 'GET, POST, PUT, OPTIONS' }, { name: 'Content-Type', value: 'application/json' }];
 
 const line = (desc, price) => ({ id: 'l' + Math.random().toString(36).slice(2, 8), hsn: '7308', description: desc, qty: 1, unit: 'Nos', unitPrice: price, discountPct: 0, taxable: true, rateExpr: '', sectionHeading: false, amountOverride: null });
-const doc = (o) => Object.assign({ docType: 'INVOICE', layout: 'A', committed: true, status: 'issued', customer: { name: 'LOCAL CO', address: 'Hyderabad', pin: '500040', state: 'Telangana', phone: '9848012345', gstin: '36AABCU9603R1ZO', contact: '', email: '' },
+const doc = (o) => Object.assign({
+  docType: 'INVOICE', layout: 'A', committed: true, status: 'issued', customer: { name: 'LOCAL CO', address: 'Hyderabad', pin: '500040', state: 'Telangana', phone: '9848012345', gstin: '36AABCU9603R1ZO', contact: '', email: '' },
   shipping: {}, shipSame: true, tax1: { on: true, label: 'CGST', rate: 9 }, tax2: { on: true, label: 'SGST', rate: 9 }, roundGrandTotal: true, discountMode: 'none', discountValue: 0,
-  createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), deviceId: 'x' }, o);
+  createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), deviceId: 'x'
+}, o);
 
 try {
-  for (let i = 0; i < 200 && !ws; i++) { try { const l = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); const p = l.find((t) => t.type === 'page'); if (p) ws = new WebSocket(p.webSocketDebuggerUrl); } catch {} await sleep(200); }
+  for (let i = 0; i < 200 && !ws; i++) { try { const l = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); const p = l.find((t) => t.type === 'page'); if (p) ws = new WebSocket(p.webSocketDebuggerUrl); } catch { } await sleep(200); }
   if (ws.readyState !== 1) await new Promise((r) => ws.addEventListener('open', r));
-  ws.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (m.id && P.has(m.id)) { P.get(m.id)(m); P.delete(m.id); return; }
+  ws.addEventListener('message', (e) => {
+    const m = JSON.parse(e.data); if (m.id && P.has(m.id)) { P.get(m.id)(m); P.delete(m.id); return; }
     if (m.method === 'Page.javascriptDialogOpening') { dialogs.push(m.params.type + ': ' + m.params.message); send('Page.handleJavaScriptDialog', { accept: true, promptText: promptAnswer }); }
     if (m.method === 'Fetch.requestPaused') {
       const q = m.params.request;
@@ -57,7 +62,8 @@ try {
       const [code, body] = handle(q.method, q.url, q.postData);
       send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: code, responseHeaders: CORS, body: Buffer.from(body == null ? '' : JSON.stringify(body)).toString('base64') });
     }
-    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails?.exception?.description || m.params.exceptionDetails?.text); });
+    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails?.exception?.description || m.params.exceptionDetails?.text);
+  });
   await send('Page.enable'); await send('Runtime.enable');
   await send('Fetch.enable', { patterns: [{ urlPattern: SB + '/*' }] });
   await send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
@@ -76,8 +82,10 @@ try {
     doc({ id: 'inv1', number: 'SER/101/26-27', date: iso(-10), lines: [line('FABRICATION WORK', 10000)], payments: [{ id: 'p1', date: iso(-5), amount: 5000, mode: 'bank', note: '' }] }),
     doc({ id: 'q1', layout: 'C', docType: 'QUOTATION', number: 'QTN/101/26-27', date: iso(-30), validUntil: iso(-5), status: 'sent', lines: [line('OLD JOB', 2000)] }),
     doc({ id: 'q2', layout: 'C', docType: 'QUOTATION', number: 'QTN/102/26-27', date: iso(-6), validUntil: iso(10), status: 'sent', lines: [line('NEW JOB', 3000)] }),
-    doc({ id: 'imp1', number: 'SER/004/26-27', date: '2027-05-02', imported: true, lines: [line('ARCHIVE WORK', 100000)],
-          tax2: { on: true, label: 'SGST', rate: 9 }, frozenTotals: { netTotal: 20000, grand: 118000, taxRows: [{ label: 'CGST', rate: 9, amount: 49000 }, { label: 'SGST', rate: 9, amount: 49000 }], source: 'test' } })
+    doc({
+      id: 'imp1', number: 'SER/004/26-27', date: '2027-05-02', imported: true, lines: [line('ARCHIVE WORK', 100000)],
+      tax2: { on: true, label: 'SGST', rate: 9 }, frozenTotals: { netTotal: 20000, grand: 118000, taxRows: [{ label: 'CGST', rate: 9, amount: 49000 }, { label: 'SGST', rate: 9, amount: 49000 }], source: 'test' }
+    })
   ];
   base.bills = [{ id: 'b1', kind: 'cashin', party: 'Owner capital', gstin: '', billNo: '', date: iso(-3), taxable: 50000, cgst: 0, sgst: 0, igst: 0, total: 50000, mode: 'cash', cat: 'other', note: '', source: 'Cash book' }];
   await js(`SSVStore.replaceAll(${JSON.stringify(base)})`);
@@ -102,7 +110,7 @@ try {
 
   /* #8 overpaid */
   await tab('history'); await sleep(600);
-  await js(`openQuoteForTest = null`).catch(() => {});
+  await js(`openQuoteForTest = null`).catch(() => { });
   await click(`document.querySelector('[data-pay="inv1"]')`); await sleep(400);
   await type(`document.getElementById('payAmt')`, '7000'); await click(`document.getElementById('payAdd')`); await sleep(600);
   const sub = await js(`document.getElementById('paySub').textContent`);
@@ -287,4 +295,4 @@ try {
 
   ok('no script errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 } catch (e) { fail++; console.log('FAIL crashed', e.message); }
-finally { console.log(`\n${pass} passed, ${fail} failed`); try { ws.close(); } catch {} edge.kill(); process.exit(fail ? 1 : 0); }
+finally { console.log(`\n${pass} passed, ${fail} failed`); try { ws.close(); } catch { } edge.kill(); process.exit(fail ? 1 : 0); }

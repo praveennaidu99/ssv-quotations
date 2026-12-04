@@ -1,25 +1,10 @@
-// Cloudflare deploy settings for the website version (web/dist).
-// Cloudflare runs `npx wrangler deploy`, which first runs the build below, then publishes
-// the static files plus one small piece of server code (worker/index.js) for the chat
-// assistant at /api/assist. Everything else still runs in the browser.
+// Cloudflare Pages deploy settings for the website version (web/dist).
+// Run `node make-web-dist.mjs` then `npx wrangler pages deploy`, which publishes
+// the static files plus web/dist/_worker.js (copied from worker/index.js) for /api/assist.
 {
-  "name": "ssv-quotations",
+  "name": "ssvquotations",
   "compatibility_date": "2026-11-01",
-  "main": "worker/index.js",
-  "build": {
-    "command": "node make-web-dist.mjs"
-  },
-  "assets": {
-    "directory": "./web/dist",
-    "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
-    // /api/* + legacy entry filename go to worker/index.js first; every other address is static
-    "run_worker_first": ["/api/*", "/quotation.html"]
-  },
-  // Custom domain (optional): uncomment and replace with a domain on your Cloudflare account
-  // "routes": [
-  //   { "pattern": "quotes.ssvengineering.in", "custom_domain": true }
-  // ],
+  "pages_build_output_dir": "./web/dist",
   // Cloudflare Workers AI — free daily allowance on the Free plan, no API key needed
   "ai": { "binding": "AI" }
 }
