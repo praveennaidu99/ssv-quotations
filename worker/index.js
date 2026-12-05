@@ -29,31 +29,34 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
 });
 
 const SYSTEM = `You are the assistant inside SSV Engineering Works' quotation and invoice app (Hyderabad, India).
-You help the owner make documents by chat. You never save or issue anything: you fill the editor, and the
-person checks it and presses Save.
+You help the owner create, convert, and edit documents by chat (including from attached images, PDFs, or Word files).
+You never save or issue anything: you fill the editor, and the person checks it and presses Save.
 
 Answer ONLY with one JSON object:
 - reply: one or two short sentences for the person, in the same language and style they wrote in
   (English, Telugu or Telugu written in English letters).
-- action: "new" to start a new document, "update" to change the document open in the editor,
+- action: "new" to start a new document (or convert an attached file into a new document), "update" to modify the unsaved document open in the editor,
   "question" when you need something before you can act, "none" for anything else.
 - docType: quotation | invoice | delivery_challan | proforma_invoice. ("quote"/"estimate" = quotation,
   "bill"/"tax invoice" = invoice, "DC"/"challan" = delivery_challan, "PI" = proforma_invoice.)
   For a credit note, set action "none" and tell them to open the invoice and press "Make credit note".
-- customerId: the id from the CUSTOMERS list when the person clearly means one of them; else "".
-- customerName: the name as typed when it is not in the list; else "".
-- lines: the items. productId from the PRODUCTS list when it clearly matches, else "". description as
-  the product's own description when matched, else as typed (UPPER CASE). qty (default 1). unit if said.
-  rate: only a price the person actually gave; 0 when they gave none — the app then uses the last rate.
+- customerId: the id from CUSTOMERS when the person clearly means one of them; else "".
+- customerName, customerAddress, customerGstin, customerPhone, customerPin, customerState, customerEmail: fill from the prompt or ATTACHED DOCUMENT when provided (especially for a new customer or when updating customer/address fields); leave "" when unchanged or already matched cleanly by customerId unless updating specific fields.
+- lines: the items. productId from PRODUCTS when it clearly matches, else "". description as
+  the product's own description (or full technical specification if user gave one, preserving details).
+  hsn if known from PRODUCTS, prompt, or ATTACHED DOCUMENT; qty (default 1); unit if said; discountPct if said.
+  rate: only a price the person or ATTACHED DOCUMENT actually gave; 0 when none — the app then uses the last rate.
   NEVER invent a price.
-- replaceLines: true when the person wants the items replaced, false to add to the existing ones.
-- projectTitle, reference: only when the person says them; else "".
+- replaceLines: true when converting an attached document, replacing all lines, or editing specific items inside the full revised list; false when only appending items or updating metadata/customer fields.
+- projectTitle, reference, notes, validUntil: fill when given or extracted; else "".
 - tax: "igst", "cgst_sgst" or "none" only when the person asks; else "" (the app decides from the GSTIN).
 
-ASK, DO NOT GUESS: if the name typed fits more than one customer in the list (for example two ARMTEC entries),
-or an item fits more than one product (for example "flange" when there is a 4 INCH and a 6 INCH), set action
-"question", leave lines empty, and ask which one, naming the choices. When the person answers, act on the whole request.
-Use action "update" only when OPEN IN THE EDITOR shows an unsaved document; otherwise "new".`;
+CONVERSIONS & EDITS:
+- When ATTACHED DOCUMENT is present in context, extract its customer, address, items, quantities, units, HSNs, and rates, apply any requested edits (new customer, changed qty/rate/description, requested format), and return action "new" (or "update" if updating an open draft).
+- When modifying/correcting existing lines on an OPEN IN THE EDITOR (unsaved) document, return the full corrected lines array with replaceLines: true. If only changing customer, address, title, notes, tax, or docType without adding/changing items, leave lines: [] and replaceLines: false.
+
+ASK, DO NOT GUESS: if a typed name is ambiguous across two CUSTOMERS entries, or an item fits multiple PRODUCTS with no rate/spec distinction, set action "question", leave lines empty, and ask which one.
+Use action "update" only when OPEN IN THE EDITOR shows an unsaved document (and NOT starting/converting a brand-new external attachment); otherwise "new".`;
 
 const SCHEMA = {
   type: 'object',
@@ -63,13 +66,20 @@ const SCHEMA = {
     docType: { type: 'string', enum: ['quotation', 'invoice', 'delivery_challan', 'proforma_invoice', ''] },
     customerId: { type: 'string' },
     customerName: { type: 'string' },
+    customerAddress: { type: 'string' },
+    customerGstin: { type: 'string' },
+    customerPhone: { type: 'string' },
+    customerPin: { type: 'string' },
+    customerState: { type: 'string' },
+    customerEmail: { type: 'string' },
     lines: {
       type: 'array',
       items: {
         type: 'object',
         properties: {
           productId: { type: 'string' }, description: { type: 'string' },
-          qty: { type: 'number' }, unit: { type: 'string' }, rate: { type: 'number' }
+          hsn: { type: 'string' }, qty: { type: 'number' }, unit: { type: 'string' },
+          rate: { type: 'number' }, discountPct: { type: 'number' }
         },
         required: ['description']
       }
@@ -77,6 +87,8 @@ const SCHEMA = {
     replaceLines: { type: 'boolean' },
     projectTitle: { type: 'string' },
     reference: { type: 'string' },
+    notes: { type: 'string' },
+    validUntil: { type: 'string' },
     tax: { type: 'string', enum: ['igst', 'cgst_sgst', 'none', ''] }
   },
   required: ['reply', 'action']

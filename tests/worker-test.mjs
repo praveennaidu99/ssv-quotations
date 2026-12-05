@@ -39,8 +39,8 @@ try {
   ok('allowed → the plan comes back', r.status === 200 && b.result.action === 'new' && b.result.lines[0].rate === 750, JSON.stringify(b.result).slice(0, 80));
   const call = aiCalls[0];
   ok('uses the free Llama 3.3 70B model', call.model === '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
-  ok('asks for JSON in a fixed shape', call.input.response_format.type === 'json_schema' && !!call.input.response_format.json_schema.properties.lines);
-  ok('the system message carries the rules and the context', call.input.messages[0].role === 'system' && /NEVER invent a price/.test(call.input.messages[0].content) && /ARMTEC/.test(call.input.messages[0].content));
+  ok('asks for JSON in a fixed shape', call.input.response_format.type === 'json_schema' && !!call.input.response_format.json_schema.properties.lines && !!call.input.response_format.json_schema.properties.customerAddress && !!call.input.response_format.json_schema.properties.lines.items.properties.hsn);
+  ok('the system message carries the rules and the context', call.input.messages[0].role === 'system' && /NEVER invent a price/.test(call.input.messages[0].content) && /ATTACHED DOCUMENT/.test(call.input.messages[0].content) && /ARMTEC/.test(call.input.messages[0].content));
   ok('CORS headers for the PC and phone apps', r.headers.get('Access-Control-Allow-Origin') === '*');
   r = await worker.fetch(new Request('https://x.workers.dev/api/assist', { method: 'OPTIONS' }), env);
   ok('preflight answered', r.status === 204);

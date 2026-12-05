@@ -45,7 +45,7 @@
    and address lines centre on the FULL page width. Laying them out side by side in a
    flex row instead would centre the text in the space left over beside the logo,
    which reads as visibly off-centre. */
-.d-head{position:relative;margin-bottom:.5mm}
+.d-head{position:relative;margin-bottom:3mm}
 
 /* Top-left corner, and vertically centred against the two name lines rather than
    flush to the top: the band is exactly as tall as the name (70pt of type at the
@@ -64,29 +64,27 @@
 /* height comes from Settings as an inline style; width stays automatic so the
    logo keeps its proportions. max-width is only a runaway guard. */
 .d-head-logo img{display:block;width:auto;max-width:62mm}
-.d-head-logo.is-boiler{left:0mm;top:0mm;height:28mm;align-items:flex-start}
-.d-head-logo.is-boiler img{display:block;height:28mm;width:auto;max-width:31mm;object-fit:contain}
+.d-head-logo.is-boiler{left:0mm;top:0mm;height:22.5mm;align-items:flex-start}
+.d-head-logo.is-boiler img{display:block;height:22.5mm;width:auto;max-width:26mm;object-fit:contain}
 .d-head:has(.d-head-logo.is-boiler) .d-brand-1{font-size:34pt}
 .d-head:has(.d-head-logo.is-boiler) .d-brand-2{font-size:30pt}
-.d-head:has(.d-head-logo.is-boiler) .d-hline{font-size:7.2pt}
+.d-head:has(.d-head-logo.is-boiler) .d-hline{font-size:8.6pt;line-height:1.28}
 .d-head-mid{text-align:center}
 
 /* Both name lines are the same size. Leading is tight because two lines of 35pt
    display type need less than single spacing, and it buys back page height. */
-.d-brand{color:var(--brand);font-weight:700;line-height:var(--brand-lh)}
+.d-brand{color:var(--brand);font-weight:700;line-height:var(--brand-lh);margin-bottom:1.4mm}
 .d-brand-1{font-size:35pt;letter-spacing:.13em}
 .d-brand-2{font-size:35pt;letter-spacing:.01em}
 .d-brand-n{font-size:20pt;letter-spacing:.04em}   /* 3rd line onwards */
 
-/* 8pt, not 8.5: the branch-address line is the widest thing on the page, and now that
-   the lines are centred on the full width it has to clear the logo on the left.
-   Leading and gaps are kept tight so the billing/shipping grid starts high. */
-.d-hline{color:var(--accent);font-weight:700;font-size:8pt;margin-top:.7mm;line-height:1.25}
-.d-hline.tight{margin-top:.4mm}
+/* Slightly enlarged for print readability while still fitting inside 186mm printable width. */
+.d-hline{color:var(--accent);font-weight:700;font-size:9pt;margin-top:.8mm;line-height:1.28}
+.d-hline.tight{margin-top:.5mm}
 
 .d-title{
   text-align:center;color:var(--title);font-weight:700;
-  font-size:15pt;line-height:1.1;letter-spacing:.02em;margin:1.2mm 0 .8mm;
+  font-size:15pt;line-height:1.1;letter-spacing:.02em;margin:2.5mm 0 3.2mm;
 }
 
 /* ---------------- shared grid ---------------- */
@@ -135,12 +133,13 @@
 }
 .d-items tbody tr{page-break-inside:avoid}
 
-.d-items .w-sl{width:11mm}
+.d-items .w-sl{width:12.5mm}
 .d-items .w-hsn{width:20mm}
 .d-items .w-qty{width:24mm}
 .d-items .w-price{width:24mm}
 .d-items .w-disc{width:14mm}
 .d-items .w-amt{width:28mm}
+.d-items.no-hsn .w-amt{width:30mm}
 
 .d-items td.sl{text-align:center;font-size:calc(var(--fs) * 1.1)}
 .d-items td.desc{text-align:center;white-space:pre-line;line-height:1.3}
@@ -200,7 +199,7 @@
    ========================================================= */
 
 /* addressee on the left, date and number on the right (the title is centred above) */
-.d-cletter{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:1.5mm}
+.d-cletter{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:2mm;margin-bottom:2.2mm}
 .d-cletter > tbody > tr > td{vertical-align:top;padding:0;border:0}
 .d-cto{width:62%;padding-right:6mm !important}
 .d-cto-label{font-weight:700;font-size:var(--fs);margin-bottom:.8mm}
@@ -213,19 +212,20 @@
    coming from the same company; it sits centred on its own line above the TO: block */
 .d-ctitle{
   color:var(--title);font-weight:700;font-size:15pt;line-height:1.1;
-  letter-spacing:.02em;margin:2mm 0 1.5mm;text-align:center;
+  letter-spacing:.02em;margin:2.2mm 0 2.4mm;text-align:center;
 }
 .d-cdate{font-size:calc(var(--fs) * .95);line-height:1.5}
 
 /* the project band above the table */
 .d-cproject{
   text-align:left;font-weight:700;letter-spacing:.03em;
-  font-size:calc(var(--fs) * 1.15);margin:3mm 0 1.5mm;
+  font-size:calc(var(--fs) * 1.15);margin:3.2mm 0 2.8mm;
 }
 
-/* C's columns: S.NO, DESCRIPTION OF WORK, HSN/SAC CODE, QUANTITY, UNIT RATE, TOTAL AMOUNT */
-/* Total fixed = 10+24+24+26+28 = 112mm; description gets remaining ~68mm on A4 */
-.d-citems{margin-top:1.5mm}
+/* C's columns: S.NO, DESCRIPTION OF WORK, [optional HSN/SAC CODE], QUANTITY, UNIT RATE, TOTAL AMOUNT */
+/* When HSN is absent its 24mm width flows cleanly into Description of Work */
+.d-citems{margin-top:4mm}
+.d-cproject + .d-citems{margin-top:1.5mm}
 .d-citems .w-csl{width:10mm}
 .d-citems .w-chsn{width:24mm}
 .d-citems .w-cqty{width:24mm}

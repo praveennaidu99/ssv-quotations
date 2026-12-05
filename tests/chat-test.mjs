@@ -109,6 +109,108 @@ try {
   await say('add 1 gasket');
   ok('a saved document is not changed by chat', /already saved/.test(await lastReply()));
 
+  /* 7b. create with inline address/GSTIN/description + in-place draft conversion & edits */
+  await say('Quotation for Zenith Boilers, Address: Plot 12 IDA Jeedimetla Hyderabad 500055, GSTIN 36AAACZ1234K1Z5: 5 Nos Superheater Coil 2 Inch @ 18000', 800);
+  const zl = await lines();
+  ok('creates quotation with inline address, pin, GSTIN & description',
+    (await js(`document.getElementById('c_name').value`)) === 'ZENITH BOILERS' &&
+    /Plot 12 IDA Jeedimetla/.test(await js(`document.getElementById('c_address').value`)) &&
+    (await js(`document.getElementById('c_pin').value`)) === '500055' &&
+    (await js(`document.getElementById('c_gstin').value`)) === '36AAACZ1234K1Z5' &&
+    (await js(`document.getElementById('c_state').value`)) === 'Telangana' &&
+    zl.some((x) => /5\|SUPERHEATER COIL 2 INCH\|18000/.test(x)), JSON.stringify(zl));
+  await say('convert to invoice', 700);
+  ok('converts open unsaved quotation to invoice without losing items or customer',
+    (await js(`document.querySelector('#sheet .d-title')?.textContent`)) === 'INVOICE' &&
+    (await js(`document.getElementById('c_name').value`)) === 'ZENITH BOILERS' &&
+    (await lines()).some((x) => /SUPERHEATER COIL 2 INCH/.test(x)));
+  await say('change address to Plot 99 Nacharam Hyderabad 500076', 700);
+  await say('change rate of superheater coil to 19500', 700);
+  ok('edits address & line rate on the open draft cleanly',
+    /Plot 99 Nacharam/.test(await js(`document.getElementById('c_address').value`)) &&
+    (await js(`document.getElementById('c_pin').value`)) === '500076' &&
+    (await lines()).some((x) => /5\|SUPERHEATER COIL 2 INCH\|19500/.test(x)));
+
+  /* 7c. attach an external .docx Word document -> convert directly & edit via AI */
+  const makeStoreZip = (files) => {
+    const locals = [], cds = []; let off = 0;
+    for (const [name, content] of files) {
+      const raw = Buffer.from(content, 'utf8'), nb = Buffer.from(name, 'utf8');
+      const l = Buffer.alloc(30 + nb.length);
+      l.writeUInt32LE(0x04034b50, 0); l.writeUInt16LE(20, 4); l.writeUInt16LE(0, 8);
+      l.writeUInt32LE(raw.length, 18); l.writeUInt32LE(raw.length, 22); l.writeUInt16LE(nb.length, 26); nb.copy(l, 30);
+      locals.push(l, raw);
+      const c = Buffer.alloc(46 + nb.length);
+      c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(0, 10);
+      c.writeUInt32LE(raw.length, 20); c.writeUInt32LE(raw.length, 24); c.writeUInt16LE(nb.length, 28); c.writeUInt32LE(off, 42); nb.copy(c, 46);
+      cds.push(c); off += l.length + raw.length;
+    }
+    const cd = Buffer.concat(cds), eo = Buffer.alloc(22);
+    eo.writeUInt32LE(0x06054b50, 0); eo.writeUInt16LE(files.length, 8); eo.writeUInt16LE(files.length, 10);
+    eo.writeUInt32LE(cd.length, 12); eo.writeUInt32LE(off, 16);
+    return Buffer.concat([...locals, cd, eo]);
+  };
+  const chatDocx = path.join(out, 'chat-attach.docx');
+  const chatDocXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+    '<w:p><w:r><w:t>QUOTATION</w:t></w:r></w:p>' +
+    '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>TO:</w:t></w:r></w:p><w:p><w:r><w:t>VIKRAM SUGAR MILLS</w:t></w:r></w:p>' +
+    '<w:p><w:r><w:t>GSTIN: 36AABCV1234F1Z2</w:t></w:r></w:p><w:p><w:r><w:t>Kamareddy, Telangana</w:t></w:r></w:p></w:tc>' +
+    '<w:tc><w:p><w:r><w:t>Date: 04/12/2026</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
+    '<w:tbl>' +
+    '<w:tr><w:tc><w:p><w:r><w:t>S.NO</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>DESCRIPTION OF WORK</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>HSN/SAC</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>QUANTITY</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>UNIT RATE</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>AMOUNT</w:t></w:r></w:p></w:tc></w:tr>' +
+    '<w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>STEAM VALVE 3 INCH</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>8481</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>4 Nos</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>9,500</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>38,000</w:t></w:r></w:p></w:tc></w:tr>' +
+    '<w:tr><w:tc><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>PRESSURE GAUGE 4 INCH</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>9026</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>2 Nos</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>2,200</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>4,400</w:t></w:r></w:p></w:tc></w:tr>' +
+    '</w:tbl></w:body></w:document>';
+  fs.writeFileSync(chatDocx, makeStoreZip([['word/document.xml', chatDocXml]]));
+
+  const cd1 = await send('DOM.getDocument', {});
+  const ci1 = await send('DOM.querySelector', { nodeId: cd1.result.root.nodeId, selector: '#assistFile' });
+  await send('DOM.setFileInputFiles', { nodeId: ci1.result.nodeId, files: [chatDocx] }); await sleep(700);
+  const pill1 = await js(`document.getElementById('assistAttachBar')?.textContent||''`);
+  ok('attaching .docx to Assistant shows parsed file summary badge', !await js(`document.getElementById('assistAttachBar').hidden`) && /chat-attach\.docx.*2 items/i.test(pill1), pill1);
+  await say('Convert this to Invoice for Bharat Boilers, Address: Plot 77 Patancheru 502319', 900);
+  const convL = await lines();
+  ok('converts attached .docx into Invoice for named company & address with parsed items/rates',
+    (await js(`document.querySelector('#sheet .d-title')?.textContent`)) === 'INVOICE' &&
+    (await js(`document.getElementById('c_name').value`)) === 'BHARAT BOILERS' &&
+    /Plot 77 Patancheru/.test(await js(`document.getElementById('c_address').value`)) &&
+    (await js(`document.getElementById('c_pin').value`)) === '502319' &&
+    convL.some((x) => /4\|STEAM VALVE 3 INCH\|9500/.test(x)) && convL.some((x) => /2\|PRESSURE GAUGE 4 INCH\|2200/.test(x)),
+    JSON.stringify(convL));
+
+  // Attach again and route edit instruction through AI (/api/assist gets ATTACHED DOCUMENT context)
+  const ci2 = await send('DOM.querySelector', { nodeId: (await send('DOM.getDocument', {})).result.root.nodeId, selector: '#assistFile' });
+  await send('DOM.setFileInputFiles', { nodeId: ci2.result.nodeId, files: [chatDocx] }); await sleep(700);
+  aiReply = [200, { result: {
+    reply: 'Created Quotation for Vikram Sugar Mills with updated quantity and custom spec.',
+    action: 'new', docType: 'quotation', customerId: '', customerName: 'VIKRAM SUGAR MILLS',
+    customerAddress: 'Kamareddy Sugar Zone', customerGstin: '36AABCV1234F1Z2', replaceLines: true,
+    lines: [{ description: 'STEAM VALVE 3 INCH IBR FLANGED', hsn: '8481', qty: 8, unit: 'Nos', rate: 9500 }]
+  } }];
+  await say('Create quotation for Vikram Sugar Mills from this file and change valve quantity to 8 with IBR flanged spec', 1100);
+  const aiAttReq = aiRequests.at(-1);
+  ok('AI request carries extracted ATTACHED DOCUMENT text & parsed items cleanly',
+    !!aiAttReq && /ATTACHED DOCUMENT \(chat-attach\.docx/.test(aiAttReq.body.context) && /STEAM VALVE 3 INCH/.test(aiAttReq.body.context) && /8481/.test(aiAttReq.body.context));
+  ok('AI-edited document fills new Quotation with custom spec, address, GSTIN & qty 8',
+    (await js(`document.querySelector('#sheet .d-ctitle')?.textContent`)) === 'QUOTATION' &&
+    (await js(`document.getElementById('c_name').value`)) === 'VIKRAM SUGAR MILLS' &&
+    (await js(`document.getElementById('c_gstin').value`)) === '36AABCV1234F1Z2' &&
+    (await lines()).some((x) => /8\|STEAM VALVE 3 INCH IBR FLANGED\|9500/.test(x)));
+
+  const actCheck = await js(`(()=>{const a=[...document.querySelectorAll('#assistLog .as-actions')].at(-1);return a?{note:a.querySelector('.as-check-note')?.textContent||'',edit:!!a.querySelector('[data-as-act="edit"]'),prev:!!a.querySelector('[data-as-act="preview"]'),save:!!a.querySelector('[data-as-act="save"]')}:null})()`);
+  ok('Assistant reply offers inline Edit, Preview, Save actions and file verification note',
+    !!actCheck && actCheck.edit && actCheck.prev && actCheck.save && /verify/i.test(actCheck.note),
+    JSON.stringify(actCheck));
+  await js(`(()=>{const a=[...document.querySelectorAll('#assistLog .as-actions')].at(-1);a.querySelector('[data-as-act="edit"]').click()})()`); await sleep(300);
+  ok('inline Edit button opens the editor form', !(await js(`document.getElementById('view-editor').hidden`)));
+  const qBeforeSave = await js(`SSVStore.loadAll().then(d=>d.quotes.length)`);
+  await js(`(()=>{const a=[...document.querySelectorAll('#assistLog .as-actions')].at(-1);a.querySelector('[data-as-act="save"]').click()})()`); await sleep(1000);
+  const qAfterSave = await js(`(async()=>{const d=await SSVStore.loadAll();const b=[...document.querySelectorAll('#assistLog .as-actions')].at(-1).querySelector('[data-as-act="save"]');return {cnt:d.quotes.length,lbl:b.textContent,dis:b.disabled}})()`);
+  ok('inline Save button persists drafted document and updates state to Saved',
+    qAfterSave.cnt === qBeforeSave + 1 && qAfterSave.dis && /Saved/i.test(qAfterSave.lbl),
+    JSON.stringify({ qBeforeSave, qAfterSave }));
+
   await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
   await js(`document.getElementById('assistInput').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`); await sleep(200);
   ok('Escape closes the chat', await js(`document.getElementById('assistPanel').hidden`));
@@ -119,7 +221,8 @@ try {
   ok('on the phone a round button opens it, no sideways scroll', ph.fab && ph.side === 0 && ph.w <= 380, JSON.stringify(ph));
   await js(`document.getElementById('assistFab').click()`); await sleep(300);
   const pw = await js(`document.getElementById('assistPanel').getBoundingClientRect().width`);
-  ok('the chat fits the phone screen', pw > 300 && pw <= 380, String(pw));
+  const paOk = await js(`(()=>{const p=document.getElementById('assistPanel'),b=document.getElementById('assistAttach');return p.scrollWidth<=p.clientWidth+1 && b.getBoundingClientRect().width>20})()`);
+  ok('the chat and attach button fit the phone screen', pw > 300 && pw <= 380 && paOk, String(pw));
 
   ok('no script errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 } catch (e) { fail++; console.log('FAIL crashed', e.message); }

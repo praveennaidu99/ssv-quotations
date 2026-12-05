@@ -27,6 +27,7 @@ const FILES = [
   'assets/document.css',
   'assets/storage.js',
   'assets/merge.js',
+  'assets/doc-utils.js',
   'assets/app.js',
   'assets/archive-data.js',
   'assets/ssv-logo.png',

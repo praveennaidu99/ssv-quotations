@@ -22,6 +22,14 @@ const esc = (s) => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;');
 
+const {
+  GST_STATE_NAMES, stateFromGstin, stateCodeOfName, acNorm, parseRateExpr, printableLine,
+  hasAnyHsn, gstinOk, phoneOk, pinOk, ewayOk, JUNK_LINE, DOC_START, GREETING, tidyName,
+  dedupePhoneList, dedupeEmailList, cleanTextLinesOnly, cleanAddressText, cleanPartyObject,
+  cleanCompanySettings, parseDocQtyAndUnit, parseDocRateCell, parseAssistPartySegment,
+  crc32Bytes, buildZipStore, docSanityWarnings, findDuplicateCustPairs
+} = window.SSVDocUtils;
+
 function todayISO(offsetDays) {
   const d = new Date();
   if (offsetDays) d.setDate(d.getDate() + offsetDays);
@@ -84,8 +92,8 @@ function defaultDB() {
       defaultLayout: 'A',
       /* Printed above the proprietor's name on the letterhead layouts (C, C2), which
          sign off differently from the grid invoice. */
-      proprietor: 'Proprietor: G.satheesh',
-      signRoleC2: 'DIRECTOR OF THE CMNY, G.SATHEESH',
+      proprietor: 'Proprietor: G.Satheesh',
+      signRoleC2: 'DIRECTOR OF THE COMPANY, G.SATHEESH',
       /* Printed under the customer block on layout C, as in the archive quotations. */
       stateCodeLine: 'TELANGANA STATE CODE 36',
       /* The archive's Word template spells this "DISCRIPTION". New quotations use the
@@ -102,7 +110,7 @@ function defaultDB() {
         name: 'SSV ENGINEERING WORKS',
         address: '42-31.Gayathri Nagar street number 01. Moula-Ali Hyd. (state) TS. Pin 500040',
         branchAddress: 'BRANCH ADDRESS : 32-104/A/1.Near Bypass Road. Ramanchandragudem. Miryalaguda. TG.Pin code 508207',
-        email: 'Gmail;ssvengworks111@gmail.com',
+        email: 'Gmail: ssvengworks111@gmail.com',
         phone: 'Ph: 8247032775, 7893647135',
         gst: '36GKYPS9767L1ZG',
         iec: 'GKYPS9767L',
@@ -404,28 +412,8 @@ function embedBundledSignature() {
 
 /* ---------- format checks (2026-11-21) ----------
    Soft: a field that cannot be right turns red and Save asks once. Nothing is blocked —
-   an old customer's odd number must still print. */
-const GSTIN_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-function gstinOk(v) {
-  const g = String(v || '').replace(/\s+/g, '').toUpperCase();
-  if (!/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(g)) return false;
-  let sum = 0;
-  for (let i = 0; i < 14; i++) {
-    const p = GSTIN_CHARS.indexOf(g[i]) * (i % 2 ? 2 : 1);
-    sum += Math.floor(p / 36) + (p % 36);
-  }
-  return GSTIN_CHARS[(36 - (sum % 36)) % 36] === g[14];
-}
-function phoneOk(v) {
-  const parts = String(v || '').split(/[,;\/]| {2,}/).map((x) => x.replace(/\D/g, '')).filter(Boolean);
-  if (!parts.length) return false;
-  return parts.every((d) => {
-    const n = d.replace(/^(91|0)(?=\d{10}$)/, '');
-    return /^[6-9]\d{9}$/.test(n) || /^0\d{9,11}$/.test(d);     /* mobile, or a landline with its STD code */
-  });
-}
-const pinOk = (v) => /^[1-9]\d{5}$/.test(String(v || '').replace(/\s+/g, ''));
-const ewayOk = (v) => /^\d{12}$/.test(String(v || '').replace(/\s+/g, ''));
+   an old customer's odd number must still print.
+   Pure format predicates live in assets/doc-utils.js. */
 const FIELD_CHECKS = {
   c_gstin: ['gstin', 'GSTIN'], sh_gstin: ['gstin', 'Shipping GSTIN'], cd_gstin: ['gstin', 'GSTIN'],
   c_phone: ['phone', 'Cell'], sh_phone: ['phone', 'Shipping cell'], cd_phone: ['phone', 'Cell'],
@@ -1182,21 +1170,7 @@ function amountInWords(v) {
    5. Totals — the single source of truth for every figure
    --------------------------------------------------------- */
 /* A rate expression such as "01 x 1,800 x 40" is how the historical letterhead
-   quotations price a line: count x rate x length. It is a value in its own right — the
-   customer reads the working, not just the answer — so it is stored verbatim and the
-   amount is derived from it. Returns null when the text holds no usable numbers, so a
-   half-typed expression does not silently zero the line.  */
-function parseRateExpr(expr) {
-  const s = String(expr == null ? '' : expr).trim();
-  if (!s) return null;
-  const parts = s.split(/[x×*]/i)
-    .map((p) => p.replace(/[^\d.]/g, ''))     // "1,800" -> "1800", "(4)" -> "4"
-    .filter((p) => p !== '')
-    .map(Number)
-    .filter((n) => isFinite(n));
-  if (!parts.length) return null;
-  return round2(parts.reduce((a, b) => a * b, 1));
-}
+/* Rate expressions are parsed by parseRateExpr() in assets/doc-utils.js. */
 
 function lineAmount(l) {
   if (l.sectionHeading) return 0;             // a heading row carries no money
@@ -1283,14 +1257,7 @@ function computeTotals(q) {
   return computed;
 }
 
-/** Blank rows are kept in the editor but left off the printed page. A row carrying
-    only an HSN code, with no description and nothing to charge, is not a line item.
-    A rate expression counts as something to charge: on layout C it is the price. */
-function printableLine(l) {
-  return String(l.description || '').trim() !== '' ||
-         num(l.unitPrice) !== 0 ||
-         parseRateExpr(l.rateExpr) != null;
-}
+/* printableLine() lives in assets/doc-utils.js. */
 
 /* ---------------------------------------------------------
    5b. Document templates
@@ -1591,6 +1558,7 @@ const VIEWS = ['home', 'editor', 'history', 'bills', 'money', 'items', 'customer
 
 function showView(name) {
   if (typeof acClose === 'function') acClose();
+  saveSoon.flush();
   document.body.classList.toggle('in-editor', name === 'editor');
   VIEWS.forEach((v) => { const el = $('view-' + v); if (el) el.hidden = (v !== name); });
   /* The editor and the archive import are reached from elsewhere, so neither has a slot in
@@ -2322,6 +2290,9 @@ const BILL_IDS = { c_name: 'name', c_address: 'address', c_pin: 'pin', c_state: 
 const SHIP_IDS = { sh_name: 'name', sh_address: 'address', sh_pin: 'pin', sh_state: 'state',
                    sh_phone: 'phone', sh_gstin: 'gstin' };
 
+/* hasAnyHsn, dedupe*, cleanAddressText, cleanPartyObject, and cleanCompanySettings
+   live in assets/doc-utils.js so node tests and UI share exact same rules. */
+
 /* ---------- template chooser and per-layout fields ----------
    Any element carrying data-layouts="A B" is shown only for those layouts. Keeping the
    rule in the markup means adding a field to one template is an HTML change, not a
@@ -2707,9 +2678,22 @@ function addItemLine(it) {
 
 function saveCurrentCustomer() {
   if (!Q.customer.name.trim()) { toast('Enter a customer name first', true); return; }
+  const clean = cleanPartyObject(Q.customer);
+  PARTY_FIELDS.forEach((f) => { Q.customer[f] = clean[f] || ''; });
+  Object.keys(BILL_IDS).forEach((id) => { if ($(id)) $(id).value = Q.customer[BILL_IDS[id]] || ''; });
+  if ($('c_address')) autoGrow($('c_address'), 68);
+  if (Q.shipSame) PARTY_FIELDS.forEach((f) => { Q.shipping[f] = Q.customer[f] || ''; });
+
   let existing = DB.customers.find((x) => x.id === Q.customerId);
+  if (!existing) {
+    const g = String(Q.customer.gstin || '').trim();
+    const n = acNorm(Q.customer.name);
+    existing = (g && DB.customers.find((x) => String(x.gstin || '').replace(/\s+/g, '').toUpperCase() === g)) ||
+               (n && DB.customers.find((x) => acNorm(x.name) === n)) || null;
+  }
   if (existing) {
     PARTY_FIELDS.forEach((f) => { existing[f] = Q.customer[f] || ''; });
+    Q.customerId = existing.id;
     toast('Customer updated');
   } else {
     existing = blankCustomer();
@@ -2723,6 +2707,7 @@ function saveCurrentCustomer() {
   save();
   refreshPickers();
   $('q_customerPicker').value = Q.customerId;
+  renderDocument();
 }
 
 /* ---------------------------------------------------------
@@ -2948,6 +2933,11 @@ function refresh(skipLineAmounts) {
   $('totalsPreview').innerHTML = rows.join('') +
     '<div class="tp-row grand"><span>Grand total</span><span>' + esc(money(t.grand)) + '</span></div>';
 
+  if ($('mebNet')) $('mebNet').textContent = 'Net ' + money(t.afterDiscount || t.netTotal);
+  if ($('mebGrand')) $('mebGrand').textContent = 'Total ' + money(t.grand);
+  if ($('mobileEditorBar')) $('mobileEditorBar').hidden = false;
+  renderEditorSanity();
+
   const pill = $('quoteStatusPill');
   const st = Q.status || 'draft';
   pill.textContent = st.charAt(0).toUpperCase() + st.slice(1);
@@ -2974,22 +2964,33 @@ function tpRow(k, v) {
   return '<div class="tp-row"><span>' + esc(k) + '</span><b>' + esc(v) + '</b></div>';
 }
 
+function renderEditorSanity() {
+  const box = $('editorSanity');
+  if (!box || !Q) return;
+  const warns = docSanityWarnings(Q, DB && DB.settings && DB.settings.company);
+  box.hidden = !warns.length;
+  box.innerHTML = warns.map((w) =>
+    '<div class="es-item" data-es="' + esc(w.code) + '"><span class="es-dot" aria-hidden="true">!</span><span>' + esc(w.text) + '</span></div>'
+  ).join('');
+}
+
 /* ---------------------------------------------------------
    11. THE PRINTED PAGE
        Edit this together with document.css to change the format.
    --------------------------------------------------------- */
 function partyBlock(label, p) {
+  const c = cleanPartyObject(p);
   const H = ['<div class="d-addr-label">' + esc(label) + '</div>'];
-  H.push('<div class="d-addr-name">' + esc(p.name || '') + '</div>');
+  H.push('<div class="d-addr-name">' + esc(c.name || '') + '</div>');
   const lines = [];
-  if (p.address) lines.push(p.address);
-  if (p.contact) lines.push('Contact : ' + p.contact);
-  if (p.pin)   lines.push('Pin : ' + p.pin);
-  if (p.state) lines.push('State : ' + p.state);
-  if (p.phone) lines.push('Cell : ' + p.phone);
-  if (p.email) lines.push(p.email);
+  if (c.address) lines.push(c.address);
+  if (c.contact) lines.push('Contact : ' + c.contact);
+  if (c.pin)   lines.push('Pin : ' + c.pin);
+  if (c.state) lines.push('State : ' + c.state);
+  if (c.phone) lines.push('Cell : ' + c.phone);
+  if (c.email) lines.push(c.email);
   H.push('<div class="d-addr-lines">' + esc(lines.join('\n')) +
-         (p.gstin ? '<span class="gst">GSTIN:' + esc(p.gstin) + '</span>' : '') + '</div>');
+         (c.gstin ? (lines.length ? '\n' : '') + '<span class="gst">GSTIN:' + esc(c.gstin) + '</span>' : '') + '</div>');
   return H.join('');
 }
 
@@ -3095,9 +3096,10 @@ function renderDocument() {
 function renderGridForm(H, opt) {
   const s = DB.settings, co = s.company, t = computeTotals(Q);
 
+  const anyHsn = hasAnyHsn(Q.lines);
   const anyDisc = Q.lines.some((l) => printableLine(l) && num(l.discountPct) !== 0);
-  const NCOLS = anyDisc ? 7 : 6;
-  const RIGHT = anyDisc ? 3 : 2;          // unit price + [disc] + amount
+  const NCOLS = 5 + (anyHsn ? 1 : 0) + (anyDisc ? 1 : 0);
+  const RIGHT = (anyHsn ? 2 : 1) + (anyDisc ? 1 : 0); // [Unit price if anyHsn] + [Disc] + Amount
 
   const pageTitle = (opt && opt.docTitle) || Q.docType || s.docTitle;
   docHead(H);
@@ -3134,9 +3136,9 @@ function renderGridForm(H, opt) {
 
   /* ---- FROM box ---- */
   const contact = [];
-  if (co.contactPerson) contact.push('Contact person; ' + co.contactPerson);
-  if (co.contactMobile) contact.push('Mobile; ' + co.contactMobile);
-  if (co.contactEmail)  contact.push('email;' + co.contactEmail);
+  if (co.contactPerson) contact.push('Contact person: ' + co.contactPerson);
+  if (co.contactMobile) contact.push('Mobile: ' + co.contactMobile);
+  if (co.contactEmail)  contact.push('Email: ' + co.contactEmail);
 
   H.push('<tr><td class="d-spacer"></td>');
   H.push('<td><div class="d-from-label">FROM:</div>' +
@@ -3145,16 +3147,16 @@ function renderGridForm(H, opt) {
   H.push('</tr></tbody></table>');
 
   /* ---- items ---- */
-  // Same colgroup for the item table and the totals table below it, so their column
-  // edges line up exactly (table-layout:fixed gives the flexible Description column
-  // the same remaining width in both).
-  const COLS = '<colgroup><col class="w-sl"><col><col class="w-hsn"><col class="w-qty">' +
-               '<col class="w-price">' + (anyDisc ? '<col class="w-disc">' : '') +
+  // Same colgroup for the item rows and the totals tail below it, so every column edge lines up.
+  const COLS = '<colgroup><col class="w-sl"><col>' + (anyHsn ? '<col class="w-hsn">' : '') +
+               '<col class="w-qty"><col class="w-price">' + (anyDisc ? '<col class="w-disc">' : '') +
                '<col class="w-amt"></colgroup>';
 
-  H.push('<table class="d-items">' + COLS);
+  H.push('<table class="d-items' + (anyHsn ? '' : ' no-hsn') + '">' + COLS);
   H.push('<thead><tr>');
-  H.push('<th>Sl.No.</th><th class="desc">Description of  work</th><th>HSN/SAC</th><th>Quantity</th>');
+  H.push('<th>Sl.No.</th><th class="desc">Description of work</th>');
+  if (anyHsn) H.push('<th>HSN/SAC</th>');
+  H.push('<th>Quantity</th>');
   H.push('<th>Unit price<br>(' + esc(s.currencyCode) + ')</th>');
   if (anyDisc) H.push('<th>Disc.</th>');
   H.push('<th>Amount<br>(' + esc(s.currencyCode) + ')</th>');
@@ -3176,7 +3178,7 @@ function renderGridForm(H, opt) {
     H.push('<tr>');
     H.push('<td class="sl">' + (i + 1) + '</td>');
     H.push('<td class="desc' + (d.length > 42 || d.indexOf('\n') >= 0 ? ' long' : '') + '">' + esc(d) + '</td>');
-    H.push('<td class="num">' + esc(l.hsn || '') + '</td>');
+    if (anyHsn) H.push('<td class="num">' + esc(l.hsn || '') + '</td>');
     H.push('<td class="qty">' + esc(fmtQty(l.qty) + (l.unit ? ' ' + l.unit : '')) + '</td>');
     H.push('<td class="num">' + esc(fmtPrice(l.unitPrice)) + '</td>');
     if (anyDisc) H.push('<td class="num">' + (num(l.discountPct) ? esc(fmtNum(l.discountPct, 2)) + '%' : '') + '</td>');
@@ -3227,7 +3229,7 @@ function renderGridForm(H, opt) {
   /* ---- words + grand total ---- */
   H.push('<tr><td></td><td>');
   if (s.showAmountWords) {
-    H.push('<div class="d-words-label">Amount of chargeable (in words)</div>' +
+    H.push('<div class="d-words-label">Amount Chargeable (in words)</div>' +
            '<div class="d-words">' + esc(amountInWords(t.grand)) + '</div>');
   }
   H.push('</td>');
@@ -3285,6 +3287,8 @@ function renderLayoutCN(H) {
 function renderLayoutC(H) {
   const s = DB.settings, t = computeTotals(Q);
   const isQuot = !Q.docType || /QUOTATION/i.test(Q.docType);
+  const anyHsn = hasAnyHsn(Q.lines);
+  const NCOLS = anyHsn ? 6 : 5;
 
   docHead(H, { proprietor: true, boiler: isQuot });
 
@@ -3294,7 +3298,7 @@ function renderLayoutC(H) {
   H.push('<table class="d-cletter"><tbody><tr>');
   H.push('<td class="d-cto">');
   H.push('<div class="d-cto-label">TO:</div>');
-  const c = Q.customer;
+  const c = cleanPartyObject(Q.customer);
   H.push('<div class="d-cto-name">' + esc(c.name || '') + '</div>');
   const addr = [];
   if (c.gstin)   addr.push('GST IN.No.: ' + c.gstin);
@@ -3321,20 +3325,20 @@ function renderLayoutC(H) {
     H.push('<div class="d-cproject">' + esc(Q.projectTitle) + '</div>');
   }
 
-  /* ---- item table with separate columns: S.NO, DESCRIPTION OF WORK, HSN/SAC CODE, QUANTITY, RATE, AMOUNT ---- */
+  /* ---- item table with separate columns: S.NO, DESCRIPTION OF WORK, [HSN/SAC CODE], QUANTITY, RATE, AMOUNT ---- */
   const COLS = '<colgroup>' +
     '<col class="w-csl">' +
     '<col>' +
-    '<col class="w-chsn">' +
+    (anyHsn ? '<col class="w-chsn">' : '') +
     '<col class="w-cqty">' +
     '<col class="w-crate">' +
     '<col class="w-camt">' +
   '</colgroup>';
-  H.push('<table class="d-items d-citems">' + COLS);
+  H.push('<table class="d-items d-citems' + (anyHsn ? '' : ' no-hsn') + '">' + COLS);
   H.push('<thead><tr>');
   H.push('<th>S.NO</th>');
   H.push('<th class="desc">' + esc(Q.descHeading || s.descHeadingC || 'DESCRIPTION OF WORK') + '</th>');
-  H.push('<th>HSN/SAC<br>CODE</th>');
+  if (anyHsn) H.push('<th>HSN/SAC<br>CODE</th>');
   H.push('<th>QUANTITY</th>');
   H.push('<th>UNIT RATE<br>(' + esc(s.currencyCode) + ')</th>');
   H.push('<th>TOTAL AMOUNT<br>(' + esc(s.currencyCode) + ')</th>');
@@ -3342,12 +3346,12 @@ function renderLayoutC(H) {
 
   const shown = shownLines();
   if (!shown.length) {
-    H.push('<tr><td colspan="6" class="blank" style="text-align:center">Add items to see them here</td></tr>');
+    H.push('<tr><td colspan="' + NCOLS + '" class="blank" style="text-align:center">Add items to see them here</td></tr>');
   }
   let sl = 0;
   shown.forEach((l) => {
     if (l.sectionHeading) {
-      H.push('<tr class="d-section"><td colspan="6">' + esc(l.description) + '</td></tr>');
+      H.push('<tr class="d-section"><td colspan="' + NCOLS + '">' + esc(l.description) + '</td></tr>');
       return;
     }
     const rateCell = String(l.rateExpr || '').trim() || fmtPrice(l.unitPrice);
@@ -3355,7 +3359,7 @@ function renderLayoutC(H) {
     H.push('<tr>');
     H.push('<td class="sl">' + String(++sl).padStart(2, '0') + '</td>');
     H.push('<td class="desc' + (d.length > 42 || d.indexOf('\n') >= 0 ? ' long' : '') + '">' + esc(d) + '</td>');
-    H.push('<td class="num hsn">' + esc(l.hsn || '') + '</td>');
+    if (anyHsn) H.push('<td class="num hsn">' + esc(l.hsn || '') + '</td>');
     H.push('<td class="num qty">' + (l.qty != null && l.qty !== '' ? esc(fmtQty(l.qty)) : '') + '</td>');
     H.push('<td class="num rateexpr">' + esc(rateCell) + '</td>');
     H.push('<td class="num">' + esc(fmtAmount(lineAmount(l))) + '</td>');
@@ -3364,7 +3368,7 @@ function renderLayoutC(H) {
 
   /* ---- totals and closing information, in the SAME continuous table ---- */
   const totRow = (label, value, cls) =>
-    H.push('<tr><td colspan="4" class="d-ctot-label ' + (cls || '') + '">' + esc(label) + '</td>' +
+    H.push('<tr><td colspan="' + (NCOLS - 2) + '" class="d-ctot-label ' + (cls || '') + '">' + esc(label) + '</td>' +
            '<td></td><td class="num d-ctot-amt ' + (cls || '') + '">' + esc(value) + '</td></tr>');
 
   totRow('TOTAL', fmtAmount(t.netTotal));
@@ -3373,20 +3377,20 @@ function renderLayoutC(H) {
   if (t.taxRows.length || t.discount) totRow('GRAND TOTAL', fmtAmount(t.grand), 'grand');
 
   if (s.showAmountWords) {
-    H.push('<tr><td colspan="6">' +
-           '<div class="d-words-label">Amount of chargeable (in words)</div>' +
+    H.push('<tr><td colspan="' + NCOLS + '">' +
+           '<div class="d-words-label">Amount Chargeable (in words)</div>' +
            '<div class="d-words">' + esc(amountInWords(t.grand)) + '</div></td></tr>');
   }
   if (Q.notes) {
-    H.push('<tr><td colspan="6"><div class="d-block-label">Notes:</div>' +
+    H.push('<tr><td colspan="' + NCOLS + '"><div class="d-block-label">Notes:</div>' +
            '<div class="d-block-body">' + esc(Q.notes) + '</div></td></tr>');
   }
   if (Q.terms) {
-    H.push('<tr><td colspan="6"><div class="d-block-label">Terms &amp; Conditions:</div>' +
+    H.push('<tr><td colspan="' + NCOLS + '"><div class="d-block-label">Terms &amp; Conditions:</div>' +
            '<div class="d-block-body">' + esc(Q.terms) + '</div></td></tr>');
   }
   if (s.showBank) {
-    H.push('<tr><td colspan="6"><div class="d-block-label">Payment details:</div>' +
+    H.push('<tr><td colspan="' + NCOLS + '"><div class="d-block-label">Payment details:</div>' +
            bankLines() + '</td></tr>');
   }
   H.push('</tbody></table>');
@@ -3401,6 +3405,8 @@ function renderLayoutC(H) {
    shown as its own numbered row rather than as a tax block. */
 function renderLayoutC2(H) {
   const s = DB.settings, t = computeTotals(Q);
+  const anyHsn = hasAnyHsn(Q.lines);
+  const NCOLS = anyHsn ? 4 : 3;
 
   docHead(H, { proprietor: true, iec: true });
 
@@ -3409,7 +3415,7 @@ function renderLayoutC2(H) {
   H.push('<table class="d-cletter"><tbody><tr>');
   H.push('<td class="d-cto">');
   H.push('<div class="d-cto-label">TO:</div>');
-  const c = Q.customer;
+  const c = cleanPartyObject(Q.customer);
   H.push('<div class="d-cto-name">' + esc(c.name || '') + '</div>');
   const addr = [];
   if (c.gstin)   addr.push('GST IN.: ' + c.gstin);
@@ -3428,26 +3434,27 @@ function renderLayoutC2(H) {
   }
   H.push('</td></tr></tbody></table>');
 
-  const COLS = '<colgroup><col class="w-csl"><col><col class="w-chsn"><col class="w-camt"></colgroup>';
-  H.push('<table class="d-items d-citems d-c2items">' + COLS);
+  const COLS = '<colgroup><col class="w-csl"><col>' + (anyHsn ? '<col class="w-chsn">' : '') + '<col class="w-camt"></colgroup>';
+  H.push('<table class="d-items d-citems d-c2items' + (anyHsn ? '' : ' no-hsn') + '">' + COLS);
   H.push('<thead><tr><th>S.NO</th>');
   H.push('<th class="desc">' + esc(Q.projectTitle || 'DESCRIPTION') + '</th>');
-  H.push('<th>HSN CODE</th><th>AMOUNT(' + esc(s.currencyCode) + ')</th></tr></thead><tbody>');
+  if (anyHsn) H.push('<th>HSN CODE</th>');
+  H.push('<th>AMOUNT(' + esc(s.currencyCode) + ')</th></tr></thead><tbody>');
 
   const shown = shownLines();
   let sl = 0;
   if (!shown.length) {
-    H.push('<tr><td colspan="4" class="blank" style="text-align:center">Add items to see them here</td></tr>');
+    H.push('<tr><td colspan="' + NCOLS + '" class="blank" style="text-align:center">Add items to see them here</td></tr>');
   }
   shown.forEach((l) => {
     if (l.sectionHeading) {
-      H.push('<tr class="d-section"><td colspan="4">' + esc(l.description) + '</td></tr>');
+      H.push('<tr class="d-section"><td colspan="' + NCOLS + '">' + esc(l.description) + '</td></tr>');
       return;
     }
     H.push('<tr>');
     H.push('<td class="sl">' + (++sl) + '.</td>');
     H.push('<td class="desc long">' + esc(String(l.description || '')) + '</td>');
-    H.push('<td class="num">' + esc(l.hsn || '') + '</td>');
+    if (anyHsn) H.push('<td class="num">' + esc(l.hsn || '') + '</td>');
     H.push('<td class="num">' + esc(fmtAmount(lineAmount(l))) + '</td>');
     H.push('</tr>');
   });
@@ -3455,7 +3462,7 @@ function renderLayoutC2(H) {
   /* the summary rows continue the same numbering, as in the archive documents */
   const sumRow = (label, value, cls) =>
     H.push('<tr class="d-c2sum ' + (cls || '') + '"><td class="sl">' + (++sl) + '.</td>' +
-           '<td class="desc">' + esc(label) + '</td><td></td>' +
+           '<td class="desc">' + esc(label) + '</td>' + (anyHsn ? '<td></td>' : '') +
            '<td class="num">' + esc(value) + '</td></tr>');
 
   sumRow('GROSS NET', fmtAmount(t.afterDiscount));
@@ -3463,15 +3470,15 @@ function renderLayoutC2(H) {
   sumRow('TOTAL AMOUNT', fmtAmount(t.grand), 'grand');
   H.push('</tbody><tbody class="d-tail">');
   if (Q.scopeNote) {
-    H.push('<tr><td colspan="4"><div class="d-block-label">NOTE:</div>' +
+    H.push('<tr><td colspan="' + NCOLS + '"><div class="d-block-label">NOTE:</div>' +
            '<div class="d-block-body">' + esc(Q.scopeNote) + '</div></td></tr>');
   }
   if (Q.terms) {
-    H.push('<tr><td colspan="4"><div class="d-block-label">Terms &amp; Conditions:</div>' +
+    H.push('<tr><td colspan="' + NCOLS + '"><div class="d-block-label">Terms &amp; Conditions:</div>' +
            '<div class="d-block-body">' + esc(Q.terms) + '</div></td></tr>');
   }
   if (s.showBank) {
-    H.push('<tr><td colspan="4"><div class="d-block-label">BANK ACCOUNT DETAILS ;</div>' +
+    H.push('<tr><td colspan="' + NCOLS + '"><div class="d-block-label">BANK ACCOUNT DETAILS:</div>' +
            bankLines() + '</td></tr>');
   }
   H.push('</tbody></table>');
@@ -3505,20 +3512,77 @@ function mmToPx() {
   return MM_PX;
 }
 
+function computePdfPagination(sheet, pageH) {
+  const sr = sheet.getBoundingClientRect();
+  const scale = (sr.width && sheet.offsetWidth) ? (sr.width / sheet.offsetWidth) : 1;
+  const top = sr.top;
+  const cs = getComputedStyle(sheet);
+  const padT = parseFloat(cs.paddingTop) || 0;
+  const padB = parseFloat(cs.paddingBottom) || 0;
+  const breaks = [...sheet.querySelectorAll('tr, :scope > *, .d-items, .d-citems, .d-c2items, table')]
+    .filter((el) => {
+      if (el.tagName === 'TR' && el.closest('tbody.d-tail')) {
+        const rows = [...el.parentElement.children];
+        const first = rows[0];
+        const rSpan = first && first.firstElementChild ? (+first.firstElementChild.getAttribute('rowspan') || 1) : 1;
+        return rows.indexOf(el) >= rSpan - 1;
+      }
+      return true;
+    })
+    .map((el) => (el.getBoundingClientRect().bottom - top) / scale)
+    .filter((y) => y > 0)
+    .sort((a, b) => a - b);
+
+  const heads = [...sheet.querySelectorAll('table.d-items thead, table.d-citems thead, table.d-c2items thead')].map((th) => {
+    const r = th.getBoundingClientRect();
+    const tbl = th.closest('table');
+    const mainBody = tbl && tbl.querySelector('tbody:not(.d-tail)');
+    const endRect = (mainBody || tbl || th).getBoundingClientRect();
+    return {
+      th: th,
+      hTop: (r.top - top) / scale,
+      hBot: (r.bottom - top) / scale,
+      hPx: Math.max(0, (r.bottom - r.top) / scale),
+      itemsEndY: (endRect.bottom - top) / scale,
+      left: (r.left - sr.left) / scale,
+      right: (r.right - sr.left) / scale
+    };
+  }).filter((h) => h.hPx > 1);
+
+  const total = Math.max(sheet.scrollHeight, sheet.offsetHeight) - padB;
+  const pages = [];
+  let start = 0;
+  let guard = 0;
+  while (total - start > (pages.length === 0 ? padT + pageH : pageH) + 1.5 && guard++ < 40) {
+    const rep = pages.length > 0 ? heads.find((h) => start >= h.hBot - 1 && start < h.itemsEndY - 4) : null;
+    const avail = pages.length === 0 ? (padT + pageH) : Math.max(40, pageH - (rep ? rep.hPx : 0));
+    const fit = breaks.filter((y) => y > start + 24 && y <= start + avail);
+    const next = fit.length ? fit[fit.length - 1] : Math.min(total, start + avail);
+    pages.push({ y0: start, y1: next, rep: rep || null });
+    if (next <= start) break;
+    start = next;
+  }
+  if (total - start > 1 || !pages.length) {
+    const rep = pages.length > 0 ? heads.find((h) => start >= h.hBot - 1 && start < h.itemsEndY - 4) : null;
+    pages.push({ y0: start, y1: total, rep: rep || null });
+  }
+  return { pages: pages, breaks: breaks, heads: heads, sr: sr, top: top, scale: scale };
+}
+
 function updatePageGuides() {
   const holder = $('paperShadow'), sheet = $('sheet');
   if (!holder || !sheet) return;
 
   $$('.page-guide', holder).forEach((g) => g.remove());
 
-  const pageH = 297 * mmToPx();
-  const h = sheet.offsetHeight || 0;
-  const pages = Math.max(1, Math.ceil((h - 2) / pageH));
+  const pageH = 283 * mmToPx();
+  const plan = computePdfPagination(sheet, pageH);
+  const pages = Math.max(1, plan.pages.length);
 
   for (let i = 1; i < pages; i++) {
     const g = document.createElement('div');
     g.className = 'page-guide';
-    g.style.top = (i * pageH) + 'px';
+    g.style.top = plan.pages[i].y0 + 'px';
     g.innerHTML = '<span>page ' + (i + 1) + ' starts here</span>';
     holder.appendChild(g);
   }
@@ -4726,21 +4790,54 @@ function bindSeries() {
   });
 }
 
+let coSavedTimer = 0;
+function flashCompanySaved(kind) {
+  const pill = $(kind === 'from' ? 'fromSavePill' : 'coSavePill');
+  const other = $(kind === 'from' ? 'coSavePill' : 'fromSavePill');
+  [pill, other].forEach((el) => {
+    if (!el) return;
+    el.textContent = 'Saved';
+    el.hidden = false;
+  });
+  clearTimeout(coSavedTimer);
+  coSavedTimer = setTimeout(() => {
+    if ($('coSavePill')) $('coSavePill').hidden = true;
+    if ($('fromSavePill')) $('fromSavePill').hidden = true;
+  }, 2400);
+}
+
 function bindSettings() {
+  const isCoField = (id) => /^s_(?:brandLines|co|from|contact)/.test(id);
+  const syncCompanyFieldsToDom = () => {
+    Object.keys(SET_MAP).forEach((k) => {
+      if (!isCoField(k) || !$(k)) return;
+      const v = getSet(SET_MAP[k]);
+      if ($(k).value !== String(v == null ? '' : v)) $(k).value = v == null ? '' : v;
+    });
+  };
   Object.keys(SET_MAP).forEach((id) => {
     const el = $(id);
     if (!el) return;
     const path = SET_MAP[id], kind = path[2];
-    el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => {
+    const applyVal = (flushNow) => {
       let v = el.type === 'checkbox' ? el.checked : el.value;
       if (kind === 'num') v = num(v);
       setSet(path, v);
+      if (flushNow && isCoField(id)) {
+        if (cleanCompanySettings(DB.settings)) syncCompanyFieldsToDom();
+        flashCompanySaved(/^s_(?:from|contact)/.test(id) ? 'from' : 'co');
+      }
       touchSettings();
-      saveSoon();
+      if (flushNow) save(); else saveSoon();
       renderDocSoon();
       if (id === 's_currency' || id === 's_grouping') { refreshPickers(); refresh(); }
       if (id === 's_useBoilerOnQuotation') renderImgPreview('logoPreview', activeLogoUrl(), 'No logo');
-    });
+    };
+    el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => applyVal(el.type === 'checkbox'));
+    if (el.type !== 'checkbox') {
+      el.addEventListener('change', () => applyVal(true));
+      el.addEventListener('blur', () => applyVal(true));
+    }
   });
 
   bindSeries();
@@ -5041,6 +5138,7 @@ function saveBackupOnPhone(P, name, json) {
 
 /** @param name optional file name — the merge uses it to mark its pre-merge backup. */
 function exportBackup(name) {
+  saveSoon.flush();
   markBackedUp();
   name = typeof name === 'string' && name ? name : 'ssv-backup-' + todayISO() + '.json';
   const json = JSON.stringify(backupPayload(), null, 2);
@@ -5230,6 +5328,7 @@ function cloudBackupSoon() {
 }
 
 function cloudBackupNow(force) {
+  saveSoon.flush();
   if (!cloudReady()) return Promise.resolve(false);
   /* never send an empty database: a new device signing in would replace the real copy as "latest" */
   if (localIsEmpty()) return Promise.resolve(false);
@@ -6972,18 +7071,7 @@ function renderImport() {
    price box empty rather than filling in 0.
    --------------------------------------------------------- */
 
-/* The searchable form of a string. Identical rules to itemKey()'s description half, so
-   what the index holds and what a query becomes always agree. */
-function acNorm(s) {
-  return String(s == null ? '' : s).toUpperCase()
-    .replace(/[”“"']/g, '"')
-    .replace(/½/g, ' 1/2').replace(/¼/g, ' 1/4').replace(/¾/g, ' 3/4')
-    .replace(/⅓/g, ' 1/3').replace(/⅔/g, ' 2/3').replace(/⅛/g, ' 1/8')
-    .replace(/\s*-\s*/g, ' ')
-    .replace(/[^A-Z0-9"\/. ]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
+/* The searchable form of a string (acNorm) lives in assets/doc-utils.js. */
 
 /* Where each word starts, so "plate" can match the second word of "HR PLATE" without a
    full substring scan deciding that is as good as matching the first. */
@@ -7741,18 +7829,7 @@ function openRateHistory(btn, line) {
   }
 }
 
-/* Indian GST state codes (first two digits of a valid 15-char GSTIN) */
-const GST_STATE_NAMES = {
-  '01': 'Jammu & Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh', '05': 'Uttarakhand',
-  '06': 'Haryana', '07': 'Delhi', '08': 'Rajasthan', '09': 'Uttar Pradesh', '10': 'Bihar',
-  '11': 'Sikkim', '12': 'Arunachal Pradesh', '13': 'Nagaland', '14': 'Manipur', '15': 'Mizoram',
-  '16': 'Tripura', '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal', '20': 'Jharkhand',
-  '21': 'Odisha', '22': 'Chhattisgarh', '23': 'Madhya Pradesh', '24': 'Gujarat', '26': 'Dadra & Nagar Haveli and Daman & Diu',
-  '27': 'Maharashtra', '29': 'Karnataka', '30': 'Goa', '31': 'Lakshadweep', '32': 'Kerala',
-  '33': 'Tamil Nadu', '34': 'Puducherry', '35': 'Andaman & Nicobar Islands', '36': 'Telangana',
-  '37': 'Andhra Pradesh', '38': 'Ladakh'
-};
-const stateFromGstin = (gstin) => GST_STATE_NAMES[String(gstin || '').trim().slice(0, 2)] || '';
+/* Indian GST state codes (GST_STATE_NAMES, stateFromGstin) live in assets/doc-utils.js. */
 
 /* ---------- learning ----------
    Run when a document is saved, so a half-typed line never teaches the price list
@@ -7830,7 +7907,9 @@ function learnFromDocument(q, opts) {
     touched = true;
   });
 
-  if (q.customer && q.customer.gstin && !q.customer.state) {
+  if (q.customer && !q.imported) {
+    q.customer = cleanPartyObject(q.customer);
+  } else if (q.customer && q.customer.gstin && !q.customer.state) {
     const st = stateFromGstin(q.customer.gstin);
     if (st) q.customer.state = st;
   }
@@ -10007,34 +10086,13 @@ function parsePartyLines(rawLines, guards) {
   return out;
 }
 
-function parseDocQtyAndUnit(raw) {
-  const s = String(raw || '').trim();
-  if (!s) return { qty: 1, unit: '' };
-  const m = s.match(/^(\d+(?:,\d+)*(?:\.\d+)?)\s*([A-Za-z.\-\/%]+)?$/);
-  if (m) return { qty: parseFloat(m[1].replace(/,/g, '')) || 1, unit: (m[2] || '').trim() };
-  const n = parseFloat(s.replace(/,/g, ''));
-  return { qty: isFinite(n) && n > 0 ? n : 1, unit: '' };
-}
-
-function parseDocRateCell(raw, qty) {
-  const s = String(raw || '').trim();
-  if (!s) return { unitPrice: 0, rateExpr: '' };
-  if (/^\d+(?:\.\d+)?\s*[x×*]\s*[\d,]+/i.test(s)) {
-    const nums = s.split(/\s*[x×*]\s*/i).map((x) => parseFloat(x.replace(/,/g, '')));
-    if (nums.length >= 2 && nums.every((v) => isFinite(v) && v >= 0)) {
-      const prod = nums.reduce((a, b) => a * b, 1);
-      return { unitPrice: qty ? Math.round((prod / qty) * 100) / 100 : prod, rateExpr: s };
-    }
-  }
-  const n = parseFloat(s.replace(/,/g, '').replace(/[^\d.\-]/g, ''));
-  return { unitPrice: isFinite(n) ? n : 0, rateExpr: '' };
-}
+/* parseDocQtyAndUnit() and parseDocRateCell() live in assets/doc-utils.js. */
 
 function extractLinesFromDocTables(tables) {
   const out = [];
   if (!Array.isArray(tables)) return out;
   const HEAD_RE = /description|particulars|item/i;
-  const SKIP_ROW = /^(?:net\s*total|gross\s*net|total\s*incl|grand\s*total|total\s*amount|total\b|cgst|sgst|igst|less\s*discount|amount\s*of\s*chargeable|notes?:|terms\s*&|payment\s*details|bank\s*account|add\s*items)/i;
+  const SKIP_ROW = /^(?:net\s*total|gross\s*net|total\s*incl|grand\s*total|total\s*amount|total\b|cgst|sgst|igst|less\s*discount|amount\s*(?:of\s*)?chargeable|notes?:|terms\s*&|payment\s*details|bank\s*account|add\s*items)/i;
 
   for (const tbl of tables) {
     let hdrIdx = -1;
@@ -10059,8 +10117,8 @@ function extractLinesFromDocTables(tables) {
       const row = tbl[r];
       const joined = row.map((c) => c.text).join(' ').trim();
       if (!joined) continue;
-      if (SKIP_ROW.test(joined) || /\b(?:net\s*total|gross\s*net|amount\s*of\s*chargeable|grand\s*total|total\s*incl\.?\s*taxes)\b/i.test(joined)) {
-        if (/net\s*total|gross\s*net|cgst|sgst|igst|grand\s*total|total\b|amount\s*of\s*chargeable/i.test(joined)) break;
+      if (SKIP_ROW.test(joined) || /\b(?:net\s*total|gross\s*net|amount\s*(?:of\s*)?chargeable|grand\s*total|total\s*incl\.?\s*taxes)\b/i.test(joined)) {
+        if (/net\s*total|gross\s*net|cgst|sgst|igst|grand\s*total|total\b|amount\s*(?:of\s*)?chargeable/i.test(joined)) break;
         continue;
       }
       const firstCell = row[0] || {};
@@ -10099,7 +10157,7 @@ function extractLinesFromDocText(text) {
   const lines = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
   const start = lines.findIndex((l) => /(?:s\.?\s*no|sl\.?\s*no|description|particulars)/i.test(l) && /(?:amount|rate|price|qty|hsn)/i.test(l));
   const slice = start >= 0 ? lines.slice(start + 1) : lines;
-  const STOP = /^(?:net\s*total|gross\s*net|total\s*incl|grand\s*total|cgst|sgst|igst|amount\s*of\s*chargeable|terms\s*&|payment\s*details|bank\s*account)/i;
+  const STOP = /^(?:net\s*total|gross\s*net|total\s*incl|grand\s*total|cgst|sgst|igst|amount\s*(?:of\s*)?chargeable|terms\s*&|payment\s*details|bank\s*account)/i;
   const out = [];
   for (const ln of slice) {
     if (STOP.test(ln)) break;
@@ -10119,7 +10177,8 @@ function extractLinesFromDocText(text) {
       desc = rest[0] || desc;
       const tail = rest.slice(1);
       const nums = tail.map((t) => ({ raw: t, num: parseFloat(t.replace(/,/g, '')) }));
-      const hsnIdx = nums.findIndex((x, idx) => idx === 0 && /^\d{4,8}$/.test(x.raw));
+      const hdrHasHsn = start >= 0 && /hsn|sac/i.test(lines[start]);
+      const hsnIdx = nums.findIndex((x, idx) => idx === 0 && /^\d{4,8}$/.test(x.raw) && (hdrHasHsn || nums.length >= 4 || x.raw.length >= 6));
       if (hsnIdx >= 0) hsn = nums.splice(hsnIdx, 1)[0].raw;
       if (nums.length >= 3) {
         const q = parseDocQtyAndUnit(nums[0].raw); qty = q.qty; unit = q.unit;
@@ -10447,6 +10506,23 @@ function openUploadedInEditor() {
   toast('Loaded in Editor — press Save to record document and new customer/products');
 }
 
+async function extractDocumentFromFile(f, onProgress) {
+  const low = String((f && f.name) || '').toLowerCase();
+  const isDocx = /\.docx$/i.test(low) || /wordprocessingml/i.test(f.type);
+  const isTxt = /\.(txt|csv)$/i.test(low) || /^text\//.test(f.type);
+  const isPdfImg = /\.pdf$/i.test(low) || /pdf$/i.test(f.type) || /^image\//.test(f.type) || /\.(png|jpe?g|webp)$/i.test(low);
+  if (!isDocx && !isTxt && !isPdfImg) throw new Error('Supported files: .docx, .pdf, photos, .txt, or .json');
+  if (isPdfImg && !readersAvailable()) {
+    throw new Error('Reading PDFs or photos needs the website or PC app (.docx and .txt work anywhere).');
+  }
+  let extracted;
+  if (isDocx) extracted = await readDocxStructured(f);
+  else if (isTxt) extracted = { text: await f.text(), tables: [], method: 'Text file' };
+  else extracted = await readBillFile(f, onProgress);
+  const doc = parseUploadedDocument({ text: extracted.text, tables: extracted.tables || [], fileName: f.name });
+  return { text: extracted.text || '', tables: extracted.tables || [], method: extracted.method || '', doc: doc };
+}
+
 async function startDocUploadFiles(files) {
   const list = Array.from(files || []);
   if (!list.length) return;
@@ -10480,14 +10556,12 @@ async function startDocUploadFiles(files) {
     DOCQ.push(it);
     renderDocUploadModal();
     try {
-      const extracted = isDocx
-        ? await readDocxStructured(f)
-        : await readBillFile(f, (step, p) => {
-            it.step = step; it.p = p || 0;
-            if (DOCQ[0] === it) renderDocUploadModal();
-          });
-      it.method = extracted.method;
-      it.doc = parseUploadedDocument({ text: extracted.text, tables: extracted.tables || [], fileName: f.name });
+      const res = await extractDocumentFromFile(f, (step, p) => {
+        it.step = step; it.p = p || 0;
+        if (DOCQ[0] === it) renderDocUploadModal();
+      });
+      it.method = res.method;
+      it.doc = res.doc;
       it.status = 'ready';
     } catch (e) {
       it.status = 'ready';
@@ -11349,6 +11423,9 @@ function updateEditorExtras() {
   const mk = $('btnMakeInvoice'), py = $('btnPayments');
   if (!mk || !Q) return;
   const saved = !!(Q.committed && DB.quotes.some((x) => x.id === Q.id && x.committed));
+  if (saved) {
+    $$('[data-as-qid="' + Q.id + '"] [data-as-act="save"]').forEach((b) => { b.disabled = true; b.textContent = 'Saved ✓'; });
+  }
   const key = template(Q).key;
   mk.hidden = !(saved && (key === 'quotation' || key === 'proforma_invoice' || key === 'delivery_challan'));
   renderQuickItems();
@@ -11441,6 +11518,7 @@ function packCloudData(payload, json) {
 }
 
 function exportBackupGz() {
+  saveSoon.flush();
   if (mobile() || desktop() || !canGzip()) { exportBackup(); return; }
   const json = JSON.stringify(backupPayload());
   gzipText(json).then((gz) => {
@@ -11695,29 +11773,8 @@ function pdfFromPage(html, name) {
     return (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(async () => {
       const mm = mmToPx();
       const pageH = 283 * mm;                   /* 297 mm less the 7 mm top and bottom margins */
-      const sr = sheet.getBoundingClientRect();
-      const top = sr.top, sw = sr.width || 1, px2mm = 210 / sw;
-
-      const breaks = [...sheet.querySelectorAll('tr, :scope > *, .d-items, table')]
-        .filter((el) => {
-          if (el.tagName === 'TR' && el.closest('tbody.d-tail')) {
-            const rows = [...el.parentElement.children];
-            const first = rows[0];
-            const rSpan = first && first.firstElementChild ? (+first.firstElementChild.getAttribute('rowspan') || 1) : 1;
-            return rows.indexOf(el) >= rSpan - 1;
-          }
-          return true;
-        })
-        .map((el) => el.getBoundingClientRect().bottom - top).filter((y) => y > 0).sort((a, b) => a - b);
-
-      const total = sheet.scrollHeight;
-      const cuts = [0];
-      while (total - cuts[cuts.length - 1] > pageH + 1) {
-        const start = cuts[cuts.length - 1];
-        const fit = breaks.filter((y) => y > start + 40 && y <= start + pageH);
-        cuts.push(fit.length ? fit[fit.length - 1] : start + pageH);
-      }
-      cuts.push(total);
+      const plan = computePdfPagination(sheet, pageH);
+      const sr = plan.sr, top = plan.top, sw = sr.width || 1, px2mm = 210 / sw;
 
       // Preload actual inline images (logo + signature only)
       const imgEls = [...sheet.querySelectorAll('img')];
@@ -11765,66 +11822,88 @@ function pdfFromPage(html, name) {
           if (!safe.trim()) return;
           textRecords.push({
             text: safe, rect: vl, bold: bold, italic: italic, pt: pt, col: col, align: align,
-            midY: (vl.top + vl.bottom) / 2 - top
+            midY: (vl.top + vl.bottom) / 2 - top,
+            midX: (vl.left + vl.right) / 2 - sr.left
           });
         });
       }
 
-      const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
-      for (let p = 0; p < cuts.length - 1; p++) {
-        if (p > 0) pdf.addPage();
-        const y0 = cuts[p], y1 = cuts[p + 1];
-
-        // 1. Background fills (section rows, summary bands)
-        cellRecords.forEach((c) => {
+      const drawCells = (cells, clipT, clipB, shiftY, clipAware) => {
+        cells.forEach((c) => {
           if (!c.bg || c.bg.a < 0.05 || (c.bg.r > 252 && c.bg.g > 252 && c.bg.b > 252)) return;
           const eT = c.r.top - top, eB = c.r.bottom - top;
-          const cT = Math.max(eT, y0), cB = Math.min(eB, y1);
+          const cT = Math.max(eT, clipT), cB = Math.min(eB, clipB);
           if (cB <= cT + 0.5) return;
           pdf.setFillColor(c.bg.r, c.bg.g, c.bg.b);
-          pdf.rect((c.r.left - sr.left) * px2mm, 7 + (cT - y0) * px2mm, c.r.width * px2mm, (cB - cT) * px2mm, 'F');
+          pdf.rect((c.r.left - sr.left) * px2mm, 7 + (cT + shiftY) * px2mm, c.r.width * px2mm, (cB - cT) * px2mm, 'F');
         });
-
-        // 2. Vector cell borders
         pdf.setLineCap(2);
-        cellRecords.forEach((c) => {
+        cells.forEach((c) => {
           const hasB = c.bt + c.br + c.bb + c.bl > 0.1;
           if (!hasB) return;
           const eT = c.r.top - top, eB = c.r.bottom - top;
-          const cT = Math.max(eT, y0), cB = Math.min(eB, y1);
+          const cT = Math.max(eT, clipT), cB = Math.min(eB, clipB);
           if (cB <= cT + 0.5) return;
           const xL = (c.r.left - sr.left) * px2mm, xR = (c.r.right - sr.left) * px2mm;
-          const yT = 7 + (cT - y0) * px2mm, yB = 7 + (cB - y0) * px2mm;
+          const yT = 7 + (cT + shiftY) * px2mm, yB = 7 + (cB + shiftY) * px2mm;
           pdf.setDrawColor(c.bCol.r, c.bCol.g, c.bCol.b);
           const lw = Math.max(0.2, Math.min(0.45, Math.max(c.bt, c.br, c.bb, c.bl, 0.8) * px2mm));
           pdf.setLineWidth(lw);
-          if (c.bt > 0.1 || eT < y0) pdf.line(xL, yT, xR, yT);
-          if (c.bb > 0.1 || eB > y1) pdf.line(xL, yB, xR, yB);
+          if (c.bt > 0.1 || (clipAware && eT < clipT)) pdf.line(xL, yT, xR, yT);
+          if (c.bb > 0.1 || (clipAware && eB > clipB)) pdf.line(xL, yB, xR, yB);
           if (c.bl > 0.1) pdf.line(xL, yT, xL, yB);
           if (c.br > 0.1) pdf.line(xR, yT, xR, yB);
         });
+      };
 
-        // 3. Embedded logo & signature images only
-        imgRecords.forEach((im) => {
-          const mid = (im.r.top + im.r.bottom) / 2 - top;
-          if (mid < y0 || mid >= y1) return;
-          pdf.addImage(im.dataUrl, im.fmt, (im.r.left - sr.left) * px2mm, 7 + (im.r.top - top - y0) * px2mm,
-            im.r.width * px2mm, im.r.height * px2mm);
-        });
-
-        // 4. Crisp editable vector text
-        textRecords.forEach((t) => {
-          if (t.midY < y0 || t.midY >= y1) return;
+      const drawTexts = (texts, shiftY) => {
+        texts.forEach((t) => {
           const style = t.bold && t.italic ? 'bolditalic' : (t.bold ? 'bold' : (t.italic ? 'italic' : 'normal'));
           pdf.setFont('times', style);
           pdf.setFontSize(t.pt);
           pdf.setTextColor(t.col.r, t.col.g, t.col.b);
-          const yMm = 7 + (t.rect.bottom - top - y0) * px2mm - (t.rect.height * px2mm) * 0.22;
+          const yMm = 7 + (t.rect.bottom - top + shiftY) * px2mm - (t.rect.height * px2mm) * 0.22;
           const xMm = t.align === 'center'
             ? ((t.rect.left + t.rect.right) / 2 - sr.left) * px2mm
             : (t.align === 'right' ? (t.rect.right - sr.left) * px2mm : (t.rect.left - sr.left) * px2mm);
           pdf.text(t.text, xMm, yMm, { align: t.align, baseline: 'alphabetic' });
         });
+      };
+
+      const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
+      const pageCount = plan.pages.length;
+      for (let p = 0; p < pageCount; p++) {
+        if (p > 0) pdf.addPage();
+        const pg = plan.pages[p];
+        const y0 = pg.y0, y1 = pg.y1;
+        const rep = pg.rep;
+        const repH = rep ? rep.hPx : 0;
+
+        // Repeat item-table header at top of overflow pages so columns stay self-explanatory
+        if (rep) {
+          const headCells = cellRecords.filter((c) => (c.r.top - top) >= rep.hTop - 1 && (c.r.bottom - top) <= rep.hBot + 1 && (c.r.left - sr.left) >= rep.left - 1 && (c.r.right - sr.left) <= rep.right + 1);
+          const headTexts = textRecords.filter((t) => t.midY >= rep.hTop && t.midY <= rep.hBot && t.midX >= rep.left && t.midX <= rep.right);
+          drawCells(headCells, rep.hTop, rep.hBot, -rep.hTop, false);
+          drawTexts(headTexts, -rep.hTop);
+        }
+
+        drawCells(cellRecords, y0, y1, repH - y0, true);
+
+        imgRecords.forEach((im) => {
+          const mid = (im.r.top + im.r.bottom) / 2 - top;
+          if (mid < y0 || mid >= y1) return;
+          pdf.addImage(im.dataUrl, im.fmt, (im.r.left - sr.left) * px2mm, 7 + (im.r.top - top + repH - y0) * px2mm,
+            im.r.width * px2mm, im.r.height * px2mm);
+        });
+
+        drawTexts(textRecords.filter((t) => t.midY >= y0 && t.midY < y1), repH - y0);
+
+        if (pageCount > 1) {
+          pdf.setFont('times', 'normal');
+          pdf.setFontSize(7.5);
+          pdf.setTextColor(100, 116, 139);
+          pdf.text('Page ' + (p + 1) + ' of ' + pageCount, 198, 294, { align: 'right' });
+        }
       }
 
       pdf.setProperties({ title: name, author: firmName(), creator: 'SSV Quotations' });
@@ -11850,6 +11929,7 @@ function saveBlob(name, blob) {
 
 /** Saved first, so the number is taken and the file matches a real document. */
 function readyToExport(again) {
+  saveSoon.flush();
   if (!Q) return false;
   if (!Q.customer.name.trim()) { toast('Type the customer name first', true); return false; }
   if (!Q.committed) {
@@ -11879,88 +11959,7 @@ const DOCX_MAR_X = 680;        // 12 mm
 const DOCX_MAR_Y = 397;        // 7 mm
 const DOCX_BODY_W = DOCX_A4_W - DOCX_MAR_X * 2; // 10546 dxa = 186.0 mm printable width
 
-let CRC32_TABLE = null;
-function crc32Bytes(bytes) {
-  if (!CRC32_TABLE) {
-    CRC32_TABLE = new Uint32Array(256);
-    for (let i = 0; i < 256; i++) {
-      let c = i;
-      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
-      CRC32_TABLE[i] = c >>> 0;
-    }
-  }
-  let crc = 0xFFFFFFFF;
-  for (let i = 0; i < bytes.length; i++) crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
-  return (crc ^ 0xFFFFFFFF) >>> 0;
-}
-
-function buildZipStore(entries) {
-  const te = new TextEncoder();
-  const localParts = [];
-  const centralParts = [];
-  let offset = 0;
-  entries.forEach((ent) => {
-    const nameBytes = te.encode(ent.name);
-    const data = ent.data instanceof Uint8Array ? ent.data : te.encode(String(ent.data || ''));
-    const crc = crc32Bytes(data);
-    const lh = new Uint8Array(30 + nameBytes.length);
-    const lv = new DataView(lh.buffer);
-    lv.setUint32(0, 0x04034B50, true);
-    lv.setUint16(4, 20, true);
-    lv.setUint16(6, 0x0800, true);
-    lv.setUint16(8, 0, true); // STORE
-    lv.setUint16(10, 0, true);
-    lv.setUint16(12, 0x5421, true);
-    lv.setUint32(14, crc, true);
-    lv.setUint32(18, data.length, true);
-    lv.setUint32(22, data.length, true);
-    lv.setUint16(26, nameBytes.length, true);
-    lv.setUint16(28, 0, true);
-    lh.set(nameBytes, 30);
-    localParts.push(lh, data);
-
-    const ch = new Uint8Array(46 + nameBytes.length);
-    const cv = new DataView(ch.buffer);
-    cv.setUint32(0, 0x02014B50, true);
-    cv.setUint16(4, 20, true);
-    cv.setUint16(6, 20, true);
-    cv.setUint16(8, 0x0800, true);
-    cv.setUint16(10, 0, true);
-    cv.setUint16(12, 0, true);
-    cv.setUint16(14, 0x5421, true);
-    cv.setUint32(16, crc, true);
-    cv.setUint32(20, data.length, true);
-    cv.setUint32(24, data.length, true);
-    cv.setUint16(28, nameBytes.length, true);
-    cv.setUint16(30, 0, true);
-    cv.setUint16(32, 0, true);
-    cv.setUint16(34, 0, true);
-    cv.setUint16(36, 0, true);
-    cv.setUint32(38, 0, true);
-    cv.setUint32(42, offset, true);
-    ch.set(nameBytes, 46);
-    centralParts.push(ch);
-    offset += lh.length + data.length;
-  });
-  const cdSize = centralParts.reduce((a, p) => a + p.length, 0);
-  const eocd = new Uint8Array(22);
-  const ev = new DataView(eocd.buffer);
-  ev.setUint32(0, 0x06054B50, true);
-  ev.setUint16(4, 0, true);
-  ev.setUint16(6, 0, true);
-  ev.setUint16(8, entries.length, true);
-  ev.setUint16(10, entries.length, true);
-  ev.setUint32(12, cdSize, true);
-  ev.setUint32(16, offset, true);
-  ev.setUint16(20, 0, true);
-
-  const out = new Uint8Array(offset + cdSize + eocd.length);
-  let p = 0;
-  localParts.forEach((b) => { out.set(b, p); p += b.length; });
-  centralParts.forEach((b) => { out.set(b, p); p += b.length; });
-  out.set(eocd, p);
-  return out;
-}
+/* crc32Bytes() and buildZipStore() live in assets/doc-utils.js. */
 
 const mmToDxa = (mm) => Math.round(mm * 56.692913);
 const mmToEmu = (mm) => Math.round(mm * 36000);
@@ -12172,8 +12171,8 @@ function buildSheetDocxXml(sheet, mediaMap) {
       : wRow(wCell(midCell, { w: DOCX_BODY_W, borders: 0, mar: marZero }), { cantSplit: true });
 
     const hlines = [...headEl.querySelectorAll('.d-hline')].map((el) =>
-      wP(wRun(el.textContent, { pt: isBoiler ? 7.5 : 8, bold: true, color: cAccent }),
-        { align: 'center', before: el.classList.contains('tight') ? 16 : 26, line: 250 })
+      wP(wRun(el.textContent, { pt: isBoiler ? 8.6 : 9, bold: true, color: cAccent }),
+        { align: 'center', before: el.classList.contains('tight') ? 18 : 28, line: 256 })
     ).join('');
     const row2 = hlines
       ? wRow(wCell(hlines, { w: DOCX_BODY_W, gridSpan: colsH.length, borders: 0, mar: marZero }), { cantSplit: true })
@@ -12298,10 +12297,10 @@ function buildSheetDocxXml(sheet, mediaMap) {
   };
 
   // Walk direct top-level document blocks inside #sheet
-  const titleEl = sheet.querySelector(':scope > .d-title, :scope > .d-ctitle');
+  const titleEl = sheet.querySelector(':scope > .d-title, :scope > .d-ctitle, :scope > .d-ratetitle');
   if (titleEl) {
     body.push(wP(wRun(titleEl.textContent, { pt: 15, bold: true, color: cTitle, spacingTw: 6 }),
-      { align: 'center', before: 40, after: 40, line: 240, keepNext: true }));
+      { align: 'center', before: 95, after: 115, line: 240, keepNext: true }));
   }
 
   // 2a. Grid Billing / Shipping / Meta / FROM / Contact (.d-grid)
@@ -12405,11 +12404,29 @@ function buildSheetDocxXml(sheet, mediaMap) {
   const cProjEl = sheet.querySelector(':scope > .d-cproject');
   if (cProjEl && cProjEl.textContent.trim()) {
     body.push(wP(wRun(cProjEl.textContent, { pt: fsPt * 1.15, bold: true }),
-      { align: 'left', before: 70, after: 40, line: 250, keepNext: true }));
+      { align: 'left', before: 95, after: 105, line: 250, keepNext: true }));
+  } else if (cLetEl) {
+    body.push(wP('', { before: 110, line: 20, lineRule: 'exact', tiny: true }));
   }
 
-  // 3. Data Tables (Item table, Totals tail table, C/C2 table, HSN summary table)
+  // 3. Data Tables (Item table, Totals tail table, C/C2 table, HSN summary table, Rate list table)
   const itemTables = [...sheet.querySelectorAll(':scope > table.d-items')];
+  const colWidthMm = (colEl, noHsn) => {
+    const c = colEl.classList;
+    if (c.contains('w-sl')) return 12.5;
+    if (c.contains('w-hsn')) return 20;
+    if (c.contains('w-qty')) return 24;
+    if (c.contains('w-price')) return 24;
+    if (c.contains('w-disc')) return 14;
+    if (c.contains('w-amt')) return noHsn ? 30 : 28;
+    if (c.contains('w-csl')) return 10;
+    if (c.contains('w-chsn')) return 24;
+    if (c.contains('w-cqty')) return 24;
+    if (c.contains('w-crate')) return 26;
+    if (c.contains('w-camt')) return 28;
+    const sw = String(colEl.style && colEl.style.width || '').match(/^([\d.]+)mm$/);
+    return sw ? parseFloat(sw[1]) : 0;
+  };
   itemTables.forEach((tbl, idx) => {
     if (idx > 0) body.push(wP('', { line: 20, lineRule: 'exact', tiny: true }));
     if (tbl.classList.contains('d-hsn')) {
@@ -12418,21 +12435,18 @@ function buildSheetDocxXml(sheet, mediaMap) {
       const hCols = Array.from({ length: ths }, (_, i) => i === ths - 1 ? (DOCX_BODY_W - wEach * (ths - 1)) : wEach);
       body.push(wP('', { before: 45, line: 20, lineRule: 'exact', tiny: true }));
       pushDocTable(tbl, hCols, { isHsn: true });
-    } else if (tbl.classList.contains('d-c2items')) {
-      const c2 = [mmToDxa(10), 0, mmToDxa(24), mmToDxa(28)];
-      c2[1] = DOCX_BODY_W - c2[0] - c2[2] - c2[3];
-      pushDocTable(tbl, c2, { isC: true });
-    } else if (tbl.classList.contains('d-citems')) {
-      const cC = [mmToDxa(10), 0, mmToDxa(24), mmToDxa(24), mmToDxa(26), mmToDxa(28)];
-      cC[1] = DOCX_BODY_W - cC[0] - cC[2] - cC[3] - cC[4] - cC[5];
-      pushDocTable(tbl, cC, { isC: true });
     } else {
-      const hasDisc = tbl.querySelectorAll('colgroup col').length === 7;
-      const fixed = hasDisc
-        ? [mmToDxa(12.5), 0, mmToDxa(20), mmToDxa(24), mmToDxa(24), mmToDxa(14), mmToDxa(28)]
-        : [mmToDxa(12.5), 0, mmToDxa(20), mmToDxa(24), mmToDxa(24), mmToDxa(28)];
-      fixed[1] = DOCX_BODY_W - fixed.reduce((a, b) => a + b, 0);
-      pushDocTable(tbl, fixed, { isC: false });
+      const isC = tbl.classList.contains('d-citems') || tbl.classList.contains('d-rates');
+      const noHsn = tbl.classList.contains('no-hsn');
+      const colEls = [...tbl.querySelectorAll('colgroup col')];
+      const cols = colEls.map((el) => {
+        const w = colWidthMm(el, noHsn);
+        return w > 0 ? mmToDxa(w) : 0;
+      });
+      const flexIdx = cols.indexOf(0);
+      if (flexIdx >= 0) cols[flexIdx] = DOCX_BODY_W - cols.reduce((a, b) => a + b, 0);
+      else if (cols.length) cols[cols.length - 1] += DOCX_BODY_W - cols.reduce((a, b) => a + b, 0);
+      pushDocTable(tbl, cols, { isC: isC });
     }
   });
 
@@ -12756,21 +12770,8 @@ function fixDataProblem(i) {
   toast((q.number || 'Document') + ' corrected');
 }
 
-/* ---------- 1. customer clean-up ---------- */
-const JUNK_LINE = /shipping address|billing address|invoice\W*no|quotation\W*no|^pin\b|pin\s*code|\bSER\/|\bQTN\/|gst\s*in|gstin|\bcell\b|\bph(one)?\s*[:.]|e\s*-?\s*mail|@|iec\s*no|state\s*code/i;
-/* a line where the old document's own text begins — the archive reader ran on past the address */
-const DOC_START = /^(quotation|proforma\s*invoice|tax\s*invoice|invoice\b|delivery\s*challan|estimate\b|date\s*[:\-]|s\.?\s*no\b|sl\.?\s*no\b|work\b|description\b|unit\s*rate|total\b|transfer\b|\d+\s*-?\s*tone?\b|fire\s*tube|s\.?\s*description|\d+\s*tph\b|boiler\s+err?ection|\d{1,2}\s+\D.*\d[\d,]*$)/i;
-const GREETING = /^(respected\s+sir|dear\s+sir|sir\b|to\s*[:,]?$)/i;
+/* ---------- 1. customer clean-up (JUNK_LINE, DOC_START, GREETING, tidyName live in assets/doc-utils.js) ---------- */
 let CUST_FILTER = 'all';
-
-/** A customer name with what the archive reader glued on taken off:
-    "Respected sir X", "X X INVOICE.NO", "X Cell : 98…". */
-function tidyName(n) {
-  let t = String(n || '').replace(GREETING, '').replace(/\b(invoice|quotation)\W*no\b.*$/i, '').replace(/\b(cell|ph|mobile)\b.*$/i, '').replace(/\s+/g, ' ').trim();
-  const w = t.split(' ');
-  if (w.length >= 2 && w.length % 2 === 0 && w.slice(0, w.length / 2).join(' ').toUpperCase() === w.slice(w.length / 2).join(' ').toUpperCase()) t = w.slice(0, w.length / 2).join(' ');
-  return t || String(n || '').trim();
-}
 
 function custDupKey(c) {
   const g = String(c.gstin || '').replace(/\s+/g, '').toUpperCase();
@@ -12809,34 +12810,13 @@ function custIssuesOf(c, idx) {
 /** The address with the junk the archive reader carried in taken out; found phone, GSTIN
     and pin moved to their own boxes when those are empty. Shown for checking, never saved unseen. */
 function tidyCustomer(f) {
-  const found = { phone: '', gstin: '', pin: '' };
-  const cleanName = tidyName(f.name);
-  const name = acNorm(cleanName), rawName = acNorm(f.name);
-  const seen = new Set();
-  let stopped = false;
-  const keep = String(f.address || '').split('\n').map((x) => x.trim()).filter((l) => {
-    if (!l || stopped) return false;
-    if (GREETING.test(l)) return false;
-    /* "INVOICE NO. SER/…" is junk to drop, not the start of the document — the address can go on after it */
-    if (DOC_START.test(l) && !JUNK_LINE.test(l)) { stopped = true; return false; }
-    if (acNorm(l) === rawName) return false;
-    const g = l.toUpperCase().match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]\b/);
-    if (g && !found.gstin) found.gstin = g[0];
-    const pl = l.match(/pin\W*(\d{3})\s?(\d{3})/i);
-    if (pl && !found.pin) found.pin = pl[1] + pl[2];
-    const ph = l.replace(/[^\d+]/g, '').replace(/^\+?91/, '');
-    if (/cell|ph|mobile|mob/i.test(l) && ph.length >= 10 && !found.phone) found.phone = ph.slice(-10);
-    if (JUNK_LINE.test(l)) return false;
-    if (acNorm(l) === name || (name && acNorm(l).indexOf(name) === 0 && JUNK_LINE.test(l))) return false;
-    const key = acNorm(l); if (seen.has(key)) return false; seen.add(key);
-    return true;
-  });
-  const pin = keep.join(' ').match(/\b(\d{3})\s?(\d{3})\b/);
-  if (pin && !found.pin) found.pin = pin[1] + pin[2];
+  const cl = cleanPartyObject(f, { stopOnDoc: true });
   return {
-    name: cleanName,
-    address: keep.join('\n'),
-    phone: f.phone || found.phone, gstin: f.gstin || found.gstin, pin: f.pin || found.pin
+    name: cl.name,
+    address: cl.address,
+    phone: cl.phone,
+    gstin: cl.gstin,
+    pin: cl.pin
   };
 }
 
@@ -12859,31 +12839,62 @@ function openCustDialog(c) {
 }
 
 function saveCustDialog() {
-  const f = {};
-  ['name', 'address', 'pin', 'state', 'phone', 'gstin', 'contact', 'email'].forEach((k) => { f[k] = String($('cd_' + k).value || '').trim(); });
-  if (!f.name) { toast('Type the customer name', true); return; }
-  f.gstin = f.gstin.replace(/\s+/g, '').toUpperCase();
+  const raw = {};
+  ['name', 'address', 'pin', 'state', 'phone', 'gstin', 'contact', 'email'].forEach((k) => { raw[k] = String($('cd_' + k).value || '').trim(); });
+  if (!raw.name) { toast('Type the customer name', true); return; }
+  const f = cleanPartyObject(raw);
   let c = CUST_EDIT;
-  if (!c) { c = blankCustomer(); DB.customers.push(c); }
+  let mergedDup = false;
+  if (!c) {
+    const g = f.gstin, n = acNorm(f.name);
+    c = (g && DB.customers.find((x) => String(x.gstin || '').replace(/\s+/g, '').toUpperCase() === g)) ||
+        (n && DB.customers.find((x) => acNorm(x.name) === n)) || null;
+    if (c) mergedDup = true;
+    else { c = blankCustomer(); DB.customers.push(c); }
+  }
   if (c.name && c.name !== f.name) { c.aliases = (c.aliases || []).concat([c.name]).filter((x, i, a) => a.indexOf(x) === i); }
-  Object.assign(c, f);
+  PARTY_FIELDS.forEach((k) => { c[k] = f[k] || ''; });
+  if (Q && Q.customerId === c.id) {
+    PARTY_FIELDS.forEach((k) => { Q.customer[k] = c[k] || ''; });
+    if (typeof BILL_IDS !== 'undefined') Object.keys(BILL_IDS).forEach((id) => { if ($(id)) $(id).value = Q.customer[BILL_IDS[id]] || ''; });
+    if (Q.shipSame) PARTY_FIELDS.forEach((k) => { Q.shipping[k] = c[k] || ''; });
+    renderDocument();
+  }
   touchCustomer(c.id); acInvalidate(); save();
   $('custDialog').hidden = true;
   renderCustomers(); refreshPickers();
-  toast('Saved ' + c.name);
+  toast((mergedDup ? 'Updated existing ' : 'Saved ') + c.name);
 }
 
-function mergeCustomers(fromId, intoId) {
+function mergeCustomers(fromId, intoId, silent) {
   const from = DB.customers.find((x) => x.id === fromId), into = DB.customers.find((x) => x.id === intoId);
-  if (!from || !into || from === into) return;
+  if (!from || !into || from === into) return 0;
   let moved = 0;
   DB.quotes.forEach((q) => { if (q.customerId === fromId) { q.customerId = intoId; q.updatedAt = new Date().toISOString(); touchDoc(q.id); moved++; } });
   into.aliases = (into.aliases || []).concat([from.name], from.aliases || []).filter((x, i, a) => x && a.indexOf(x) === i && x !== into.name);
   PARTY_FIELDS.forEach((k) => { if (!into[k] && from[k]) into[k] = from[k]; });
+  if (Q && Q.customerId === fromId) Q.customerId = intoId;
   DB.customers = DB.customers.filter((x) => x.id !== fromId);
   removeRec('customers', fromId);
-  touchCustomer(intoId); acInvalidate(); save();
-  toast('Merged into ' + into.name + ' — ' + moved + ' document' + (moved === 1 ? '' : 's') + ' moved');
+  touchCustomer(intoId);
+  if (!silent) {
+    acInvalidate(); save();
+    toast('Merged into ' + into.name + ' — ' + moved + ' document' + (moved === 1 ? '' : 's') + ' moved');
+  }
+  return moved;
+}
+
+function mergeDuplicateCustomers() {
+  const pairs = findDuplicateCustPairs(DB.customers);
+  if (!pairs.length) { toast('No duplicate customer pairs found'); return; }
+  const preview = pairs.slice(0, 6).map((p) => '• ' + p.drop.name + ' → ' + p.keep.name + ' (' + p.reason + ')').join('\n') +
+    (pairs.length > 6 ? '\n• …and ' + (pairs.length - 6) + ' more' : '');
+  if (!confirm('Merge ' + pairs.length + ' duplicate customer' + (pairs.length === 1 ? '' : 's') + '?\n\n' + preview +
+               '\n\nPast printed documents keep the names they were issued with.')) return;
+  let movedDocs = 0;
+  pairs.forEach((p) => { movedDocs += mergeCustomers(p.drop.id, p.keep.id, true); });
+  acInvalidate(); save(); renderCustomers(); refreshPickers();
+  toast('Merged ' + pairs.length + ' duplicate' + (pairs.length === 1 ? '' : 's') + (movedDocs ? ' · ' + movedDocs + ' document(s) relinked' : ''));
 }
 
 /** Tidy every saved customer at once. Only the customer entries change; past documents keep what they printed. */
@@ -12936,9 +12947,11 @@ function renderCustChips() {
   const all = DB.customers;
   const messy = all.filter((c) => custIssues(c, all).some((x) => x !== 'possible duplicate')).length;
   const dup = all.filter((c) => custIssues(c, all).indexOf('possible duplicate') >= 0).length;
+  const dupPairs = findDuplicateCustPairs(all).length;
   const chip = (k, label, n) => '<button type="button" class="chip' + (CUST_FILTER === k ? ' on' : '') + '" data-cf="' + k + '" aria-pressed="' + (CUST_FILTER === k) + '">' +
     esc(label) + (n != null ? ' <b>' + n + '</b>' : '') + '</button>';
   box.innerHTML = chip('all', 'All', all.length) + chip('messy', 'Needs cleaning', messy) + chip('dup', 'Possible duplicates', dup) +
+    (dupPairs ? '<button type="button" class="btn btn-small" data-merge-dups>Merge ' + dupPairs + ' duplicate' + (dupPairs === 1 ? '' : 's') + '</button>' : '') +
     (messy ? '<button type="button" class="btn btn-small" data-tidy-all>Tidy all addresses</button>' : '') +
     (tidyUndoInfo() ? '<button type="button" class="btn btn-small btn-ghost" data-tidy-undo>Undo tidy</button>' : '');
 }
@@ -12955,6 +12968,7 @@ function ewayNoteHtml() {
 /* ---------- 9. HSN summary table under a GST invoice (Settings switch) ---------- */
 function hsnSummaryHtml(t) {
   if (!DB.settings.hsnSummary || t.frozen || template(Q).key !== 'invoice' || !t.taxRows.length) return '';
+  if (!hasAnyHsn(shownLines().filter((l) => l.taxable !== false))) return '';
   const groups = new Map();
   shownLines().forEach((l) => {
     if (l.sectionHeading || l.taxable === false) return;
@@ -12980,15 +12994,19 @@ function hsnSummaryHtml(t) {
 
 /* ---------- 4. rate list PDF ---------- */
 function rateListHtml(list) {
+  const anyHsn = (list || []).some((it) => String(it.hsn || '').trim() !== '');
   const H = [];
   docHead(H, {});
   H.push('<div class="d-ctitle d-ratetitle">RATE LIST</div>');
   H.push('<div class="d-cdate d-ratedate">Date: ' + esc(fmtDate(todayISO())) + '</div>');
-  H.push('<table class="d-items d-rates"><colgroup><col style="width:13mm"><col><col style="width:26mm"><col style="width:20mm"><col style="width:32mm"></colgroup>' +
-    '<thead><tr><th>S.NO</th><th class="desc">DESCRIPTION</th><th>HSN/SAC</th><th>UNIT</th><th>RATE (' + esc(DB.settings.currencyCode || 'INR') + ')</th></tr></thead><tbody>');
+  H.push('<table class="d-items d-rates' + (anyHsn ? '' : ' no-hsn') + '"><colgroup><col style="width:13mm"><col>' +
+    (anyHsn ? '<col style="width:26mm">' : '') + '<col style="width:20mm"><col style="width:32mm"></colgroup>' +
+    '<thead><tr><th>S.NO</th><th class="desc">DESCRIPTION</th>' + (anyHsn ? '<th>HSN/SAC</th>' : '') +
+    '<th>UNIT</th><th>RATE (' + esc(DB.settings.currencyCode || 'INR') + ')</th></tr></thead><tbody>');
   list.forEach((it, i) => {
-    H.push('<tr><td class="sl">' + String(i + 1).padStart(2, '0') + '</td><td class="desc">' + esc(it.description) + '</td><td>' + esc(it.hsn || '') +
-      '</td><td>' + esc(it.unit || '') + '</td><td class="num">' + esc(fmtPrice(knownRate(it))) + '</td></tr>');
+    H.push('<tr><td class="sl">' + String(i + 1).padStart(2, '0') + '</td><td class="desc">' + esc(it.description) + '</td>' +
+      (anyHsn ? '<td>' + esc(it.hsn || '') + '</td>' : '') +
+      '<td>' + esc(it.unit || '') + '</td><td class="num">' + esc(fmtPrice(knownRate(it))) + '</td></tr>');
   });
   H.push('</tbody></table>');
   H.push('<p class="d-ratenote">Rates are exclusive of GST and subject to change. ' + esc(firmName()) + '</p>');
@@ -13241,7 +13259,7 @@ function quickAdd(id) {
    and the few customers and products whose names match the words typed (with their last
    rates) — never the whole database.
    --------------------------------------------------------- */
-const ASSIST = { msgs: [], busy: false };
+const ASSIST = { msgs: [], busy: false, attached: null, readPromise: null };
 const ASSIST_LAYOUT = { quotation: 'C', invoice: 'A', delivery_challan: 'B', proforma_invoice: 'C2', credit_note: 'CN' };
 const ASSIST_WORDS = [
   [/\b(quotation|quote|estimate|qtn)\b/i, 'quotation'], [/\b(proforma|pi)\b/i, 'proforma_invoice'],
@@ -13260,7 +13278,7 @@ function assistUrl() {
 
 /* ---- the words typed, matched against this device's own customers and products ---- */
 function assistWords(text) {
-  return acNorm(text).split(/[^A-Z0-9/."]+/).filter((w) => w.length >= 3 && !/^(FOR|THE|AND|WITH|NOS|KGS|QUOTATION|INVOICE|CHALLAN|PROFORMA|RATE|ADD|NEW|MAKE)$/.test(w));
+  return acNorm(text).split(/[^A-Z0-9/."]+/).filter((w) => w.length >= 3 && !/^(FOR|THE|AND|WITH|NOS|KGS|QUOTATION|INVOICE|CHALLAN|PROFORMA|RATE|ADD|NEW|MAKE|FROM|THIS|FILE|CONVERT|EDIT|CHANGE|ADDRESS|DESCRIPTION)$/.test(w));
 }
 function assistMatch(list, text, field, n) {
   const words = assistWords(text);
@@ -13273,60 +13291,251 @@ function assistMatch(list, text, field, n) {
   }).filter((r) => r.score > 0).sort((a, b) => b.score - a.score || num(b.x.useCount) - num(a.x.useCount)).slice(0, n).map((r) => r.x);
 }
 
+function renderAssistAttachBar() {
+  const bar = $('assistAttachBar');
+  if (!bar) return;
+  const att = ASSIST.attached;
+  if (!att) { bar.hidden = true; bar.innerHTML = ''; return; }
+  bar.hidden = false;
+  const itemN = att.doc ? (att.doc.lines || []).filter((l) => String(l.description || '').trim()).length : 0;
+  const meta = att.status === 'reading' ? (att.step || 'Reading') + '…'
+    : att.status === 'error' ? (att.error || 'Could not read')
+    : [att.method || 'Read', itemN ? itemN + ' item' + (itemN > 1 ? 's' : '') : ''].filter(Boolean).join(' · ');
+  bar.innerHTML = '<div class="as-attach-pill"><span>' + esc(att.name) + (meta ? ' (' + esc(meta) + ')' : '') + '</span>' +
+    '<button type="button" id="assistClearFile" title="Remove attachment" aria-label="Remove attachment">×</button></div>';
+}
+
+function clearAssistAttachment() {
+  ASSIST.attached = null;
+  ASSIST.readPromise = null;
+  if ($('assistFile')) $('assistFile').value = '';
+  renderAssistAttachBar();
+}
+
+function attachAssistFile(file) {
+  if (!file) return;
+  const att = { name: file.name, status: 'reading', step: 'Reading file', p: 0.1, text: '', doc: null, method: '', error: '' };
+  ASSIST.attached = att;
+  renderAssistAttachBar();
+  const p = extractDocumentFromFile(file, (step, pct) => {
+    if (ASSIST.attached !== att) return;
+    att.step = step; att.p = pct || 0;
+    renderAssistAttachBar();
+  }).then((res) => {
+    if (ASSIST.attached !== att) return att;
+    att.status = 'ready'; att.method = res.method; att.text = res.text; att.doc = res.doc;
+    renderAssistAttachBar();
+    return att;
+  }, (err) => {
+    if (ASSIST.attached !== att) return att;
+    att.status = 'error'; att.error = (err && err.message) || String(err);
+    renderAssistAttachBar();
+    toast(att.error, true);
+    return att;
+  });
+  ASSIST.readPromise = p;
+  return p;
+}
+
 function assistContext(text) {
-  const all = ASSIST.msgs.filter((m) => m.role === 'user').slice(-3).map((m) => m.text).join(' ') + ' ' + text;
+  const att = ASSIST.attached && ASSIST.attached.status === 'ready' ? ASSIST.attached : null;
+  const attSummary = att && att.doc
+    ? [att.doc.customer && att.doc.customer.name, (att.doc.lines || []).map((l) => l.description).join(' ')].filter(Boolean).join(' ')
+    : '';
+  const all = ASSIST.msgs.filter((m) => m.role === 'user').slice(-3).map((m) => m.text).join(' ') + ' ' + text + ' ' + attSummary;
   const custs = assistMatch(DB.customers, all, 'name', 8);
   const prods = assistMatch(DB.items, all, 'description', 25);
   const open = Q && !Q.committed && (Q.customer.name || Q.lines.some((l) => String(l.description || '').trim()));
   const L = ['TODAY: ' + todayISO(),
     'THIS DEVICE CAN MAKE: ' + ['quotation', 'invoice', 'delivery_challan', 'proforma_invoice'].filter((k) => canIssue(k)).join(', ')];
-  L.push(open ? 'OPEN IN THE EDITOR (unsaved): ' + template(Q).key + ' for "' + Q.customer.name + '" — ' +
-    Q.lines.filter((l) => String(l.description || '').trim()).map((l) => num(l.qty) + ' x ' + l.description + ' @ ' + num(l.unitPrice)).join('; ')
-    : Q && Q.committed ? 'OPEN IN THE EDITOR: saved document ' + Q.number + ' (cannot be changed; make a new one)' : 'OPEN IN THE EDITOR: nothing');
+  if (open) {
+    const custMeta = [Q.customer.name, Q.customer.gstin && 'GSTIN ' + Q.customer.gstin, Q.customer.address && Q.customer.address.replace(/\n/g, ', ')].filter(Boolean).join(', ');
+    L.push('OPEN IN THE EDITOR (unsaved): ' + template(Q).key + ' for "' + custMeta + '" — ' +
+      Q.lines.filter((l) => String(l.description || '').trim()).map((l) => num(l.qty) + ' ' + (l.unit || '') + ' x ' + l.description + (l.hsn ? ' [HSN ' + l.hsn + ']' : '') + ' @ ' + num(l.unitPrice)).join('; '));
+  } else {
+    L.push(Q && Q.committed ? 'OPEN IN THE EDITOR: saved document ' + Q.number + ' (cannot be mutated directly; start a new document instead)' : 'OPEN IN THE EDITOR: nothing');
+  }
   L.push('CUSTOMERS (id | name | GSTIN | place):');
   custs.forEach((c) => L.push(c.id + ' | ' + c.name + ' | ' + (c.gstin || '-') + ' | ' + (String(c.address || '').split('\n').slice(-1)[0] || c.state || '')));
   if (!custs.length) L.push('(none matched)');
   L.push('PRODUCTS (id | description | unit | last rate):');
   prods.forEach((p) => { const r = knownRate(p); L.push(p.id + ' | ' + p.description + ' | ' + (p.unit || '') + ' | ' + (r == null ? '-' : r)); });
   if (!prods.length) L.push('(none matched)');
+  if (att) {
+    L.push('ATTACHED DOCUMENT (' + att.name + ', ' + (att.method || 'file') + '):');
+    if (att.doc && att.doc.customer && att.doc.customer.name) {
+      const ac = att.doc.customer;
+      L.push('PARSED PARTY: ' + [ac.name, ac.gstin, ac.address, ac.pin, ac.phone, ac.email].filter(Boolean).join(' | '));
+    }
+    if (att.doc && att.doc.lines && att.doc.lines.length) {
+      L.push('PARSED ITEMS: ' + att.doc.lines.filter((l) => String(l.description || '').trim())
+        .map((l) => num(l.qty) + ' ' + (l.unit || '') + ' x ' + l.description + (l.hsn ? ' [HSN ' + l.hsn + ']' : '') + ' @ ' + num(l.unitPrice)).join('; '));
+    }
+    if (att.text) L.push('EXTRACTED TEXT:\n' + att.text.slice(0, 5500));
+  }
   return L.join('\n');
 }
 
+/* parseAssistPartySegment() lives in assets/doc-utils.js. */
+
 /* ---- the offline commands ----
-   "quotation for ARMTEC: 10 flange @750, 2 nos bend 1 1/2 @ 1800"
-   "add 5 gasket @200"        (to the document open in the editor)
-   "invoice ARMTEC 3 kgs MS plate" (no rate: the last rate is used) */
+   1. "quotation for ARMTEC: 10 flange @750, 2 nos bend 1 1/2 @ 1800"
+   2. "quotation for Zenith Boilers, Address: Plot 12 IDA Hyderabad 500055, GSTIN 36...: 5 valve @1200"
+   3. "convert this to invoice" / "convert to quotation for ABC" (attached file or open unsaved draft)
+   4. "change address to ..." / "change rate of valve to 1500" / "add 5 gasket @200" */
 const ASSIST_LINE = /^\s*(\d+(?:\.\d+)?)\s*(nos|no|kgs?|kg|mtrs?|m|mt|pcs?|sets?|ltrs?|rmt|sqm|lot)?\.?\s*(?:x\s+)?(.+?)\s*(?:(?:@|at|rs\.?|₹|-)\s*([\d,]+(?:\.\d+)?))?\s*$/i;
-function assistParse(text) {
-  const t = String(text || '').trim();
-  let docType = '';
-  for (const [re, k] of ASSIST_WORDS) { if (re.test(t.split(/[:\n]/)[0])) { docType = k; break; } }
-  const add = /^\s*add\b/i.test(t);
-  if (!docType && !add) return null;
-  let rest = t, customerName = '';
-  if (docType) {
-    const m = t.match(/^\s*(?:new\s+|make\s+(?:a\s+)?)?[a-z ]*?\b(?:quotation|quote|estimate|qtn|proforma(?:\s*invoice)?|pi|delivery\s*challan|challan|dc|credit\s*note|tax\s*invoice|invoice|bill)\b\s*(?:for|to)?\s*([^:\n]*?)\s*(?::|\n|$)([\s\S]*)$/i);
-    if (!m) return null;
-    customerName = m[1].trim(); rest = m[2] || '';
-    /* "invoice ARMTEC 10 flange @750" with no colon: the name ends where the first number starts */
-    if (!rest.trim()) { const k = customerName.match(/^(.*?)\s+(\d[\s\S]*)$/); if (k) { customerName = k[1]; rest = k[2]; } }
-  } else rest = t.replace(/^\s*add\b/i, '');
-  const lines = rest.split(/\s*(?:,|;|\n|\band\b)\s*/i).map((s) => s.trim()).filter(Boolean).map((s) => {
+function parseAssistLineTokens(rest) {
+  return String(rest || '').split(/\s*(?:,|;|\n|\band\b)\s*/i).map((s) => s.trim()).filter(Boolean).map((s) => {
     const m = s.match(ASSIST_LINE);
     if (!m) return { description: s.toUpperCase(), qty: 1, unit: '', rate: 0, loose: true };
-    return { qty: num(m[1]) || 1, unit: m[2] ? m[2].replace(/^no$/i, 'Nos') : '', description: m[3].toUpperCase(), rate: m[4] ? num(m[4].replace(/,/g, '')) : 0 };
+    const cleanDesc = m[3].replace(/^(?:description|desc|item)\s*[:\-]\s*/i, '').trim().toUpperCase();
+    return { qty: num(m[1]) || 1, unit: m[2] ? m[2].replace(/^no$/i, 'Nos') : '', description: cleanDesc, rate: m[4] ? num(m[4].replace(/,/g, '')) : 0 };
+  }).map((l) => {
+    const p = assistMatch(DB.items, l.description, 'description', 1)[0];
+    const close = p && assistWords(l.description).every((w) => acNorm(p.description).indexOf(w) >= 0);
+    return Object.assign(l, { productId: close ? p.id : '' });
   });
+}
+
+function assistParse(text) {
+  const t = String(text || '').trim();
+  const att = ASSIST.attached && ASSIST.attached.status === 'ready' && ASSIST.attached.doc ? ASSIST.attached : null;
+
+  let docType = '';
+  for (const [re, k] of ASSIST_WORDS) { if (re.test(t.split(/[:\n]/)[0])) { docType = k; break; } }
   if (docType === 'credit_note') return { action: 'none', reply: 'Open the invoice and press "Make credit note" — a credit note has to point at its invoice.' };
-  const c = customerName ? assistMatch(DB.customers, customerName, 'name', 2) : [];
-  const exact = c.filter((x) => acNorm(x.name).indexOf(acNorm(customerName)) >= 0);
+
+  // A. Attached file present (with empty text OR conversion/company override prompt)
+  if (att && (!t || (docType && /^\s*(?:please\s+)?(?:convert|make|create|prepare|turn|use|generate|export|build)\b/i.test(t)) || /^\s*(?:convert|make\s+(?:this|it))/i.test(t))) {
+    const src = att.doc;
+    const pickedType = docType || template(src).key || 'quotation';
+    if (pickedType === 'credit_note') return { action: 'none', reply: 'Open the invoice and press "Make credit note" — a credit note has to point at its invoice.' };
+    let partySeg = '';
+    const colonAfterItems = t.match(/:\s*(?=\d+\s*x?\b|(?:description|item)\b|[^:\n]{3,}(?:@|rs\.?\s*\d|₹\s*\d))([\s\S]*)$/i);
+    const partySearchStr = colonAfterItems ? t.slice(0, colonAfterItems.index) : t;
+    const forM = partySearchStr.match(/(?:quotation|quote|estimate|qtn|proforma(?:\s*invoice)?|pi|delivery\s*challan|challan|dc|tax\s*invoice|invoice|bill)\s+(?:for|to)\s+([^\n]+?)(?:\s+from\s+(?:this|attached|file|image|pdf|doc)\b|\s+with\b|$)/i) ||
+                 partySearchStr.match(/\bfor\s+(?!this\b|attached\b|me\b|us\b)([^\n]+?)(?:\s+from\s+(?:this|attached|file|image|pdf|doc)\b|\s+with\b|$)/i);
+    if (forM && !/^(?:this|attached|it|me|us|the)\b/i.test(forM[1].trim())) partySeg = forM[1].trim();
+    const partyParsed = parseAssistPartySegment(partySeg);
+    const cMatch = partyParsed.customerName ? assistMatch(DB.customers, partyParsed.customerName, 'name', 2) : [];
+    const exact = cMatch.filter((x) => acNorm(x.name).indexOf(acNorm(partyParsed.customerName)) >= 0);
+    const cust = src.customer || blankParty();
+    const afterColon = colonAfterItems ? colonAfterItems[1].trim() : '';
+    const customLines = afterColon ? parseAssistLineTokens(afterColon) : null;
+    const srcLines = (src.lines || []).filter((l) => l.sectionHeading || String(l.description || '').trim()).map((l) => ({
+      productId: l.productId || '', description: l.description, hsn: l.hsn || '',
+      qty: num(l.qty) > 0 ? num(l.qty) : 1, unit: l.unit || '', rate: num(l.unitPrice)
+    }));
+    const useMatchedExisting = partySeg && (exact[0] || (cMatch.length === 1 ? cMatch[0] : null));
+    return {
+      action: 'new', docType: pickedType, replaceLines: true, fromAttachment: true,
+      customerId: useMatchedExisting ? useMatchedExisting.id : '',
+      customerName: useMatchedExisting ? '' : (partyParsed.customerName || cust.name || ''),
+      customerAddress: useMatchedExisting ? partyParsed.customerAddress : (partyParsed.customerAddress || cust.address || ''),
+      customerGstin: useMatchedExisting ? partyParsed.customerGstin : (partyParsed.customerGstin || cust.gstin || ''),
+      customerPhone: useMatchedExisting ? partyParsed.customerPhone : (partyParsed.customerPhone || cust.phone || ''),
+      customerPin: useMatchedExisting ? partyParsed.customerPin : (partyParsed.customerPin || cust.pin || ''),
+      customerState: useMatchedExisting ? partyParsed.customerState : (partyParsed.customerState || cust.state || ''),
+      customerEmail: partySeg ? '' : (cust.email || ''),
+      projectTitle: src.projectTitle || '',
+      reference: src.reference || '',
+      lines: customLines && customLines.length ? customLines : srcLines,
+      reply: 'Converted ' + att.name + ' to ' + (TYPE_LABEL[pickedType] || pickedType) + '.'
+    };
+  }
+
+  // B. Open unsaved document quick edits ("convert to invoice", "change address to ...", "change rate of X to Y")
+  if (!att && Q && !Q.committed) {
+    if (docType && /^\s*(?:convert|switch|change|make\s+this|turn\s+this)\b/i.test(t) && !/:/.test(t)) {
+      return { action: 'update', docType: docType, convertOpen: true, replaceLines: false, lines: [], reply: 'Converted to ' + (TYPE_LABEL[docType] || docType) + '.' };
+    }
+    const addrUp = t.match(/^\s*(?:change|update|set)\s+(?:customer\s+)?address\s*(?:to)?\s*[:\-]?\s*(.+)$/i);
+    if (addrUp) {
+      const p = parseAssistPartySegment('_, Address: ' + addrUp[1]);
+      return { action: 'update', customerAddress: addrUp[1].trim(), customerPin: p.customerPin, customerGstin: p.customerGstin, customerPhone: p.customerPhone, customerState: p.customerState, replaceLines: false, lines: [], reply: '' };
+    }
+    const custUp = t.match(/^\s*(?:change|update|set)\s+(?:customer|company|client)\s*(?:to)?\s*[:\-]?\s*(.+)$/i);
+    if (custUp) {
+      const p = parseAssistPartySegment(custUp[1]);
+      const cm = p.customerName ? assistMatch(DB.customers, p.customerName, 'name', 2) : [];
+      const exact = cm.filter((x) => acNorm(x.name).indexOf(acNorm(p.customerName)) >= 0);
+      return Object.assign({ action: 'update', replaceLines: false, lines: [], reply: '' }, p, {
+        customerId: (exact[0] || (cm.length === 1 ? cm[0] : null) || {}).id || ''
+      });
+    }
+    const rateUp = t.match(/^\s*(?:change|update|set)\s+(?:the\s+)?rate\s+(?:of\s+)?(.+?)\s+to\s+₹?\s*([\d,]+(?:\.\d+)?)\s*$/i);
+    if (rateUp) {
+      const target = acNorm(rateUp[1]), nr = num(rateUp[2].replace(/,/g, ''));
+      const curLines = (Q.lines || []).filter((l) => String(l.description || '').trim());
+      const hits = curLines.filter((l) => acNorm(l.description).includes(target));
+      if (hits.length === 1 && nr > 0) {
+        return {
+          action: 'update', replaceLines: true, reply: '',
+          lines: curLines.map((l) => ({
+            productId: l.productId || '', description: l.description, hsn: l.hsn || '', qty: num(l.qty) || 1,
+            unit: l.unit || '', rate: l === hits[0] ? nr : num(l.unitPrice), discountPct: num(l.discountPct)
+          }))
+        };
+      }
+    }
+    const qtyUp = t.match(/^\s*(?:change|update|set)\s+(?:the\s+)?(?:qty|quantity)\s+(?:of\s+)?(.+?)\s+to\s+(\d+(?:\.\d+)?)\s*$/i);
+    if (qtyUp) {
+      const target = acNorm(qtyUp[1]), nq = num(qtyUp[2]);
+      const curLines = (Q.lines || []).filter((l) => String(l.description || '').trim());
+      const hits = curLines.filter((l) => acNorm(l.description).includes(target));
+      if (hits.length === 1 && nq > 0) {
+        return {
+          action: 'update', replaceLines: true, reply: '',
+          lines: curLines.map((l) => ({
+            productId: l.productId || '', description: l.description, hsn: l.hsn || '', qty: l === hits[0] ? nq : (num(l.qty) || 1),
+            unit: l.unit || '', rate: num(l.unitPrice), discountPct: num(l.discountPct)
+          }))
+        };
+      }
+    }
+  }
+
+  // C. Standard creation ("Quotation for X[, Address: ...]: 5 item @ 100") or "add ..."
+  const add = /^\s*add\b/i.test(t);
+  if (!docType && !add) return null;
+  let rest = t, customerSeg = '';
+  if (docType) {
+    const m = t.match(/^\s*(?:new\s+|make\s+(?:a\s+)?|create\s+(?:a\s+)?)?[a-z ]*?\b(?:quotation|quote|estimate|qtn|proforma(?:\s*invoice)?|pi|delivery\s*challan|challan|dc|credit\s*note|tax\s*invoice|invoice|bill)\b\s*(?:for|to)?\s*([^\n]*?)(?<!\b(?:address|addr|gstin|gst|phone|cell|ph|pin|desc|description))\s*(?::|\n|$)([\s\S]*)$/i);
+    if (!m) return null;
+    // Handle colons inside "Address: Plot 12..." before the item list
+    const colonParts = t.match(/^\s*(?:new\s+|make\s+(?:a\s+)?|create\s+(?:a\s+)?)?[a-z ]*?\b(?:quotation|quote|estimate|qtn|proforma(?:\s*invoice)?|pi|delivery\s*challan|challan|dc|tax\s*invoice|invoice|bill)\b\s*(?:for|to)?\s*([\s\S]*)$/i);
+    const bodyStr = colonParts ? colonParts[1] : '';
+    const itemSep = bodyStr.match(/^(.*?)(?:\n+|:\s*(?=\d+\s*x?\b)|:\s*(?=(?:description|item)\b)|:\s*(?=[^:\n]{3,}(?:@|rs\.?\s*\d|₹\s*\d))|\s*[—]\s*(?=\d+\s*)|\s-\s*(?=\d+\s*))([\s\S]*)$/i);
+    if (itemSep && itemSep[2].trim()) {
+      customerSeg = itemSep[1].trim();
+      rest = itemSep[2].trim();
+    } else if (!/^(?:address|addr|gstin|phone|cell|pin)\b/i.test(m[1])) {
+      customerSeg = m[1].trim();
+      rest = m[2] || '';
+      if (!rest.trim() && !/\b(?:address|addr|gstin|pin)\b/i.test(customerSeg)) {
+        const k = customerSeg.match(/^(.*?)\s+(\d+(?:\.\d+)?\s*(?:nos|no|kgs?|kg|mtrs?|m|mt|pcs?|sets?|ltrs?|rmt|sqm|lot)?\.?\s+[A-Za-z][\s\S]*)$/i);
+        if (k) { customerSeg = k[1]; rest = k[2]; }
+      }
+    } else return null;
+  } else rest = t.replace(/^\s*add\b/i, '');
+
+  const parsedParty = parseAssistPartySegment(customerSeg);
+  const lines = parseAssistLineTokens(rest);
+  const c = parsedParty.customerName ? assistMatch(DB.customers, parsedParty.customerName, 'name', 2) : [];
+  const exact = c.filter((x) => acNorm(x.name).indexOf(acNorm(parsedParty.customerName)) >= 0);
+  const matchedCust = !parsedParty.customerAddress && !parsedParty.customerGstin
+    ? (exact[0] || (c.length === 1 ? c[0] : null))
+    : (exact.length === 1 && !parsedParty.customerAddress ? exact[0] : null);
   return {
     action: add ? 'update' : 'new', docType: docType, replaceLines: !add,
-    customerId: (exact[0] || (c.length === 1 ? c[0] : null) || {}).id || '', customerName: customerName,
-    lines: lines.map((l) => {
-      const p = assistMatch(DB.items, l.description, 'description', 1)[0];
-      const close = p && assistWords(l.description).every((w) => acNorm(p.description).indexOf(w) >= 0);
-      return Object.assign(l, { productId: close ? p.id : '' });
-    }),
+    customerId: (matchedCust || {}).id || '',
+    customerName: parsedParty.customerName,
+    customerAddress: parsedParty.customerAddress,
+    customerGstin: parsedParty.customerGstin,
+    customerPhone: parsedParty.customerPhone,
+    customerPin: parsedParty.customerPin,
+    customerState: parsedParty.customerState,
+    lines: lines,
     reply: ''
   };
 }
@@ -13334,60 +13543,103 @@ function assistParse(text) {
 /* ---- putting a plan into the editor ---- */
 function assistApply(r) {
   if (!r || (r.action !== 'new' && r.action !== 'update')) return '';
-  /* an 'update' with nothing open, or naming another kind of document, is really a new one */
+  if (r.action === 'update' && (!Q || Q.committed)) {
+    return 'That document is already saved and cannot change. Ask me for a new one, or copy it first.';
+  }
   const empty = !Q || (!String(Q.customer.name || '').trim() && !Q.lines.some((l) => String(l.description || '').trim()));
-  if (r.action === 'update' && Q && !Q.committed && (empty || (r.docType && ASSIST_LAYOUT[r.docType] && r.docType !== template(Q).key))) r = Object.assign({}, r, { action: 'new' });
+  const convertingExisting = r.action === 'update' && Q && !Q.committed && !empty &&
+    r.docType && ASSIST_LAYOUT[r.docType] && r.docType !== template(Q).key;
+  if (r.action === 'update' && Q && !Q.committed && empty) r = Object.assign({}, r, { action: 'new' });
+
   if (r.action === 'new') {
     const layout = ASSIST_LAYOUT[r.docType] || (Q ? template(Q).id : 'C');
     if (r.docType === 'credit_note') return 'Open the invoice and press "Make credit note".';
     if (!canIssueLayout(layout)) return cannotIssueText(TEMPLATES[layout].key);
     startNewQuote(layout);
+    if (r.fromAttachment) Q._learnNewProducts = true;
   } else {
-    if (!Q || Q.committed) return 'That document is already saved and cannot change. Ask me for a new one, or copy it first.';
     showView('editor');
+    if (convertingExisting) {
+      const targetLayout = ASSIST_LAYOUT[r.docType];
+      if (!canIssueLayout(targetLayout)) return cannotIssueText(TEMPLATES[targetLayout].key);
+      Q.layout = targetLayout;
+      Q.docType = (TEMPLATES[targetLayout] && TEMPLATES[targetLayout].title) || Q.docType;
+      Q.number = nextNumber(Q.date, seriesKeyOf(Q));
+    }
   }
-  /* the customer: a saved one fills every box; otherwise just the name */
+
+  /* Customer + optional explicit address/GSTIN/phone/pin updates */
   const c = r.customerId && DB.customers.find((x) => x.id === r.customerId);
   if (c) {
     Q.customerId = c.id;
     PARTY_FIELDS.forEach((f) => { Q.customer[f] = c[f] || ''; });
     c.lastUsed = todayISO(); touchCustomer(c.id); acInvalidate();
   } else if (String(r.customerName || '').trim()) {
-    Q.customerId = ''; Q.customer.name = String(r.customerName).trim().toUpperCase();
+    const nextNm = String(r.customerName).trim().toUpperCase();
+    if (r.action === 'new' || acNorm(nextNm) !== acNorm(Q.customer.name)) Q.customerId = '';
+    Q.customer.name = nextNm;
   }
-  /* the items */
+  [['customerAddress', 'address'], ['customerGstin', 'gstin'], ['customerPhone', 'phone'],
+   ['customerPin', 'pin'], ['customerState', 'state'], ['customerEmail', 'email']].forEach(([rk, pk]) => {
+    const val = String(r[rk] || '').trim();
+    if (val) Q.customer[pk] = val;
+  });
+  const cleanedParty = cleanPartyObject(Q.customer);
+  PARTY_FIELDS.forEach((f) => { Q.customer[f] = cleanedParty[f] || ''; });
+
+  /* Items */
   const lines = Array.isArray(r.lines) ? r.lines.filter((l) => l && String(l.description || '').trim()) : [];
   if (lines.length) {
-    /* a new document starts clean; "replace" clears; otherwise the items are added */
     if (r.action === 'new' || r.replaceLines === true) Q.lines = [];
     else Q.lines = Q.lines.filter((l) => String(l.description || '').trim());
     lines.forEach((l) => {
       const line = blankLine();
       const p = (l.productId && DB.items.find((x) => x.id === l.productId)) ||
                 DB.items.find((x) => acNorm(x.description) === acNorm(l.description));
-      if (p) applyProductToLine(line, p); else line.description = String(l.description).trim();
+      if (p) {
+        applyProductToLine(line, p);
+        if (String(l.description || '').trim().length > String(p.description || '').length + 8) {
+          line.description = String(l.description).trim();
+        }
+      } else {
+        line.description = String(l.description).trim();
+      }
+      if (String(l.hsn || '').trim()) line.hsn = String(l.hsn).trim();
       line.qty = num(l.qty) > 0 ? num(l.qty) : 1;
       if (String(l.unit || '').trim()) line.unit = String(l.unit).trim();
       if (num(l.rate) > 0) line.unitPrice = num(l.rate);
+      if (num(l.discountPct) > 0) line.discountPct = num(l.discountPct);
       Q.lines.push(line);
     });
+    if (lines.some((l) => !l.productId)) Q._learnNewProducts = true;
   }
   if (!Q.lines.length) Q.lines.push(blankLine());
   if (String(r.projectTitle || '').trim()) Q.projectTitle = String(r.projectTitle).trim();
   if (String(r.reference || '').trim()) Q.reference = String(r.reference).trim();
+  if (String(r.notes || '').trim()) Q.notes = String(r.notes).trim();
+  if (String(r.validUntil || '').trim()) Q.validUntil = String(r.validUntil).trim();
   if (r.tax && TAX_STD[r.tax]) { Q.tax1 = Object.assign({}, TAX_STD[r.tax][0]); Q.tax2 = Object.assign({}, TAX_STD[r.tax][1]); }
   else if (r.tax === 'none') { Q.tax1 = Object.assign({}, Q.tax1, { on: false }); Q.tax2 = Object.assign({}, Q.tax2, { on: false }); }
   fillEditor();
   if (!r.tax) autoTaxForCustomer(true);
   renderLines(); refresh(); saveSoon();
+  r._applied = true;
   const noRate = Q.lines.filter((l) => String(l.description || '').trim() && !num(l.unitPrice)).length;
   return (r.action === 'new' ? TYPE_LABEL[template(Q).key] + ' started' : 'Updated') + ' for ' + (Q.customer.name || 'no customer yet') + ' — ' +
     Q.lines.filter((l) => String(l.description || '').trim()).length + ' item(s)' +
     (noRate ? ', ' + noRate + ' without a rate' : '') + (c ? '' : Q.customer.name ? ' (new customer)' : '') + '. Check it and press Save.';
 }
 
+function assistActionHtml(r, fromAtt) {
+  if (!r || !r._applied || !Q || Q.committed) return '';
+  return (fromAtt ? '<div class="as-check-note">Converted from file — verify parsed customer details, quantities &amp; rates before saving.</div>' : '') +
+    '<button type="button" class="btn btn-tiny" data-as-act="edit">Edit in form</button>' +
+    '<button type="button" class="btn btn-tiny" data-as-act="preview">Preview</button>' +
+    '<button type="button" class="btn btn-tiny btn-primary" data-as-act="save">Save document</button>';
+}
+
 /* ---- the conversation ---- */
-function assistSay(role, text, extra) {
+function assistSay(role, text, extra, actionsHtml) {
   ASSIST.msgs.push({ role: role, text: String(text || '') });
   if (ASSIST.msgs.length > 40) ASSIST.msgs = ASSIST.msgs.slice(-40);
   const log = $('assistLog');
@@ -13396,44 +13648,66 @@ function assistSay(role, text, extra) {
   b.className = 'as-msg as-' + role + (extra ? ' ' + extra : '');
   b.textContent = String(text || '');
   log.appendChild(b);
+  if (role === 'assistant' && actionsHtml) {
+    const bar = document.createElement('div');
+    bar.className = 'as-actions';
+    if (Q && Q.id) bar.dataset.asQid = Q.id;
+    bar.innerHTML = actionsHtml;
+    log.appendChild(bar);
+  }
   log.scrollTop = log.scrollHeight;
 }
 
-function assistSend(text) {
+async function assistSend(text) {
   text = String(text || '').trim();
-  if (!text || ASSIST.busy) return;
-  assistSay('user', text);
+  if (ASSIST.busy) return;
+  if (ASSIST.readPromise) { try { await ASSIST.readPromise; } catch (e) {} }
+  const hasAtt = ASSIST.attached && ASSIST.attached.status === 'ready';
+  if (!text && !hasAtt) return;
+  const userLabel = (hasAtt ? '[Attached: ' + ASSIST.attached.name + ']\n' : '') + (text || 'Convert this document.');
+  assistSay('user', userLabel);
   const local = assistParse(text);
   const online = typeof navigator === 'undefined' || navigator.onLine !== false;
-  /* plain commands never need the AI; everything else goes to it when it can be reached */
-  /* exact commands only: a number, then a known product or a rate */
-  const plain = local && local.lines.length && local.lines.every((l) => !l.loose && (l.rate > 0 || l.productId));
+  /* plain deterministic commands run offline immediately without spending AI quota */
+  const plainLines = local && !local.fromAttachment && local.lines.length && local.lines.every((l) => !l.loose && (l.rate > 0 || l.productId));
+  const plainEdit = local && local.action === 'update' && (local.convertOpen || local.customerAddress || local.customerName || plainLines);
+  const hasFreeformEdit = /\b(?:change|edit|modify|update|remove|delete|double|halve|discount|gst|igst|cgst|note|spec|only|except)\b/i.test(text);
+  const plainAttach = local && local.fromAttachment && (!text || (/^\s*(?:please\s+)?(?:convert|make|create|prepare|turn)\b/i.test(text) && !hasFreeformEdit));
+  const plain = plainLines || plainEdit || plainAttach;
   if (plain || !online || !(cloudReady() || assistLocalDev())) {
     if (!local) {
-      assistSay('assistant', !online ? 'No internet, so only typed commands work now — e.g. "quotation for ARMTEC: 10 flange @750, 2 bend @1800".'
-        : 'Sign in under More → Cloud backup to chat freely. Until then, type a command like "quotation for ARMTEC: 10 flange @750, 2 bend @1800".');
+      assistSay('assistant', !online ? 'No internet, so only typed commands or file conversions work now — e.g. "quotation for ARMTEC: 10 flange @750".'
+        : 'Sign in under More → Cloud backup to chat freely. Until then, attach a file or type a command like "quotation for ARMTEC: 10 flange @750".');
       return;
     }
-    assistSay('assistant', assistApply(local) || local.reply);
+    const msg = assistApply(local) || local.reply;
+    if (local.fromAttachment) clearAssistAttachment();
+    assistSay('assistant', [local.reply, msg].filter((x, i, a) => x && a.indexOf(x) === i).join(' '), '', assistActionHtml(local, !!local.fromAttachment));
     return;
   }
   ASSIST.busy = true;
   const wait = document.createElement('div'); wait.className = 'as-msg as-assistant as-wait'; wait.textContent = 'Thinking…';
   $('assistLog').appendChild(wait); $('assistLog').scrollTop = $('assistLog').scrollHeight;
   const history = ASSIST.msgs.slice(-10).map((m) => ({ role: m.role, content: m.text }));
+  const ctx = assistContext(text);
   (cloudReady() ? cloudToken() : Promise.resolve('')).then((tok) => fetch(assistUrl(), {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok },
-    body: JSON.stringify({ messages: history, context: assistContext(text) })
+    body: JSON.stringify({ messages: history, context: ctx })
   })).then((res) => res.json().then((b) => ({ ok: res.ok, b: b }))).then(({ ok, b }) => {
     wait.remove();
     if (!ok || !b.result) throw new Error((b && b.error) || 'no answer');
     const r = b.result;
     const done = assistApply(r);
-    assistSay('assistant', [r.reply, done].filter(Boolean).join(' '));
+    if (hasAtt && (r.action === 'new' || r.action === 'update')) clearAssistAttachment();
+    assistSay('assistant', [r.reply, done].filter(Boolean).join(' '), '', assistActionHtml(r, hasAtt));
   }).catch((e) => {
     wait.remove();
-    /* the AI is out of reach: the plain reader still tries */
-    if (local) { assistSay('assistant', (assistApply(local) || local.reply) + ' (typed-command mode: ' + ((e && e.message) || e) + ')'); return; }
+    if (local) {
+      const done = assistApply(local) || local.reply;
+      if (local.fromAttachment) clearAssistAttachment();
+      assistSay('assistant', done + ' (typed-command mode: ' + ((e && e.message) || e) + ')', '', assistActionHtml(local, !!local.fromAttachment));
+      return;
+    }
     assistSay('assistant', ((e && e.message) || String(e)), 'as-err');
   }).then(() => { ASSIST.busy = false; });
 }
@@ -13444,17 +13718,18 @@ function openAssist(on) {
   p.hidden = !on;
   ['assistOpen', 'assistFab'].forEach((id) => { const b = $(id); if (b) b.setAttribute('aria-expanded', String(!!on)); });
   if (on) {
-    $('assistMode').textContent = cloudReady() || assistLocalDev() ? 'AI · free daily allowance' : 'typed commands · sign in for AI';
-    if (!ASSIST.msgs.length) assistSay('assistant', 'Tell me what to make — e.g. "quotation for ARMTEC: 10 flange @750, 2 bend @1800" or "add 5 gasket". I fill the editor; you check and Save.');
+    $('assistMode').textContent = cloudReady() || assistLocalDev() ? 'AI · free daily allowance · files supported' : 'typed commands · attach file · sign in for AI';
+    if (!ASSIST.msgs.length) assistSay('assistant', 'Tell me what to make — or attach an image, PDF, or Word (.docx) file to convert and edit. I fill the editor; you check and Save.');
     setTimeout(() => $('assistInput').focus(), 30);
   }
 }
 
 function bindChat() {
-  if (!$('assistPanel')) return;
-  ['assistOpen', 'assistFab'].forEach((id) => { const b = $(id); if (b) b.addEventListener('click', () => openAssist($('assistPanel').hidden)); });
+  const panel = $('assistPanel');
+  if (!panel) return;
+  ['assistOpen', 'assistFab'].forEach((id) => { const b = $(id); if (b) b.addEventListener('click', () => openAssist(panel.hidden)); });
   $('assistClose').addEventListener('click', () => openAssist(false));
-  $('assistForm').addEventListener('submit', (e) => { e.preventDefault(); const i = $('assistInput'); assistSend(i.value); i.value = ''; });
+  $('assistForm').addEventListener('submit', (e) => { e.preventDefault(); const i = $('assistInput'); const txt = i.value; i.value = ''; assistSend(txt); });
   $('assistInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('assistForm').requestSubmit(); }
     if (e.key === 'Escape') openAssist(false);
@@ -13462,6 +13737,58 @@ function bindChat() {
   $('assistChips').addEventListener('click', (e) => {
     const c = e.target.closest('[data-as]'); if (!c) return;
     const i = $('assistInput'); i.value = c.dataset.as; i.focus();
+  });
+  if ($('assistAttach') && $('assistFile')) {
+    $('assistAttach').addEventListener('click', () => $('assistFile').click());
+    $('assistFile').addEventListener('change', (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) attachAssistFile(f);
+      e.target.value = '';
+    });
+  }
+  if ($('assistAttachBar')) {
+    $('assistAttachBar').addEventListener('click', (e) => {
+      if (e.target.closest('#assistClearFile')) clearAssistAttachment();
+    });
+  }
+  if ($('assistLog')) {
+    $('assistLog').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-as-act]');
+      if (!b || !Q) return;
+      const act = b.dataset.asAct;
+      if (act === 'edit') {
+        showView('editor');
+        if (window.innerWidth <= 900) openAssist(false);
+        if ($('paneEdit')) $('paneEdit').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        setTimeout(() => {
+          const f = ($('c_name') && !$('c_name').value.trim()) ? $('c_name') : document.querySelector('#linesBody [data-f="description"]');
+          if (f) f.focus();
+        }, 60);
+      } else if (act === 'preview') {
+        showView('editor');
+        renderDocument();
+        if (window.innerWidth <= 700) {
+          if (!document.body.classList.contains('show-preview') && $('btnTogglePreview')) $('btnTogglePreview').click();
+          openAssist(false);
+        } else {
+          fitZoom();
+          if ($('panePreview')) $('panePreview').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      } else if (act === 'save') {
+        saveDocument().then((ok) => {
+          if (ok) {
+            b.disabled = true;
+            b.textContent = 'Saved ✓';
+          }
+        });
+      }
+    });
+  }
+  ['dragenter', 'dragover'].forEach((ev) => panel.addEventListener(ev, (e) => { e.preventDefault(); panel.classList.add('drag-over'); }));
+  ['dragleave', 'drop'].forEach((ev) => panel.addEventListener(ev, (e) => { e.preventDefault(); panel.classList.remove('drag-over'); }));
+  panel.addEventListener('drop', (e) => {
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) attachAssistFile(f);
   });
 }
 
@@ -13494,6 +13821,7 @@ function bindAssist() {
   /* customers */
   const chips = $('custChips');
   if (chips) chips.addEventListener('click', (e) => {
+    if (e.target.closest('[data-merge-dups]')) return mergeDuplicateCustomers();
     if (e.target.closest('[data-tidy-all]')) return tidyAllCustomers();
     if (e.target.closest('[data-tidy-undo]')) return undoTidy();
     const b = e.target.closest('[data-cf]'); if (!b) return; CUST_FILTER = b.dataset.cf; renderCustomers();
@@ -13689,11 +14017,14 @@ function bindChrome() {
   $('btnTogglePreview').addEventListener('click', () => {
     const on = document.body.classList.toggle('show-preview');
     $('btnTogglePreview').textContent = on ? 'Hide preview' : 'Preview';
+    if ($('mebPreview')) $('mebPreview').textContent = on ? 'Hide' : 'Preview';
     if (!on) return;
     renderDocument();
     fitZoom();
     $('panePreview').scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
+  if ($('mebPreview')) $('mebPreview').addEventListener('click', () => $('btnTogglePreview').click());
+  if ($('mebSave')) $('mebSave').addEventListener('click', () => $('btnSaveQuote').click());
 
   $('btnPrint').addEventListener('click', () => {
     showView('editor');                 // only the editor's preview pane is printable
@@ -13779,6 +14110,11 @@ function init() {
   renderWebAuthGate();
   handleAuthRedirect();
   window.addEventListener('hashchange', handleAuthRedirect);
+  if (isWebBuild() && typeof navigator !== 'undefined' && 'serviceWorker' in navigator &&
+      typeof location !== 'undefined' && /^https?:$/.test(location.protocol) &&
+      !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
 
   /* load() has already tried the store; tell the user straight away rather than at the
      first failed keystroke */

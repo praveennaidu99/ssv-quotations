@@ -29,10 +29,13 @@ const FILES = [
   'assets/document.css',
   'assets/storage.js',
   'assets/merge.js',
+  'assets/doc-utils.js',
   'assets/app.js',
   'assets/ssv-logo.png',
   'assets/boiler-logo.png',
   'assets/icon-180.png',
+  'assets/brand/ssv-icon-256.png',
+  'assets/brand/ssv-logo-on-green-512.png',
   'assets/fonts/urbanist.woff2',
   /* offline bill readers (Bills screen), loaded only when a bill is read */
   'assets/vendor/pdfjs/pdf.min.js',
@@ -70,7 +73,7 @@ const ARCHIVE_TAG = '<script src="assets/archive-data.js"></script>';
 if (!html.includes(ARCHIVE_TAG)) throw new Error('quotation.html no longer loads the archive the way this script expects — check it');
 html = html.split(ARCHIVE_TAG).join('<!-- archive-data.js is not published on the website (make-web-dist.mjs) -->');
 if (!html.includes('<script src="assets/storage.js"></script>')) throw new Error('quotation.html no longer loads storage.js the expected way');
-html = html.replace('<script src="assets/storage.js"></script>', () => "<script>window.SSV_DEVICE_ROLE = 'web';</script>\n<script src=\"assets/storage.js\"></script>");
+html = html.replace('<script src="assets/storage.js"></script>', () => "<link rel=\"manifest\" href=\"manifest.webmanifest\">\n<script>window.SSV_DEVICE_ROLE = 'web';</script>\n<script src=\"assets/storage.js\"></script>");
 if (/signature\.png/.test(fs.readdirSync(path.join(DIST, 'assets')).join(' '))) throw new Error('the signature must not be published');
 html = html.replace('</head>', () =>
   '<meta name="robots" content="noindex, nofollow">\n' +
@@ -90,6 +93,50 @@ const WORKER_SRC = path.join(HERE, 'worker', 'index.js');
 if (!fs.existsSync(WORKER_SRC)) throw new Error('missing source file: worker/index.js');
 fs.copyFileSync(WORKER_SRC, path.join(DIST, '_worker.js'));
 bytes += fs.statSync(path.join(DIST, '_worker.js')).size;
+
+/* PWA manifest & offline-capable shell cache for Chrome/Edge/Android Add-to-Home-Screen */
+const MANIFEST = {
+  name: 'SSV Quotations & Invoices',
+  short_name: 'SSV Quotes',
+  description: 'SSV Engineering Works — Quotations, Delivery Challans & GST Invoices',
+  start_url: '/quotation.html',
+  scope: '/',
+  display: 'standalone',
+  background_color: '#0D4F40',
+  theme_color: '#0D4F40',
+  icons: [
+    { src: 'assets/icon-180.png', sizes: '180x180', type: 'image/png' },
+    { src: 'assets/brand/ssv-icon-256.png', sizes: '256x256', type: 'image/png' },
+    { src: 'assets/brand/ssv-logo-on-green-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }
+  ]
+};
+fs.writeFileSync(path.join(DIST, 'manifest.webmanifest'), JSON.stringify(MANIFEST, null, 2));
+bytes += fs.statSync(path.join(DIST, 'manifest.webmanifest')).size;
+
+const SW_JS = `/* SSV Quotations PWA service worker — network-first for fresh releases, cache fallback offline */
+const CACHE = 'ssv-pwa-v1';
+const SHELL = ['/', '/quotation.html', '/assets/ui.css', '/assets/document.css', '/assets/storage.js', '/assets/merge.js', '/assets/doc-utils.js', '/assets/app.js', '/manifest.webmanifest'];
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL).catch(() => {})).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+});
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const u = new URL(req.url);
+  if (u.origin !== location.origin || u.pathname.startsWith('/api/')) return;
+  e.respondWith(
+    fetch(req).then((res) => {
+      if (res && res.ok) caches.open(CACHE).then((c) => c.put(req, res.clone())).catch(() => {});
+      return res;
+    }).catch(() => caches.match(req))
+  );
+});
+`;
+fs.writeFileSync(path.join(DIST, 'sw.js'), SW_JS);
+bytes += fs.statSync(path.join(DIST, 'sw.js')).size;
 
 /* Cloudflare Pages reads this: keep search engines out, never frame the app, send no referrer */
 fs.writeFileSync(path.join(DIST, '_headers'),

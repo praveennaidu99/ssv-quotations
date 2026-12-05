@@ -54,6 +54,7 @@ if (leftUrls.length) throw new Error('ui.css still points at files that will not
 const doc = read('assets/document.css');
 const store = read('assets/storage.js');
 const mergeRules = read('assets/merge.js');
+const docUtils = read('assets/doc-utils.js');
 let js = read('assets/app.js');
 
 /* The logo and signature default to relative paths; inside a single file they have to
@@ -168,6 +169,8 @@ html = html
      still run, and simply have no way to add the PC's work to its own. */
   .replace('<script src="assets/merge.js"></script>',
     put('<script>\n/* ---- assets/merge.js ---- */\n' + inlineJs(mergeRules) + '\n</script>'))
+  .replace('<script src="assets/doc-utils.js"></script>',
+    put('<script>\n/* ---- assets/doc-utils.js ---- */\n' + inlineJs(docUtils) + '\n</script>'))
   .replace('<script src="assets/app.js"></script>',
     put(seedBlock + '<script>\n/* ---- assets/app.js ---- */\n' + inlineJs(js) + '\n</script>'));
 

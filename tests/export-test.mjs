@@ -85,6 +85,10 @@ try {
       streamText.includes('ARMTEC ENGINEERINGS') && streamText.includes('TEST ITEM NUMBER 1') &&
       !/\b3\s+Tr\b/.test(streamText) && !bigJpg && imgObjs <= 4,
       'images=' + imgObjs + ' bigJpg=' + bigJpg + ' size=' + (b.length / 1024 | 0) + ' KB');
+    const headCount = (streamText.match(/description of work/gi) || []).length;
+    ok('multi-page vector PDF repeats table header and prints Page X of Y footer',
+      headCount >= n && streamText.includes('Page 1 of ' + n) && streamText.includes('Page 2 of ' + n),
+      'headCount=' + headCount + ' pages=' + n);
   }
   // 4. Word (.docx OOXML)
   const readZipEntries = (buf) => {
@@ -281,6 +285,163 @@ try {
   ok('360px mobile Documents screen with Upload button has no sideways overflow',
     await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth && document.getElementById('btnUploadDoc').getBoundingClientRect().width > 0`));
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+
+  // 8. 12-Year QA Matrix: Company & Party address dedup/reload persistence, 2x2 HSN+Disc table/Word/PDF parity, header font & gap
+  await click(`document.querySelector('#tabs .tab[data-view="settings"]')`); await sleep(500);
+  const origCoAddr = await js(`document.getElementById('s_coAddress').value`);
+  const origFromAddr = await js(`document.getElementById('s_fromAddress').value`);
+  const origCoPhone = await js(`document.getElementById('s_coPhone').value`);
+  await type(`document.getElementById('s_coAddress')`, '42-31.Gayathri Nagar\n42-31.Gayathri Nagar');
+  await type(`document.getElementById('s_fromAddress')`, 'SSV ENGINEERING WORKS\nPLOT 15 MOULA ALI\nPLOT 15 MOULA ALI');
+  await type(`document.getElementById('s_coPhone')`, 'Ph: 8247032775, 8247032775');
+  // Switch view immediately & reload without artificial delay to test sync race
+  await click(`document.querySelector('#tabs .tab[data-view="home"]')`); await sleep(120);
+  await js(`location.reload()`); await sleep(2800);
+  const savedCo = await js(`SSVStore.loadAll().then(d=>({a:d.settings.company.address,f:d.settings.company.fromAddress,p:d.settings.company.phone}))`);
+  ok('Company address & phone deduplicate repeated lines/names and persist immediately across reload',
+    savedCo.a === '42-31.Gayathri Nagar' && savedCo.f === 'PLOT 15 MOULA ALI' && savedCo.p === 'Ph: 8247032775',
+    JSON.stringify(savedCo));
+  // Restore original SSV header lines cleanly
+  await click(`document.querySelector('#tabs .tab[data-view="settings"]')`); await sleep(400);
+  await type(`document.getElementById('s_coAddress')`, origCoAddr);
+  await type(`document.getElementById('s_fromAddress')`, origFromAddr);
+  await type(`document.getElementById('s_coPhone')`, origCoPhone);
+  await sleep(150);
+
+  // Customer address cleanup + zero duplicate save
+  await click(`document.getElementById('btnNewQuote')`); await sleep(400);
+  await click(`document.querySelector('#newDocChoices button[data-layout="A"]')`); await sleep(700);
+  await type(`document.getElementById('c_name')`, 'ALPHA BOILERS PVT LTD');
+  await type(`document.getElementById('c_address')`, 'ALPHA BOILERS PVT LTD #44/2, IDA, Hyderabad-500055, Telangana, India. Cell: 9848011223\n#44/2, IDA, Hyderabad-500055\nPin : 500055\nCell : 98480 11223');
+  await type(`document.getElementById('c_pin')`, '500055');
+  await type(`document.getElementById('c_state')`, 'Telangana');
+  await type(`document.getElementById('c_phone')`, '9848011223, 98480 11223');
+  await type(`document.getElementById('c_gstin')`, '36ABCFA1234K1Z5');
+  await type(`document.getElementById('c_email')`, 'alpha@example.com');
+  await click(`document.getElementById('btnSaveCustomer')`); await sleep(350);
+  await click(`document.getElementById('btnSaveCustomer')`); await sleep(350);
+  const custCleanup = await js(`SSVStore.loadAll().then(d=>({matches:d.customers.filter(c=>c.name==='ALPHA BOILERS PVT LTD'),html:document.querySelector('#sheet .d-grid').innerText}))`);
+  ok('Save customer cleans repeated name/cell/pin lines, prevents duplicates on re-save & never glues email+GSTIN',
+    custCleanup.matches.length === 1 && custCleanup.matches[0].phone === '9848011223' &&
+    custCleanup.matches[0].address === '#44/2, IDA, Hyderabad-500055' &&
+    !/ALPHA BOILERS PVT LTD[\r\n]+ALPHA BOILERS/i.test(custCleanup.html) && !/example\.comGSTIN/i.test(custCleanup.html),
+    JSON.stringify({ cnt: custCleanup.matches.length, phone: custCleanup.matches[0]?.phone, addr: custCleanup.matches[0]?.address }));
+
+  // Check dynamic HSN column hiding (2x2 matrix across layouts A, C, C2) + header typography + gap
+  await type(`[...document.querySelectorAll('#linesBody [data-f="description"]')].at(-1)`, 'STEAM VALVE 2 INCH');
+  await type(`[...document.querySelectorAll('#linesBody [data-f="hsn"]')].at(-1)`, '   '); // whitespace counts as empty
+  await type(`[...document.querySelectorAll('#linesBody [data-f="unitPrice"]')].at(-1)`, '15000');
+  await sleep(300);
+  const noHsnNoDisc = await js(`(()=>{const s=document.getElementById('sheet'),hls=[...s.querySelectorAll('.d-hline')],hl=hls.at(-1).getBoundingClientRect(),t=s.querySelector('.d-title').getBoundingClientRect(),g=s.querySelector('.d-grid').getBoundingClientRect(),lr=s.querySelector('.d-head-logo img')?.getBoundingClientRect(),sc=s.getBoundingClientRect().width/s.offsetWidth||1;let logoOverlap=false;if(lr){for(const h of hls){const rg=document.createRange();rg.selectNodeContents(h);const tr=rg.getBoundingClientRect();if(lr.bottom>tr.top+1&&lr.right>tr.left+1)logoOverlap=true;}}return {ths:[...s.querySelectorAll('table.d-items thead th')].map(x=>x.textContent.trim()),cols:s.querySelectorAll('table.d-items colgroup col').length,hPt:parseFloat(getComputedStyle(s.querySelector('.d-hline')).fontSize)*0.75,logoOverlap,titleGap:Math.round(((g.top-t.bottom)/sc)*10)/10,hGap:Math.round(((t.top-hl.bottom)/sc)*10)/10,pages:document.getElementById('pageCount').textContent};})()`);
+  ok('Grid invoice omits HSN when blank/whitespace, increases header pt (>=8.4pt), adds gap & fits 1 page',
+    noHsnNoDisc.cols === 5 && !noHsnNoDisc.ths.some((t) => /HSN/i.test(t)) &&
+    noHsnNoDisc.hPt >= 8.4 && !noHsnNoDisc.logoOverlap && noHsnNoDisc.titleGap >= 9 && noHsnNoDisc.hGap >= 7 && /1 page/i.test(noHsnNoDisc.pages),
+    JSON.stringify(noHsnNoDisc));
+  await shot('qa-invoice-clean.png');
+
+  // Test No HSN + Discount ON in Grid Invoice (catches old cols.length===7 bug in Word export!)
+  await type(`[...document.querySelectorAll('#linesBody [data-f="discountPct"]')].at(-1)`, '10');
+  await sleep(250);
+  fs.readdirSync(dl).forEach((f) => fs.unlinkSync(path.join(dl, f)));
+  await click(`document.getElementById('btnWord')`);
+  const noHsnDiscDoc = await waitFile(/\.docx$/);
+  const noHsnDiscXml = noHsnDiscDoc ? readZipEntries(fs.readFileSync(path.join(dl, noHsnDiscDoc))).get('word/document.xml')?.toString('utf8') || '' : '';
+  const noHsnDiscGrids = [...noHsnDiscXml.matchAll(/<w:tblGrid>(.*?)<\/w:tblGrid>/g)].map((m) => [...m[1].matchAll(/w:w="(\d+)"/g)].map((x) => Number(x[1])));
+  const itemGridDisc = noHsnDiscGrids.find((g) => g.length === 6);
+  ok('Grid invoice with Disc ON & NO HSN exports valid 6-col Word table without Disc/HSN column mixup',
+    !!itemGridDisc && itemGridDisc.reduce((a, b) => a + b, 0) === 10546 && noHsnDiscXml.includes('Disc.') && !noHsnDiscXml.includes('HSN/SAC'),
+    JSON.stringify({ itemGridDisc, sum: itemGridDisc?.reduce((a, b) => a + b, 0) }));
+
+  // Test Letterhead Quotation (C) & Proforma (C2) without HSN -> then enable HSN live
+  await click(`document.getElementById('btnNewQuote')`); await sleep(400);
+  await click(`document.querySelector('#newDocChoices button[data-layout="C"]')`); await sleep(600);
+  await type(`[...document.querySelectorAll('#linesBody [data-f="description"]')].at(-1)`, 'BOILER ANNUAL INSPECTION');
+  await type(`[...document.querySelectorAll('#linesBody [data-f="unitPrice"]')].at(-1)`, '22000');
+  await sleep(250);
+  const qCNoHsn = await js(`(()=>{const s=document.getElementById('sheet'),sc=s.getBoundingClientRect().width/s.offsetWidth||1;return {cols:s.querySelectorAll('table.d-citems colgroup col').length,ths:[...s.querySelectorAll('table.d-citems thead th')].map(x=>x.textContent.trim()),gap:Math.round(((s.querySelector('table.d-citems').getBoundingClientRect().top-s.querySelector('.d-cletter').getBoundingClientRect().bottom)/sc)*10)/10};})()`);
+  ok('Letterhead Quotation omits HSN column cleanly and keeps top gap before items table',
+    qCNoHsn.cols === 5 && !qCNoHsn.ths.some((t) => /HSN/i.test(t)) && qCNoHsn.gap >= 12,
+    JSON.stringify(qCNoHsn));
+  // Adding an HSN code dynamically restores the column immediately
+  await type(`[...document.querySelectorAll('#linesBody [data-f="hsn"]')].at(-1)`, '998719');
+  await sleep(200);
+  ok('Typing an HSN code dynamically restores the HSN/SAC column',
+    (await js(`document.querySelectorAll('#sheet table.d-citems colgroup col').length`)) === 6);
+
+  // Also test Proforma (C2) without HSN -> 3 columns
+  await click(`document.getElementById('btnNewQuote')`); await sleep(400);
+  await click(`document.querySelector('#newDocChoices button[data-layout="C2"]')`); await sleep(600);
+  await type(`[...document.querySelectorAll('#linesBody [data-f="description"]')].at(-1)`, 'TURNKEY STEAM PIPING');
+  await type(`[...document.querySelectorAll('#linesBody [data-f="unitPrice"]')].at(-1)`, '80000');
+  await sleep(250);
+  const c2NoHsn = await js(`({cols:document.querySelectorAll('#sheet table.d-c2items colgroup col').length,ths:[...document.querySelectorAll('#sheet table.d-c2items thead th')].map(x=>x.textContent.trim()),totCells:document.querySelector('#sheet tr.d-c2sum')?.children.length})`);
+  ok('Proforma C2 omits HSN column when blank (3 columns and 3 summary cells)',
+    c2NoHsn.cols === 3 && c2NoHsn.totCells === 3 && !c2NoHsn.ths.some((t) => /HSN/i.test(t)),
+    JSON.stringify(c2NoHsn));
+  // Export & re-upload the 5-column (no HSN) Quotation Word .docx to test parser round-trip
+  await click(`document.getElementById('btnNewQuote')`); await sleep(400);
+  await click(`document.querySelector('#newDocChoices button[data-layout="C"]')`); await sleep(600);
+  await type(`document.getElementById('c_name')`, 'PARITY MILLS');
+  await type(`[...document.querySelectorAll('#linesBody [data-f="description"]')].at(-1)`, 'BOILER NOZZLE');
+  await type(`[...document.querySelectorAll('#linesBody [data-f="qty"]')].at(-1)`, '4');
+  await type(`[...document.querySelectorAll('#linesBody [data-f="unitPrice"]')].at(-1)`, '3500');
+  await sleep(250);
+  fs.readdirSync(dl).forEach((f) => fs.unlinkSync(path.join(dl, f)));
+  await click(`document.getElementById('btnWord')`);
+  const noHsnWord = await waitFile(/\.docx$/);
+  await click(`document.querySelector('#tabs .tab[data-view="history"]')`); await sleep(500);
+  if (noHsnWord) {
+    const upDoc3 = await send('DOM.getDocument', {});
+    const upIn3 = await send('DOM.querySelector', { nodeId: upDoc3.result.root.nodeId, selector: '#docUploadFile' });
+    await send('DOM.setFileInputFiles', { nodeId: upIn3.result.nodeId, files: [path.join(dl, noHsnWord)] }); await sleep(900);
+    const rt = await js(`([...document.querySelectorAll('#docUpLinesBody tr')].map(r=>({d:r.querySelector('[data-upf="description"]')?.value,q:r.querySelector('[data-upf="qty"]')?.value,p:r.querySelector('[data-upf="unitPrice"]')?.value})))`);
+    ok('Re-uploading exported No-HSN Word .docx parses Qty & Unit Rate accurately',
+      rt.some((x) => /BOILER NOZZLE/.test(x.d) && Number(x.q) === 4 && Number(x.p) === 3500),
+      JSON.stringify(rt));
+    await click(`document.getElementById('docUpSkip')`);
+  } else ok('No-HSN Word .docx roundtrip', false);
+
+  // Pre-print sanity banner: interstate buyer with manually overridden CGST+SGST + ₹0 rate
+  await click(`document.getElementById('btnNewQuote')`); await sleep(400);
+  await click(`document.querySelector('#newDocChoices button[data-layout="A"]')`); await sleep(500);
+  await type(`document.getElementById('c_gstin')`, '27AABCU9603R1ZN');
+  await type(`[...document.querySelectorAll('#linesBody [data-f="description"]')].at(-1)`, 'SANITY VALVE');
+  await type(`[...document.querySelectorAll('#linesBody [data-f="unitPrice"]')].at(-1)`, '0');
+  await js(`(()=>{const t1=document.getElementById('t_tax1Label'),t2On=document.getElementById('t_tax2On'),t2=document.getElementById('t_tax2Label');t1.value='CGST';t1.dispatchEvent(new Event('input',{bubbles:true}));t1.dispatchEvent(new Event('change',{bubbles:true}));t2On.checked=true;t2On.dispatchEvent(new Event('change',{bubbles:true}));t2.value='SGST';t2.dispatchEvent(new Event('input',{bubbles:true}));t2.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await sleep(250);
+  const san1 = await js(`({hid:document.getElementById('editorSanity').hidden,codes:[...document.querySelectorAll('#editorSanity [data-es]')].map(x=>x.dataset.es)})`);
+  ok('Sanity banner warns on interstate CGST/SGST mismatch and ₹0 rate',
+    !san1.hid && san1.codes.includes('tax_interstate') && san1.codes.includes('zero_rate'), JSON.stringify(san1));
+  await type(`[...document.querySelectorAll('#linesBody [data-f="unitPrice"]')].at(-1)`, '4500');
+  await js(`(()=>{const t1=document.getElementById('t_tax1Label'),t2On=document.getElementById('t_tax2On');t1.value='IGST';t1.dispatchEvent(new Event('input',{bubbles:true}));t1.dispatchEvent(new Event('change',{bubbles:true}));t2On.checked=false;t2On.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await sleep(250);
+  ok('Sanity banner clears once IGST and item rate are fixed',
+    await js(`document.getElementById('editorSanity').hidden`));
+
+  // Mobile sticky summary bar on 360px Editor without Assist FAB overlap
+  await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 780, deviceScaleFactor: 2, mobile: true }); await sleep(400);
+  const meb = await js(`(()=>{const b=document.getElementById('mobileEditorBar').getBoundingClientRect(),f=document.getElementById('assistFab').getBoundingClientRect();return {w:b.width,h:b.height,right:b.right,fabLeft:f.left,net:document.getElementById('mebNet').textContent,grand:document.getElementById('mebGrand').textContent};})()`);
+  ok('Mobile sticky summary bar renders cleanly at 360px without overlapping Assist FAB',
+    meb.w > 180 && meb.h > 30 && meb.right <= meb.fabLeft + 1 && /4,500/.test(meb.net) && /5,310/.test(meb.grand), JSON.stringify(meb));
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }); await sleep(300);
+
+  // One-click duplicate customer merger in Customers view
+  await click(`document.querySelector('#tabs .tab[data-view="customers"]')`); await sleep(400);
+  await click(`document.getElementById('btnAddCustomer')`); await sleep(200);
+  await type(`document.getElementById('cd_name')`, 'DELTA DUP TEST');
+  await type(`document.getElementById('cd_gstin')`, '36AABCU9603R1ZO');
+  await type(`document.getElementById('cd_address')`, 'Plot 9, IDA');
+  await click(`document.getElementById('cdSave')`); await sleep(500);
+  await js(`(async()=>{await SSVStore.write({customers:[{id:'dup2',name:'DELTA DUP TEST',address:'',pin:'',state:'Telangana',phone:'9848011223',gstin:'36AABCU9603R1ZO',contact:'',email:'',aliases:[],notes:'',updatedAt:new Date().toISOString()}]});location.reload()})()`);
+  await sleep(1600);
+  await click(`document.querySelector('#tabs .tab[data-view="customers"]')`); await sleep(400);
+  const dupBtnTxt = await js(`document.querySelector('[data-merge-dups]')?.textContent||''`);
+  if (dupBtnTxt) await click(`document.querySelector('[data-merge-dups]')`);
+  await sleep(400);
+  const afterMergeCnt = await js(`SSVStore.loadAll().then(d=>d.customers.filter(c=>c.name==='DELTA DUP TEST').length)`);
+  ok('One-click Duplicate Customer Merger consolidates matching GSTIN records',
+    /Merge \d+ duplicate/i.test(dupBtnTxt) && afterMergeCnt === 1,
+    JSON.stringify({ dupBtnTxt, afterMergeCnt }));
 
   ok('no script errors', errors.length === 0, errors.slice(0, 3).join(' || '));
 } catch (e) { fail++; console.log('FAIL (crash)', e.message, errors.slice(0, 3)); }
