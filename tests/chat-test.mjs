@@ -12,7 +12,12 @@ const send = (m, p = {}) => new Promise((r) => { const i = ++id; P.set(i, r); ws
 const js = async (e) => { const r = await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true });
   if (r.result?.exceptionDetails) throw new Error(e.slice(0, 80) + ' -> ' + r.result.exceptionDetails.exception?.description); return r.result?.result?.value; };
 let pass = 0, fail = 0; const ok = (n, c, x = '') => { if (c) { pass++; console.log('PASS', n, x); } else { fail++; console.log('FAIL', n, x); } };
-const say = async (text, wait = 700) => { await js(`(()=>{const i=document.getElementById('assistInput');i.value=${JSON.stringify(text)};document.getElementById('assistForm').requestSubmit();})()`); await sleep(wait); };
+const say = async (text, wait = 700) => {
+  await js(`(()=>{const i=document.getElementById('assistInput');i.value=${JSON.stringify(text)};document.getElementById('assistForm').requestSubmit();})()`);
+  await sleep(Math.min(wait, 250));
+  for (let w = 0; w < 30 && await js(`!!document.querySelector('#assistLog .as-wait')`); w++) await sleep(200);
+  await sleep(Math.max(150, wait - 250));
+};
 const lastReply = () => js(`[...document.querySelectorAll('#assistLog .as-assistant')].pop()?.textContent||''`);
 const lines = () => js(`[...document.querySelectorAll('#linesBody tr')].map(tr=>[tr.querySelector('[data-f="qty"]')?.value, tr.querySelector('[data-f="description"]')?.value, tr.querySelector('[data-f="unitPrice"]')?.value].join('|')).filter(x=>!/^\\|?\\|/.test(x)&&x.split('|')[1])`);
 
@@ -36,7 +41,9 @@ try {
   await send('Page.enable'); await send('Runtime.enable');
   await send('Fetch.enable', { patterns: [{ urlPattern: SB + '/*' }, { urlPattern: WK + '/*' }] });
   await send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 950, deviceScaleFactor: 1, mobile: false });
-  await send('Page.navigate', { url }); await sleep(2500);
+  await send('Page.navigate', { url });
+  for (let w = 0; w < 45 && !(await js(`typeof window.SSVStore !== 'undefined' && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(200);
 
   const base = await js(`SSVStore.loadAll()`);
   base.customers = [
@@ -48,7 +55,9 @@ try {
     { id: 'p3', description: 'GASKET', hsn: '4016', unit: 'Nos', unitPrice: 200, rateHistory: [], aliases: [], useCount: 9 }];
   base.quotes = [];
   await js(`SSVStore.replaceAll(${JSON.stringify(base)})`);
-  await send('Page.reload'); await sleep(2500);
+  await js(`window.__oldPage=true`); await send('Page.reload');
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.SSVStore !== 'undefined' && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(200);
 
   /* the button is at the bottom of the sidebar and opens the panel */
   const pos = await js(`(()=>{const b=document.getElementById('assistOpen').getBoundingClientRect();const n=document.getElementById('tabs').getBoundingClientRect();return {b:b.bottom,n:n.bottom,vis:b.width>0}})()`);

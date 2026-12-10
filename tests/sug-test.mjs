@@ -8,7 +8,9 @@ for (let i = 0; i < 50 && !ws; i++) { try { const l = await (await fetch(`http:/
 if (ws.readyState !== 1) await new Promise(r => ws.addEventListener('open', r));
 ws.addEventListener('message', e => { const m = JSON.parse(e.data); if (m.id && P.has(m.id)) { P.get(m.id)(m); P.delete(m.id); } if (m.method==='Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog',{accept:true}); });
 await send('Page.enable'); await send('Runtime.enable'); await send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 1500, deviceScaleFactor: 1, mobile: false });
-await send('Page.navigate', { url }); await sleep(3000);
+await send('Page.navigate', { url });
+for (let w = 0; w < 45 && !(await js(`typeof window.SSVStore !== 'undefined' && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+await sleep(250);
 await js(`document.getElementById('btnNewQuote').click()`); await sleep(700);
 let pass=0, fail=0; const ok=(n,c,x='')=>{ if(c){pass++;console.log('PASS',n,x)} else {fail++;console.log('FAIL',n,x)} };
 const type = async (sel, v) => js(`(()=>{const i=${sel};i.focus();i.value=${JSON.stringify(v)};i.dispatchEvent(new Event('input',{bubbles:true}));})()`);

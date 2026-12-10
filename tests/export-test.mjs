@@ -14,7 +14,19 @@ let pass = 0, fail = 0; const ok = (n, c, x = '') => { if (c) { pass++; console.
 const type = (sel, v) => js(`(()=>{const i=${sel};i.focus();i.value=${JSON.stringify(v)};i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
 const click = (sel) => js(`(()=>{const b=${sel};if(!b)throw new Error('no element: ${sel.replace(/'/g, '')}');b.click();})()`);
 const shot = async (name, full) => { const r = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: !!full }); fs.writeFileSync(path.join(out, name), Buffer.from(r.result.data, 'base64')); };
-const waitFile = async (re, ms = 20000) => { for (let t = 0; t < ms; t += 250) { const f = fs.readdirSync(dl).find((x) => re.test(x) && !x.endsWith('.crdownload')); if (f) return f; await sleep(250); } return null; };
+const waitFile = async (re, ms = 20000) => {
+  for (let t = 0; t < ms; t += 200) {
+    const f = fs.readdirSync(dl).find((x) => re.test(x) && !x.endsWith('.crdownload'));
+    if (f) {
+      try {
+        const p = path.join(dl, f), s1 = fs.statSync(p).size;
+        if (s1 > 0) { await sleep(150); if (fs.statSync(p).size === s1) return f; }
+      } catch {}
+    }
+    await sleep(200);
+  }
+  return null;
+};
 try {
   for (let i = 0; i < 200 && !ws; i++) { try { const l = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); const p = l.find((t) => t.type === 'page'); if (p) ws = new WebSocket(p.webSocketDebuggerUrl); } catch {} await sleep(200); }
   if (ws.readyState !== 1) await new Promise((r) => ws.addEventListener('open', r));
@@ -24,7 +36,9 @@ try {
   await send('Page.enable'); await send('Runtime.enable');
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dl });
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await send('Page.navigate', { url }); await sleep(3000);
+  await send('Page.navigate', { url });
+  for (let w = 0; w < 45 && !(await js(`typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
 
   // 1. first visit
   ok('empty device shows the "bring in your data" card', !(await js(`document.getElementById('homeStart').hidden`)));
@@ -153,6 +167,11 @@ try {
       xml.includes('Billing Address:') && xml.includes('Shipping Address:') &&
       !xml.includes('@gmail.comGSTIN:'),
       'domTables=' + domTablesA + ' grids=' + JSON.stringify(gridSums));
+    const mediaCnt = [...entries.keys()].filter((k) => /^word\/media\//.test(k)).length;
+    ok('Grid Invoice Word .docx embeds Bank Payment details and Signature image cleanly',
+      xml.includes('Payment details:') && xml.includes('AXIS BANK') && xml.includes('922020001498870') && xml.includes('UTIB0000427') &&
+      mediaCnt >= 2 && xml.includes('w:keepNext'),
+      'bank=' + xml.includes('AXIS BANK') + ' media=' + mediaCnt + ' keepNext=' + xml.includes('w:keepNext'));
   } else ok('Grid Invoice .docx downloaded', false);
   // Check Delivery Challan (B) also keeps items + NET TOTAL + Grand Total in ONE table
   await click(`document.getElementById('btnNewQuote')`); await sleep(400);
@@ -296,7 +315,8 @@ try {
   await type(`document.getElementById('s_coPhone')`, 'Ph: 8247032775, 8247032775');
   // Switch view immediately & reload without artificial delay to test sync race
   await click(`document.querySelector('#tabs .tab[data-view="home"]')`); await sleep(120);
-  await js(`location.reload()`); await sleep(2800);
+  await js(`window.__oldPage=true;location.reload()`); await sleep(250);
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.SSVStore !== 'undefined' && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
   const savedCo = await js(`SSVStore.loadAll().then(d=>({a:d.settings.company.address,f:d.settings.company.fromAddress,p:d.settings.company.phone}))`);
   ok('Company address & phone deduplicate repeated lines/names and persist immediately across reload',
     savedCo.a === '42-31.Gayathri Nagar' && savedCo.f === 'PLOT 15 MOULA ALI' && savedCo.p === 'Ph: 8247032775',
@@ -333,9 +353,9 @@ try {
   await type(`[...document.querySelectorAll('#linesBody [data-f="unitPrice"]')].at(-1)`, '15000');
   await sleep(300);
   const noHsnNoDisc = await js(`(()=>{const s=document.getElementById('sheet'),hls=[...s.querySelectorAll('.d-hline')],hl=hls.at(-1).getBoundingClientRect(),t=s.querySelector('.d-title').getBoundingClientRect(),g=s.querySelector('.d-grid').getBoundingClientRect(),lr=s.querySelector('.d-head-logo img')?.getBoundingClientRect(),sc=s.getBoundingClientRect().width/s.offsetWidth||1;let logoOverlap=false;if(lr){for(const h of hls){const rg=document.createRange();rg.selectNodeContents(h);const tr=rg.getBoundingClientRect();if(lr.bottom>tr.top+1&&lr.right>tr.left+1)logoOverlap=true;}}return {ths:[...s.querySelectorAll('table.d-items thead th')].map(x=>x.textContent.trim()),cols:s.querySelectorAll('table.d-items colgroup col').length,hPt:parseFloat(getComputedStyle(s.querySelector('.d-hline')).fontSize)*0.75,logoOverlap,titleGap:Math.round(((g.top-t.bottom)/sc)*10)/10,hGap:Math.round(((t.top-hl.bottom)/sc)*10)/10,pages:document.getElementById('pageCount').textContent};})()`);
-  ok('Grid invoice omits HSN when blank/whitespace, increases header pt (>=8.4pt), adds gap & fits 1 page',
+  ok('Grid invoice omits HSN when blank/whitespace, uses 10pt header, adds gap & fits 1 page',
     noHsnNoDisc.cols === 5 && !noHsnNoDisc.ths.some((t) => /HSN/i.test(t)) &&
-    noHsnNoDisc.hPt >= 8.4 && !noHsnNoDisc.logoOverlap && noHsnNoDisc.titleGap >= 9 && noHsnNoDisc.hGap >= 7 && /1 page/i.test(noHsnNoDisc.pages),
+    noHsnNoDisc.hPt >= 9.8 && !noHsnNoDisc.logoOverlap && noHsnNoDisc.titleGap >= 9 && noHsnNoDisc.hGap >= 7 && /1 page/i.test(noHsnNoDisc.pages),
     JSON.stringify(noHsnNoDisc));
   await shot('qa-invoice-clean.png');
 
@@ -364,22 +384,24 @@ try {
     JSON.stringify(qCNoHsn));
   // Adding an HSN code dynamically restores the column immediately
   await type(`[...document.querySelectorAll('#linesBody [data-f="hsn"]')].at(-1)`, '998719');
-  await sleep(200);
+  await sleep(350);
   ok('Typing an HSN code dynamically restores the HSN/SAC column',
     (await js(`document.querySelectorAll('#sheet table.d-citems colgroup col').length`)) === 6);
 
   // Also test Proforma (C2) without HSN -> 3 columns
-  await click(`document.getElementById('btnNewQuote')`); await sleep(400);
+  await click(`document.getElementById('btnNewQuote')`);
+  for (let w = 0; w < 15 && await js(`document.getElementById('newDocDialog').hidden`); w++) await sleep(150);
   await click(`document.querySelector('#newDocChoices button[data-layout="C2"]')`); await sleep(600);
   await type(`[...document.querySelectorAll('#linesBody [data-f="description"]')].at(-1)`, 'TURNKEY STEAM PIPING');
   await type(`[...document.querySelectorAll('#linesBody [data-f="unitPrice"]')].at(-1)`, '80000');
-  await sleep(250);
+  await sleep(300);
   const c2NoHsn = await js(`({cols:document.querySelectorAll('#sheet table.d-c2items colgroup col').length,ths:[...document.querySelectorAll('#sheet table.d-c2items thead th')].map(x=>x.textContent.trim()),totCells:document.querySelector('#sheet tr.d-c2sum')?.children.length})`);
   ok('Proforma C2 omits HSN column when blank (3 columns and 3 summary cells)',
     c2NoHsn.cols === 3 && c2NoHsn.totCells === 3 && !c2NoHsn.ths.some((t) => /HSN/i.test(t)),
     JSON.stringify(c2NoHsn));
   // Export & re-upload the 5-column (no HSN) Quotation Word .docx to test parser round-trip
-  await click(`document.getElementById('btnNewQuote')`); await sleep(400);
+  await click(`document.getElementById('btnNewQuote')`);
+  for (let w = 0; w < 15 && await js(`document.getElementById('newDocDialog').hidden`); w++) await sleep(150);
   await click(`document.querySelector('#newDocChoices button[data-layout="C"]')`); await sleep(600);
   await type(`document.getElementById('c_name')`, 'PARITY MILLS');
   await type(`[...document.querySelectorAll('#linesBody [data-f="description"]')].at(-1)`, 'BOILER NOZZLE');
@@ -398,7 +420,11 @@ try {
     ok('Re-uploading exported No-HSN Word .docx parses Qty & Unit Rate accurately',
       rt.some((x) => /BOILER NOZZLE/.test(x.d) && Number(x.q) === 4 && Number(x.p) === 3500),
       JSON.stringify(rt));
-    await click(`document.getElementById('docUpSkip')`);
+    await click(`document.getElementById('docUpMakeInv')`); await sleep(400);
+    ok('Upload modal "Convert to GST Invoice" opens INVOICE editor with items ready to edit',
+      !(await js(`document.getElementById('view-editor').hidden`)) &&
+      (await js(`document.querySelector('#sheet .d-title')?.textContent`)) === 'INVOICE' &&
+      (await js(`document.querySelector('#linesBody [data-f="description"]')?.value || ''`)).includes('BOILER NOZZLE'));
   } else ok('No-HSN Word .docx roundtrip', false);
 
   // Pre-print sanity banner: interstate buyer with manually overridden CGST+SGST + ₹0 rate
@@ -432,8 +458,9 @@ try {
   await type(`document.getElementById('cd_gstin')`, '36AABCU9603R1ZO');
   await type(`document.getElementById('cd_address')`, 'Plot 9, IDA');
   await click(`document.getElementById('cdSave')`); await sleep(500);
-  await js(`(async()=>{await SSVStore.write({customers:[{id:'dup2',name:'DELTA DUP TEST',address:'',pin:'',state:'Telangana',phone:'9848011223',gstin:'36AABCU9603R1ZO',contact:'',email:'',aliases:[],notes:'',updatedAt:new Date().toISOString()}]});location.reload()})()`);
-  await sleep(1600);
+  await js(`(async()=>{await SSVStore.write({customers:[{id:'dup2',name:'DELTA DUP TEST',address:'',pin:'',state:'Telangana',phone:'9848011223',gstin:'36AABCU9603R1ZO',contact:'',email:'',aliases:[],notes:'',updatedAt:new Date().toISOString()}]});window.__oldPage=true;location.reload()})()`);
+  await sleep(250);
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.SSVStore !== 'undefined' && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
   await click(`document.querySelector('#tabs .tab[data-view="customers"]')`); await sleep(400);
   const dupBtnTxt = await js(`document.querySelector('[data-merge-dups]')?.textContent||''`);
   if (dupBtnTxt) await click(`document.querySelector('[data-merge-dups]')`);
@@ -442,6 +469,51 @@ try {
   ok('One-click Duplicate Customer Merger consolidates matching GSTIN records',
     /Merge \d+ duplicate/i.test(dupBtnTxt) && afterMergeCnt === 1,
     JSON.stringify({ dupBtnTxt, afterMergeCnt }));
+
+  // Target Total reverse calculation + Uploaded Quotation -> GST Invoice button + No Orphan Signature page
+  await click(`document.getElementById('btnNewQuote')`); await sleep(350);
+  await click(`document.querySelector('#newDocChoices button[data-layout="A"]')`); await sleep(500);
+  await type(`document.getElementById('c_name')`, 'TARGET TEST CO');
+  await type(`[...document.querySelectorAll('#linesBody [data-f="description"]')].at(-1)`, 'STEAM HEADER');
+  await type(`[...document.querySelectorAll('#linesBody [data-f="unitPrice"]')].at(-1)`, '50000');
+  await click(`document.getElementById('btnTargetTotOpen')`); await sleep(150);
+  await type(`document.getElementById('tt_amount')`, '100000');
+  await click(`document.getElementById('btnTargetTotApply')`); await sleep(300);
+  ok('Target Total reverse calculator scales rate cleanly to match ₹1,00,000 Grand Total',
+    (await js(`document.getElementById('totalsPreview').textContent`)).includes('₹1,00,000'),
+    await js(`document.getElementById('totalsPreview').textContent`));
+
+  // Orphan signature prevention: create borderline 21-item document where signature alone would spill past 283mm
+  for (let k = 0; k < 21; k++) {
+    await click(`document.getElementById('btnAddLine')`); await sleep(40);
+    await type(`[...document.querySelectorAll('#linesBody [data-f="description"]')].at(-1)`, 'BORDERLINE ITEM ' + (k + 1));
+    await js(`document.getElementById('acPanel').hidden=true`);
+    await type(`[...document.querySelectorAll('#linesBody [data-f="unitPrice"]')].at(-1)`, '1000');
+  }
+  await sleep(400);
+  fs.readdirSync(dl).forEach((f) => fs.unlinkSync(path.join(dl, f)));
+  await click(`document.getElementById('btnPdf')`);
+  const orphanPdf = await waitFile(/\.pdf$/);
+  let lastPageHasContentBeforeSign = true;
+  if (orphanPdf) {
+    const ob = fs.readFileSync(path.join(dl, orphanPdf));
+    const olat = ob.toString('latin1');
+    const stMatches = [...olat.matchAll(/stream\r?\n([\s\S]*?)\r?\n?endstream/g)];
+    const textPages = [];
+    for (const m of stMatches) {
+      const hdrLen = m[0].startsWith('stream\r\n') ? 8 : 7;
+      try {
+        const s = zlib.inflateSync(ob.subarray(m.index + hdrLen, m.index + hdrLen + m[1].length)).toString('latin1');
+        if (/\)\s*Tj/.test(s)) textPages.push(s);
+      } catch {}
+    }
+    if (textPages.length >= 2) {
+      const lastTxt = textPages[textPages.length - 1];
+      lastPageHasContentBeforeSign = /(?:BORDERLINE ITEM|Grand Total|Payment details|Total incl\. Taxes|NET)/i.test(lastTxt);
+    }
+  }
+  ok('Multi-page PDF pulls closing table rows before Signature so last page never shows orphan signature alone',
+    !!orphanPdf && lastPageHasContentBeforeSign);
 
   ok('no script errors', errors.length === 0, errors.slice(0, 3).join(' || '));
 } catch (e) { fail++; console.log('FAIL (crash)', e.message, errors.slice(0, 3)); }

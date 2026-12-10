@@ -67,7 +67,9 @@ try {
   await send('Page.enable'); await send('Runtime.enable');
   await send('Fetch.enable', { patterns: [{ urlPattern: SB + '/*' }] });
   await send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
-  await send('Page.navigate', { url }); await sleep(2500);
+  await send('Page.navigate', { url });
+  for (let w = 0; w < 45 && !(await js(`typeof window.SSVStore !== 'undefined' && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
 
   /* ---------- seed: the old wrong tax default, an invoice with a payment, quotations, cash in, a messy customer, archive mistakes ---------- */
   const base = await data();
@@ -88,8 +90,10 @@ try {
     })
   ];
   base.bills = [{ id: 'b1', kind: 'cashin', party: 'Owner capital', gstin: '', billNo: '', date: iso(-3), taxable: 50000, cgst: 0, sgst: 0, igst: 0, total: 50000, mode: 'cash', cat: 'other', note: '', source: 'Cash book' }];
-  await js(`SSVStore.replaceAll(${JSON.stringify(base)})`);
-  await send('Page.reload'); await sleep(2500);
+  await js(`SSVStore.replaceAll(${JSON.stringify(base)});window.__oldPage=true`);
+  await send('Page.reload');
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.SSVStore !== 'undefined' && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
 
   /* #5 tax default */
   let d = await data();
@@ -217,7 +221,9 @@ try {
 
   /* #1 the website: login page when signed out + numbers only from the shared counter */
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.SSV_DEVICE_ROLE = 'web';` });
-  await send('Page.reload'); await sleep(2500);
+  await js(`window.__oldPage=true`); await send('Page.reload');
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
   ok('#1 website shows the branded login page with boiler logo when signed out', await js(`!document.getElementById('webAuthGate').hidden && document.getElementById('app').hidden && /boiler-logo\\.png/.test(document.querySelector('#webAuthGate .web-auth-logo')?.getAttribute('src')||'')`));
   await js(`localStorage.setItem('ssv.cloud.config', JSON.stringify({url:'${SB}', anonKey:'anon-key-for-testing-1234567890'}))`);
   await type(`document.getElementById('waEmail')`, 'owner@ssv.test');
@@ -274,19 +280,25 @@ try {
   // Magic link #access_token hash redirect auto-unlocks and cleans URL hash
   await js(`localStorage.removeItem('ssv.cloud.session')`);
   await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
-  await send('Page.navigate', { url: url + '#access_token=acc&refresh_token=ref&expires_in=3600&type=magiclink' }); await sleep(2400);
+  await send('Page.navigate', { url: url + '#access_token=acc&refresh_token=ref&expires_in=3600&type=magiclink' });
+  for (let w = 0; w < 40 && !(await js(`typeof window.__ssvNavBack === 'function' && document.getElementById('webAuthGate')?.hidden && location.hash === ''`)); w++) await sleep(200);
+  await sleep(200);
   ok('#1 clicking magic link unlocks workspace and cleans hash', await js(`document.getElementById('webAuthGate').hidden && !document.getElementById('app').hidden && location.hash === ''`));
 
   // token_hash query link verifies cleanly
   await js(`localStorage.removeItem('ssv.cloud.session')`);
   await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
-  await send('Page.navigate', { url: url + '?token_hash=th_test_99&type=signup' }); await sleep(2400);
+  await send('Page.navigate', { url: url + '?token_hash=th_test_99&type=signup' });
+  for (let w = 0; w < 40 && !(await js(`typeof window.__ssvNavBack === 'function' && document.getElementById('webAuthGate')?.hidden && location.search === ''`)); w++) await sleep(200);
+  await sleep(200);
   ok('#1 token_hash email link verifies and unlocks workspace', await js(`document.getElementById('webAuthGate').hidden && !document.getElementById('app').hidden && location.search === ''`));
 
   // Recovery link shows Set New Password form and updates password cleanly
   await js(`localStorage.removeItem('ssv.cloud.session')`);
   await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
-  await send('Page.navigate', { url: url + '#access_token=acc&refresh_token=ref&expires_in=3600&type=recovery' }); await sleep(2400);
+  await send('Page.navigate', { url: url + '#access_token=acc&refresh_token=ref&expires_in=3600&type=recovery' });
+  for (let w = 0; w < 40 && !(await js(`typeof window.__ssvNavBack === 'function' && !document.getElementById('webAuthGate')?.hidden && !document.getElementById('waResetWrap')?.hidden`)); w++) await sleep(200);
+  await sleep(200);
   ok('#1 recovery link opens inline Set New Password screen', await js(`!document.getElementById('webAuthGate').hidden && !document.getElementById('waResetWrap').hidden`));
   await type(`document.getElementById('waNewPass')`, 'newpass123');
   await type(`document.getElementById('waNewPass2')`, 'newpass123');

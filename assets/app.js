@@ -27,7 +27,10 @@ const {
   hasAnyHsn, gstinOk, phoneOk, pinOk, ewayOk, JUNK_LINE, DOC_START, GREETING, tidyName,
   dedupePhoneList, dedupeEmailList, cleanTextLinesOnly, cleanAddressText, cleanPartyObject,
   cleanCompanySettings, parseDocQtyAndUnit, parseDocRateCell, parseAssistPartySegment,
-  crc32Bytes, buildZipStore, docSanityWarnings, findDuplicateCustPairs
+  crc32Bytes, buildZipStore, docSanityWarnings, findDuplicateCustPairs,
+  reconstructTextFromWords, toPaise, fromPaise, calcLineAmountPaise, calcDocTotals, previewRepriceToTarget,
+  applyRepricePlan, normalizeDateString, parseXlsxSheetsFromEntries, normalizeExtractedDoc,
+  validateLayoutMetrics, repriceQuoteToTarget
 } = window.SSVDocUtils;
 
 function todayISO(offsetDays) {
@@ -92,7 +95,7 @@ function defaultDB() {
       defaultLayout: 'A',
       /* Printed above the proprietor's name on the letterhead layouts (C, C2), which
          sign off differently from the grid invoice. */
-      proprietor: 'Proprietor: G.Satheesh',
+      proprietor: 'Proprietor: G. Satheesh',
       signRoleC2: 'DIRECTOR OF THE COMPANY, G.SATHEESH',
       /* Printed under the customer block on layout C, as in the archive quotations. */
       stateCodeLine: 'TELANGANA STATE CODE 36',
@@ -222,6 +225,13 @@ function defaultDB() {
       signatureDataUrl: 'assets/signature.png',
       signWidthMm: 46,
       signSeeded: false,          // see load(): places the signature once, only once
+      signPosition: 'right',
+      signReservedMm: 11,
+      showCustSign: false,
+      custSignLabel: "Receiver's Signature",
+      showStamp: false,
+      stampDataUrl: '',
+      stampWidthMm: 30,
       eoe: 'E.&O.E'
     },
     customers: [],
@@ -408,6 +418,28 @@ function embedBundledSignature() {
     };
     fr.readAsDataURL(b);
   }).catch(() => { /* opened from a file: leave the path, it still prints */ });
+}
+
+function signatureApiUrl() {
+  if (typeof assistUrl === 'function') return assistUrl().replace(/\/api\/assist$/, '/api/signature');
+  return '/api/signature';
+}
+
+function fetchAuthorizedWebSignature() {
+  if (buildRole() !== 'web' || !DB || !DB.settings || DB.settings.signatureRemoved) return Promise.resolve(false);
+  const cur = String(DB.settings.signatureDataUrl || '');
+  if (/^data:/.test(cur)) return Promise.resolve(true);
+  if (typeof cloudReady !== 'function' || !cloudReady() || typeof fetch !== 'function') return Promise.resolve(false);
+  return cloudToken().then((tok) => fetch(signatureApiUrl(), { headers: { Authorization: 'Bearer ' + tok } }))
+    .then((r) => (r.ok ? r.json() : null))
+    .then((b) => {
+      if (!b || !/^data:image\//.test(String(b.dataUrl || ''))) return false;
+      DB.settings.signatureDataUrl = b.dataUrl;
+      touchSettings(); save();
+      if ($('signPreview')) renderImgPreview('signPreview', b.dataUrl, 'No signature');
+      if (Q) renderDocument();
+      return true;
+    }).catch(() => false);
 }
 
 /* ---------- format checks (2026-11-21) ----------
@@ -910,6 +942,25 @@ function runMigrations() {
     changed = true;
   }
 
+  /* Additive v3 document model fields (revision snapshots, otherCharges, numberHistory).
+     Strictly additive: never modifies existing numbers, totals, prices, or imported archive records. */
+  if (!m.v3DocModel) {
+    const addV3 = (q, isDoc) => {
+      if (!q || typeof q !== 'object') return;
+      let hit = false;
+      if (q.revision == null) { q.revision = 1; hit = true; }
+      if (!Array.isArray(q.revisions)) { q.revisions = []; hit = true; }
+      if (!Array.isArray(q.numberHistory)) { q.numberHistory = []; hit = true; }
+      if (q.otherCharges == null) { q.otherCharges = 0; hit = true; }
+      if (q.otherChargesTaxable == null) { q.otherChargesTaxable = true; hit = true; }
+      if (hit && isDoc) touchDoc(q.id);
+    };
+    DB.quotes.forEach((q) => addV3(q, true));
+    if (DB.working) { addV3(DB.working, false); touchWorking(); }
+    m.v3DocModel = true;
+    changed = true;
+  }
+
   if (changed) { touchMeta('appMigrations'); save(); }
 }
 
@@ -1181,7 +1232,7 @@ function lineAmount(l) {
   if (l.amountOverride != null && l.amountOverride !== '') return round2(num(l.amountOverride));
   const byExpr = parseRateExpr(l.rateExpr);
   if (byExpr != null) return byExpr;
-  return round2(num(l.qty) * num(l.unitPrice) * (1 - num(l.discountPct) / 100));
+  return round2(calcLineAmountPaise(l) / 100);
 }
 
 /** What a line WOULD come to from its own quantity and rate, ignoring any override.
@@ -1190,49 +1241,11 @@ function lineAmountComputed(l) {
   if (l.sectionHeading) return 0;
   const byExpr = parseRateExpr(l.rateExpr);
   if (byExpr != null) return byExpr;
-  return round2(num(l.qty) * num(l.unitPrice) * (1 - num(l.discountPct) / 100));
+  return round2((Math.round(num(l.qty) * 100) * Math.round(num(l.unitPrice) * 10000) * Math.round((100 - num(l.discountPct)) * 100)) / 10000000000);
 }
 
 function computeTotals(q) {
-  let netTotal = 0, taxableNet = 0, qtyTotal = 0, count = 0;
-
-  q.lines.forEach((l) => {
-    if (!printableLine(l) || l.sectionHeading) return;
-    const a = lineAmount(l);
-    netTotal += a;
-    if (l.taxable !== false) taxableNet += a;
-    qtyTotal += num(l.qty);
-    count++;
-  });
-  netTotal = round2(netTotal);
-  taxableNet = round2(taxableNet);
-
-  let discount = 0;
-  if (q.discountMode === 'pct')    discount = round2(netTotal * num(q.discountValue) / 100);
-  if (q.discountMode === 'amount') discount = round2(num(q.discountValue));
-  if (discount > netTotal) discount = netTotal;
-
-  const afterDiscount = round2(netTotal - discount);
-
-  // A document-level discount is spread across lines, so tax stays correct
-  // when some lines are taxable and others are not.
-  const share = netTotal > 0 ? taxableNet / netTotal : 0;
-  const taxBase = round2(taxableNet - discount * share);
-
-  // Each tax row is rounded to 2 dp so the printed rows add up to the total.
-  // A delivery challan moves goods rather than charging for them, so its template
-  // declares no tax rows at all and none are computed — the figures are not hidden
-  // at render time, they do not exist.
-  const taxRows = (template(q).tax === false ? [] : [q.tax1, q.tax2])
-    .filter((t) => t && t.on && num(t.rate) !== 0)
-    .map((t) => ({ label: t.label || 'Tax', rate: num(t.rate), amount: round2(taxBase * num(t.rate) / 100) }));
-
-  const taxSum = round2(taxRows.reduce((a, t) => a + t.amount, 0));
-  const totalIncl = round2(afterDiscount + taxSum);
-  const grand = q.roundGrandTotal ? Math.round(totalIncl) : totalIncl;
-
-  const computed = { netTotal, discount, afterDiscount, taxBase, taxRows, taxSum,
-                     totalIncl, grand, qtyTotal, count };
+  const computed = calcDocTotals(q, template(q).tax !== false);
 
   /* An imported document carries the figures it was ISSUED with. Most of the archive
      files gave up only part of their item table to the reader, so recomputing from the
@@ -1246,7 +1259,8 @@ function computeTotals(q) {
     const net = f.netTotal == null ? computed.netTotal : round2(f.netTotal);
     const sum = round2(rows.reduce((a, t) => a + num(t.amount), 0));
     return {
-      netTotal: net, discount: 0, afterDiscount: net, taxBase: net,
+      netTotal: net, discount: 0, afterDiscount: net, otherCharges: 0,
+      subtotalBeforeTax: net, taxBase: net,
       taxRows: rows, taxSum: sum,
       totalIncl: f.grand == null ? round2(net + sum) : round2(f.grand),
       grand: f.grand == null ? round2(net + sum) : round2(f.grand),
@@ -1522,6 +1536,8 @@ function newQuote(layout) {
     lines: [blankLine()],
     discountMode: 'none',
     discountValue: 0,
+    otherCharges: 0,
+    otherChargesTaxable: true,
     tax1: Object.assign({}, s.tax1),
     tax2: Object.assign({}, s.tax2),
     roundGrandTotal: s.roundGrandTotal !== false,
@@ -1531,6 +1547,10 @@ function newQuote(layout) {
     notes: '',
     terms: '',
     committed: false,
+    customNumber: false,
+    numberHistory: [],
+    revision: 1,
+    revisions: [],
 
     /* ---- provenance, set by the archive import and otherwise left alone ----
        A document created in the app has imported === false and no source. */
@@ -1554,22 +1574,151 @@ let Q;
 /* ---------------------------------------------------------
    7. View switching
    --------------------------------------------------------- */
-const VIEWS = ['home', 'editor', 'history', 'bills', 'money', 'items', 'customers', 'import', 'settings'];
+const VIEWS = ['home', 'customer', 'editor', 'history', 'bills', 'money', 'items', 'customers', 'import', 'settings'];
+let NAV_STACK = [];
+let NAV_SUPPRESS_POP = 0;
+let NAV_BOUND = false;
+let NAV_IN_POP = false;
+let CUR_VIEW = '';
+const CUST_HUB = { key: '', fy: 'all', tab: 'all', custId: '' };
 
-function showView(name) {
+function syncNavHistory(view, custKey, opts) {
+  opts = opts || {};
+  const entry = { ssvView: view, custKey: view === 'customer' ? String(custKey || '') : '' };
+  const top = NAV_STACK[NAV_STACK.length - 1];
+  const same = top && top.ssvView === entry.ssvView && top.custKey === entry.custKey;
+  if (opts.replace || !NAV_STACK.length) {
+    if (!NAV_STACK.length) NAV_STACK.push(entry);
+    else NAV_STACK[NAV_STACK.length - 1] = entry;
+    if (typeof history !== 'undefined' && history.replaceState) {
+      try { history.replaceState(entry, ''); } catch (e) {}
+    }
+    return;
+  }
+  if (same && !(history.state && history.state.ssvOverlay)) return;
+  if (!same) {
+    NAV_STACK.push(entry);
+    if (NAV_STACK.length > 50) NAV_STACK = NAV_STACK.slice(-50);
+  }
+  if (typeof history !== 'undefined') {
+    try {
+      if (history.state && history.state.ssvOverlay && history.replaceState) {
+        history.replaceState(entry, '');
+      } else if (history.pushState) {
+        history.pushState(entry, '');
+      }
+    } catch (e) {}
+  }
+}
+
+function topOpenOverlay() {
+  const ids = ['mergeDialog', 'convertQuoteDialog', 'docUploadDialog', 'payDialog', 'stmtDialog', 'custDialog', 'prodDialog', 'newDocDialog'];
+  for (let i = 0; i < ids.length; i++) {
+    const el = $(ids[i]);
+    if (el && !el.hidden) return el;
+  }
+  const ap = $('assistPanel');
+  if (ap && !ap.hidden) return ap;
+  return null;
+}
+
+function navBack(fallback) {
+  if (NAV_STACK.length > 1) {
+    if (typeof history !== 'undefined' && history.back) {
+      history.back();
+      return true;
+    }
+    NAV_STACK.pop();
+    const prev = NAV_STACK[NAV_STACK.length - 1];
+    if (prev && prev.ssvView === 'customer' && prev.custKey) CUST_HUB.key = prev.custKey;
+    showView((prev && prev.ssvView) || fallback || 'home', { fromPop: true });
+    return true;
+  }
+  if (CUR_VIEW && CUR_VIEW !== (fallback || 'home')) {
+    showView(fallback || 'home');
+    return true;
+  }
+  return false;
+}
+
+function bindNavHistory() {
+  if (NAV_BOUND || typeof window === 'undefined') return;
+  NAV_BOUND = true;
+  window.__ssvNavBack = navBack;
+
+  if (typeof MutationObserver !== 'undefined') {
+    const watchIds = ['mergeDialog', 'convertQuoteDialog', 'docUploadDialog', 'payDialog', 'stmtDialog', 'custDialog', 'prodDialog', 'newDocDialog', 'assistPanel'];
+    const obs = new MutationObserver((muts) => {
+      muts.forEach((m) => {
+        const el = m.target;
+        if (!el || !el.id) return;
+        const curView = CUR_VIEW || 'home';
+        if (!el.hidden) {
+          const st = typeof history !== 'undefined' && history.state;
+          if (!NAV_IN_POP && typeof history !== 'undefined' && history.pushState && (!st || st.ssvOverlay !== el.id)) {
+            try { history.pushState({ ssvOverlay: el.id, ssvView: curView, custKey: CUST_HUB.key || '' }, ''); } catch (e) {}
+          }
+        } else if (!NAV_IN_POP) {
+          const st = typeof history !== 'undefined' && history.state;
+          if (st && st.ssvOverlay === el.id && history.back) {
+            NAV_SUPPRESS_POP++;
+            try { history.back(); } catch (e) { NAV_SUPPRESS_POP = Math.max(0, NAV_SUPPRESS_POP - 1); }
+          }
+        }
+      });
+    });
+    watchIds.forEach((id) => {
+      const el = $(id);
+      if (el) obs.observe(el, { attributes: true, attributeFilter: ['hidden'] });
+    });
+  }
+
+  window.addEventListener('popstate', (e) => {
+    if (NAV_SUPPRESS_POP > 0) { NAV_SUPPRESS_POP--; return; }
+    NAV_IN_POP = true;
+    try {
+      if (typeof acClose === 'function' && $('acPanel') && !$('acPanel').hidden) acClose();
+      const openEl = topOpenOverlay();
+      if (openEl) {
+        if (openEl.id === 'assistPanel' && typeof openAssist === 'function') openAssist(false);
+        else if (openEl.id === 'mergeDialog' && typeof closeMergeDialog === 'function') closeMergeDialog();
+        else openEl.hidden = true;
+        return;
+      }
+      const st = (e && e.state) || {};
+      if (st.ssvView && VIEWS.includes(st.ssvView)) {
+        if (NAV_STACK.length > 1) NAV_STACK.pop();
+        if (st.ssvView === 'customer' && st.custKey) CUST_HUB.key = st.custKey;
+        showView(st.ssvView, { fromPop: true });
+      } else if (CUR_VIEW && CUR_VIEW !== 'home') {
+        NAV_STACK = [{ ssvView: 'home', custKey: '' }];
+        showView('home', { fromPop: true });
+        syncNavHistory('home', '', { replace: true });
+      }
+    } finally {
+      NAV_IN_POP = false;
+    }
+  });
+}
+
+function showView(name, opts) {
+  opts = opts || {};
+  if (!VIEWS.includes(name)) name = 'home';
+  CUR_VIEW = name;
+  if (!opts.fromPop) syncNavHistory(name, name === 'customer' ? CUST_HUB.key : '', opts);
   if (typeof acClose === 'function') acClose();
   saveSoon.flush();
   document.body.classList.toggle('in-editor', name === 'editor');
   VIEWS.forEach((v) => { const el = $('view-' + v); if (el) el.hidden = (v !== name); });
-  /* The editor and the archive import are reached from elsewhere, so neither has a slot in
-     the navigation bar to light up. Marking the nearest primary destination instead would be
-     a lie about where you are, so nothing is marked. */
-  $$('#tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+  /* Highlight Customers tab when viewing a specific customer profile so hierarchy stays intuitive. */
+  const activeNav = name === 'customer' ? 'customers' : name;
+  $$('#tabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.view === activeNav));
   /* A list only renders what is on screen now (see SHOWN), so moving to a screen starts its
      count again rather than leaving a previous scroll's worth of rows behind. */
   if (name === 'history')   { resetShown('history');   renderHistory(); }
   if (name === 'items')     { resetShown('items');     renderItemFacets(); renderItems(); }
   if (name === 'customers') { resetShown('customers'); renderCustomers(); }
+  if (name === 'customer')  renderCustomerHub();
   if (name === 'import')    renderImport();
   if (name === 'settings')  { renderStorageInfo(); renderDataCheck(); }
   if (name === 'bills')     renderBills();
@@ -2097,14 +2246,15 @@ function renderHomeCharts(F, fyLabel) {
         (F.types[t.key] || 0) + '</b></li>').join('') + '</ul>';
   }
 
-  /* ---------- top customers: icon-tile list ---------- */
+  /* ---------- top customers: interactive icon-tile list ---------- */
   const cbox = $('homeTopCust');
   if (cbox) {
-    const top = Object.values(F.cust).sort((a, b) => b.total - a.total).slice(0, 5);
+    const top = Object.entries(F.cust).sort((a, b) => b[1].total - a[1].total).slice(0, 5);
     if (!top.length) { cbox.innerHTML = '<p class="hint">Customers you invoice in this period will be ranked here.</p>'; return; }
-    const best = top[0].total || 1;
-    cbox.innerHTML = '<ul class="tc-list">' + top.map((c) =>
-      '<li class="tc-row"><span class="tc-ico" aria-hidden="true">' + esc(c.name.charAt(0).toUpperCase()) + '</span>' +
+    const best = top[0][1].total || 1;
+    cbox.innerHTML = '<ul class="tc-list">' + top.map(([k, c]) =>
+      '<li class="tc-row tc-click" data-cust-key="' + esc(k) + '" role="button" tabindex="0" title="Open ' + esc(c.name) + ' projects & ledger">' +
+      '<span class="tc-ico" aria-hidden="true">' + esc(c.name.charAt(0).toUpperCase()) + '</span>' +
       '<div class="tc-body"><div class="tc-h"><b title="' + esc(c.name) + '">' + esc(c.name) + '</b><span class="tc-amt">' +
       esc(dashMoney(c.total)) + '</span></div>' +
       '<div class="tc-bar"><span style="width:' + Math.max(4, (c.total / best) * 100).toFixed(1) + '%"></span></div>' +
@@ -2407,6 +2557,9 @@ function fillEditor() {
   Object.keys(SHIP_IDS).forEach((id) => { $(id).value = Q.shipping[SHIP_IDS[id]] || ''; });
   autoGrow($('c_address'), 68);
 
+  if ($('q_otherCharges')) $('q_otherCharges').value = Q.otherCharges || 0;
+  if ($('q_otherChargesTax')) $('q_otherChargesTax').checked = Q.otherChargesTaxable !== false;
+
   $('q_customerPicker').value = Q.customerId || '';
   $('sh_same').checked = !!Q.shipSame;
   $('t_discountMode').value  = Q.discountMode || 'none';
@@ -2422,6 +2575,7 @@ function fillEditor() {
   applyShipSame();
   applyTemplateFields();
   renderDocSource();
+  renderQuoteRevisions();
   renderLines();
   refresh();
 }
@@ -2438,16 +2592,26 @@ function renderNumberNote() {
   const n = String(Q.number || '').trim();
   if (!n) { el.hidden = true; return; }
   el.hidden = false;
+  const taken = numberTaken(n, Q.id);
   if (!Q.committed) {
     el.className = 'hint number-note draft';
-    el.innerHTML = 'Taken when you save';
+    if (taken) {
+      el.innerHTML = '<span style="color:var(--warn)">Number already exists on a saved document</span>';
+    } else if (Q.customNumber) {
+      el.innerHTML = 'Custom manual number (kept on save)';
+    } else {
+      el.innerHTML = 'Taken when you save';
+    }
     el.title = n + ' is only used up when the document is saved; leaving it unsaved uses up nothing.';
     return;
   }
   el.className = 'hint number-note';
   const from = Q.deviceId && DEVICE && Q.deviceId !== DEVICE.deviceId
     ? ' Issued on another device (' + esc(shortId(Q.deviceId)) + ').' : '';
-  el.innerHTML = 'Issued as <b>' + esc(n) + '</b>.' + from;
+  const hist = Array.isArray(Q.numberHistory) && Q.numberHistory.length
+    ? ' · Prev: ' + esc(Q.numberHistory[Q.numberHistory.length - 1].from) : '';
+  el.innerHTML = 'Issued as <b>' + esc(n) + '</b>.' + from + hist +
+    (taken ? ' <span style="color:var(--warn)">(Duplicate number)</span>' : '');
 }
 
 /* Shown above the editor for a document that came out of the archive: which file it was
@@ -2496,8 +2660,22 @@ function shipParty() {
 
 function bindEditor() {
   Object.keys(FIELD_MAP).forEach((id) => {
-    $(id).addEventListener('input', () => { Q[FIELD_MAP[id]] = $(id).value; refresh(); });
-    $(id).addEventListener('change', () => { Q[FIELD_MAP[id]] = $(id).value; refresh(); });
+    $(id).addEventListener('input', () => {
+      Q[FIELD_MAP[id]] = $(id).value;
+      if (id === 'q_number') {
+        const val = String($(id).value || '').trim();
+        Q.customNumber = !!(val && val !== nextNumber(Q.date, seriesKeyOf(Q)));
+      }
+      refresh();
+    });
+    $(id).addEventListener('change', () => {
+      Q[FIELD_MAP[id]] = $(id).value;
+      if (id === 'q_number') {
+        const val = String($(id).value || '').trim();
+        Q.customNumber = !!(val && val !== nextNumber(Q.date, seriesKeyOf(Q)));
+      }
+      refresh();
+    });
   });
 
   // Shortcut 1: Auto-number button next to Number field
@@ -2505,6 +2683,7 @@ function bindEditor() {
   if (btnAuto) {
     btnAuto.addEventListener('click', (e) => {
       e.preventDefault();
+      Q.customNumber = false;
       Q.number = nextNumber(Q.date, seriesKeyOf(Q));
       $('q_number').value = Q.number;
       renderNumberNote();
@@ -2515,15 +2694,20 @@ function bindEditor() {
   // Shortcut 2: Quick digit expander — type just a number like "1", "17" and it expands to the official format
   $('q_number').addEventListener('blur', () => {
     const raw = String($('q_number').value || '').trim();
-    if (!raw) return;
+    if (!raw) { Q.customNumber = false; renderNumberNote(); return; }
     const S = seriesFor(seriesKeyOf(Q));
     const mark = deviceMarker(seriesKeyOf(Q));
     if (/^\d+$/.test(raw)) {
       const formatted = formatNumber(Q.date, S, parseInt(raw, 10), mark);
       $('q_number').value = formatted;
       Q.number = formatted;
+      Q.customNumber = formatted !== nextNumber(Q.date, seriesKeyOf(Q));
       renderNumberNote();
       refresh();
+    } else {
+      Q.number = raw;
+      Q.customNumber = raw !== nextNumber(Q.date, seriesKeyOf(Q));
+      renderNumberNote();
     }
   });
   Object.keys(BILL_IDS).forEach((id) => {
@@ -2568,9 +2752,9 @@ function bindEditor() {
   attachShippingTypeahead();
   bindEditorWorkspace();
 
-  // Changing the date can change the financial year in the number.
+  // Changing the date can change the financial year in the number (keep explicit manual numbers).
   $('q_date').addEventListener('change', () => {
-    if (!Q.committed) { Q.number = nextNumber(Q.date, seriesKeyOf(Q)); $('q_number').value = Q.number; }
+    if (!Q.committed && !Q.customNumber) { Q.number = nextNumber(Q.date, seriesKeyOf(Q)); $('q_number').value = Q.number; }
     if (Q.date) {
       const d = new Date(Q.date + 'T00:00:00');
       d.setDate(d.getDate() + (num(DB.settings.validDays) || 15));
@@ -2593,6 +2777,8 @@ function bindEditor() {
 
   $('t_discountMode').addEventListener('change', (e) => { Q.discountMode = e.target.value; refresh(); });
   $('t_discountValue').addEventListener('input', (e) => { Q.discountValue = num(e.target.value); refresh(); });
+  if ($('q_otherCharges')) $('q_otherCharges').addEventListener('input', (e) => { Q.otherCharges = Math.max(0, num(e.target.value)); refresh(); });
+  if ($('q_otherChargesTax')) $('q_otherChargesTax').addEventListener('change', (e) => { Q.otherChargesTaxable = !!e.target.checked; refresh(); });
   $('t_roundTotal').addEventListener('change', (e) => { Q.roundGrandTotal = e.target.checked; refresh(); });
 
   [['t_tax1On', 'tax1', 'on'], ['t_tax1Label', 'tax1', 'label'], ['t_tax1Rate', 'tax1', 'rate'],
@@ -2621,6 +2807,111 @@ function bindEditor() {
     $('t_tax2On').checked = Q.tax2.on; $('t_tax2Label').value = Q.tax2.label; $('t_tax2Rate').value = Q.tax2.rate;
     refresh();
   });
+
+  const renderTargetItemChecklist = () => {
+    const wrap = $('tt_itemSelectWrap');
+    if (!wrap || !Q) return;
+    const method = ($('tt_method') && $('tt_method').value) || 'selected_proportional';
+    const items = (Q.lines || []).filter((l) => l && !l.sectionHeading && printableLine(l) && calcLineAmountPaise(l) > 0);
+    if (method === 'discount' || !items.length) { wrap.hidden = true; wrap.innerHTML = ''; return; }
+    wrap.hidden = false;
+    wrap.innerHTML = '<div class="tt-items-head"><b>Items eligible for adjustment</b> (quantities stay unchanged):</div>' +
+      items.map((l, idx) =>
+        '<label class="field checkline tt-item-chk"><input type="checkbox" data-tt-line="' + esc(l.id) + '" checked>' +
+        '<span>#' + (idx + 1) + ' ' + esc(String(l.description || 'Item').split('\n')[0].slice(0, 42)) +
+        ' <small>(₹' + esc(fmtAmount(lineAmount(l))) + ')</small></span></label>'
+      ).join('');
+  };
+  const selectedTargetIds = () => {
+    const wrap = $('tt_itemSelectWrap');
+    if (!wrap || wrap.hidden) return null;
+    const chks = [...wrap.querySelectorAll('[data-tt-line]')];
+    if (!chks.length) return null;
+    return chks.filter((c) => c.checked).map((c) => c.getAttribute('data-tt-line'));
+  };
+  const runTargetPreview = () => {
+    const prev = $('tt_preview');
+    if (!prev || !Q) return null;
+    const amt = num($('tt_amount') && $('tt_amount').value);
+    const kind = ($('tt_kind') && $('tt_kind').value) || 'grand';
+    const method = ($('tt_method') && $('tt_method').value) || 'selected_proportional';
+    const allowNegative = !!($('tt_allowNeg') && $('tt_allowNeg').checked);
+    const plan = previewRepriceToTarget(Q, {
+      targetAmt: amt,
+      targetKind: kind,
+      mode: method,
+      selectedLineIds: selectedTargetIds(),
+      allowNegative: allowNegative,
+      taxEnabled: template(Q).tax !== false
+    });
+    prev.hidden = false;
+    if (!plan.ok) {
+      prev.innerHTML = '<span class="tt-err">' + esc(plan.error || 'Cannot match target') + '</span>';
+      return plan;
+    }
+    const pv = plan.preview;
+    const deltaSign = pv.delta >= 0 ? '+' : '−';
+    const changes = (pv.lineChanges || []).slice(0, 4).map((c) =>
+      '<div>• ' + esc(c.description || 'Item') + ': ' + esc(money(c.oldRate)) + ' → <b>' + esc(money(c.newRate)) + '</b></div>'
+    ).join('');
+    prev.innerHTML =
+      '<div><b>Before:</b> Net ' + esc(money(pv.before.afterDiscount)) + ' · Grand ' + esc(money(pv.before.grand)) + '</div>' +
+      '<div><b>After:</b> Net ' + esc(money(pv.after.afterDiscount)) + ' · Grand ' + esc(money(pv.after.grand)) +
+      ' (' + deltaSign + esc(money(Math.abs(pv.delta))) + ')</div>' +
+      (changes ? '<div class="tt-chgs">' + changes + ((pv.lineChanges || []).length > 4 ? '<div>… +' + ((pv.lineChanges || []).length - 4) + ' more lines</div>' : '') + '</div>' : '');
+    return plan;
+  };
+
+  if ($('btnTargetTotOpen') && $('targetTotBox')) {
+    $('btnTargetTotOpen').addEventListener('click', () => {
+      const bx = $('targetTotBox');
+      const show = bx.hidden;
+      bx.hidden = !show;
+      if (show && $('tt_amount')) {
+        const cur = computeTotals(Q);
+        if (!$('tt_amount').value) $('tt_amount').value = cur.grand || cur.netTotal || '';
+        renderTargetItemChecklist();
+        if ($('tt_preview')) $('tt_preview').hidden = true;
+        $('tt_amount').focus();
+      }
+    });
+  }
+  if ($('tt_method')) $('tt_method').addEventListener('change', () => { renderTargetItemChecklist(); if ($('tt_preview') && !$('tt_preview').hidden) runTargetPreview(); });
+  if ($('tt_kind')) $('tt_kind').addEventListener('change', () => { if ($('tt_preview') && !$('tt_preview').hidden) runTargetPreview(); });
+  if ($('btnTargetTotPreview')) $('btnTargetTotPreview').addEventListener('click', runTargetPreview);
+  if ($('btnTargetTotCancel') && $('targetTotBox')) {
+    $('btnTargetTotCancel').addEventListener('click', () => { $('targetTotBox').hidden = true; });
+  }
+  if ($('btnTargetTotApply')) {
+    $('btnTargetTotApply').addEventListener('click', () => {
+      if (!Q) return;
+      const amt = num($('tt_amount') && $('tt_amount').value);
+      const kind = ($('tt_kind') && $('tt_kind').value) || 'grand';
+      const method = ($('tt_method') && $('tt_method').value) || 'selected_proportional';
+      const allowNegative = !!($('tt_allowNeg') && $('tt_allowNeg').checked);
+      const plan = previewRepriceToTarget(Q, {
+        targetAmt: amt,
+        targetKind: kind,
+        mode: method,
+        selectedLineIds: selectedTargetIds(),
+        allowNegative: allowNegative,
+        taxEnabled: template(Q).tax !== false
+      });
+      if (!plan.ok) { toast(plan.error || 'Could not match target total', true); return; }
+      const res = applyRepricePlan(Q, plan);
+      $('t_discountMode').value = Q.discountMode || 'none';
+      $('t_discountValue').value = Q.discountValue || 0;
+      renderLines(); refresh();
+      $('targetTotBox').hidden = true;
+      toast('Adjusted to ' + (kind === 'net' ? 'Net ' + money(res.totals.afterDiscount) : (kind === 'taxable' ? 'Taxable ' + money(res.totals.taxBase) : 'Grand Total ' + money(res.totals.grand))));
+    });
+  }
+  if ($('btnSaveRevision')) {
+    $('btnSaveRevision').addEventListener('click', () => {
+      if (!Q) return;
+      saveRevisionSnapshot(Q, 'Saved revision snapshot');
+    });
+  }
 
   $('btnResetTerms').addEventListener('click', () => {
     Q.terms = DB.settings.terms || '';
@@ -2815,6 +3106,21 @@ function bindTemplates() {
     $('newDocDialog').hidden = true;
     startNewQuote(b.dataset.layout);
   });
+  if ($('nd_quotePick')) {
+    $('nd_quotePick').addEventListener('change', (e) => {
+      const id = e.target.value;
+      e.target.value = '';
+      if (!id) return;
+      $('newDocDialog').hidden = true;
+      makeInvoiceFrom(id);
+    });
+  }
+  if ($('nd_uploadDoc')) {
+    $('nd_uploadDoc').addEventListener('click', () => {
+      $('newDocDialog').hidden = true;
+      if ($('docUploadFile')) $('docUploadFile').click();
+    });
+  }
 }
 
 function bindLines() {
@@ -2928,6 +3234,7 @@ function refresh(skipLineAmounts) {
   const t = computeTotals(Q);
   const rows = ['<div class="tp-row"><span>Net total</span><b>' + esc(money(t.netTotal)) + '</b></div>'];
   if (t.discount) rows.push(tpRow('Discount', '−' + money(t.discount)));
+  if (t.otherCharges) rows.push(tpRow('Other charges', money(t.otherCharges)));
   t.taxRows.forEach((x) => rows.push(tpRow(x.label + ' @ ' + fmtNum(x.rate, 2) + '%', money(x.amount))));
   if (t.taxRows.length) rows.push(tpRow('Total incl. taxes', money(t.totalIncl)));
   $('totalsPreview').innerHTML = rows.join('') +
@@ -2940,7 +3247,7 @@ function refresh(skipLineAmounts) {
 
   const pill = $('quoteStatusPill');
   const st = Q.status || 'draft';
-  pill.textContent = st.charAt(0).toUpperCase() + st.slice(1);
+  pill.textContent = (typeof STATUS_LABEL !== 'undefined' && STATUS_LABEL[st]) || (st.charAt(0).toUpperCase() + st.slice(1));
   pill.className = 'pill ' + st;
   renderNumberNote();
   renderEditorHead();
@@ -3039,24 +3346,48 @@ function docHead(H, opts) {
 /* The closing signature block, shared by every layout. */
 function docSign(H, roleOverride) {
   const s = DB.settings;
+  if (!s.eoe && !s.showSign) return;
+  H.push('<div class="d-sign-wrap">');
   if (s.eoe) H.push('<div class="d-eoe">' + esc(s.eoe) + '</div>');
-  if (!s.showSign) return;
-  H.push('<div class="d-sign"><div class="d-sign-box">');
-  if (s.signFor) H.push('<div class="d-sign-for">' + esc(s.signFor) + '</div>');
-  /* The website has no signature file (anyone with the link could download it). The image
-     arrives with the data after sign-in, as a data: URL embedded by the PC. */
+  if (!s.showSign) { H.push('</div>'); return; }
   const signSrc = (buildRole() === 'web' && /^assets\//.test(String(s.signatureDataUrl || ''))) ? '' : s.signatureDataUrl;
-  H.push(signSrc
-    ? '<div class="d-sign-img"><img src="' + signSrc +
-      '" alt="" style="width:' + (num(s.signWidthMm) || 46) + 'mm"></div>'
-    : '<div class="d-sign-gap"></div>');   // blank space to sign by hand
+  const stampSrc = (s.showStamp && s.stampDataUrl) ? s.stampDataUrl : '';
+  const showCust = !!(s.showCustSign || s.signPosition === 'dual');
+  const posCls = showCust ? ' pos-dual' : (s.signPosition === 'left' ? ' pos-left' : '');
+  const resMm = Math.max(8, Math.min(40, num(s.signReservedMm) || 14));
+  const stampW = Math.max(16, Math.min(55, num(s.stampWidthMm) || 26));
+  const signW = Math.max(20, Math.min(70, num(s.signWidthMm) || 46));
+
+  H.push('<div class="d-sign' + posCls + '">');
+  if (showCust) {
+    H.push('<div class="d-sign-cust">');
+    H.push('<div class="d-sign-gap" style="height:' + resMm + 'mm"></div>');
+    H.push('<div class="d-sign-name">' + esc(s.custSignLabel || "Receiver's Signature") + '</div>');
+    H.push('</div>');
+  }
+  H.push('<div class="d-sign-box">');
+  if (s.signFor) H.push('<div class="d-sign-for">' + esc(s.signFor) + '</div>');
+  if (signSrc && stampSrc) {
+    H.push('<div class="d-sign-media" style="min-height:' + resMm + 'mm">' +
+      '<div class="d-stamp-img"><img src="' + stampSrc + '" alt="" style="width:' + stampW + 'mm"></div>' +
+      '<div class="d-sign-img"><img src="' + signSrc + '" alt="" style="width:' + signW + 'mm"></div>' +
+      '</div>');
+  } else if (signSrc) {
+    H.push('<div class="d-sign-img" style="min-height:' + resMm + 'mm"><img src="' + signSrc +
+      '" alt="" style="width:' + signW + 'mm"></div>');
+  } else if (stampSrc) {
+    H.push('<div class="d-sign-media" style="min-height:' + resMm + 'mm">' +
+      '<div class="d-stamp-img"><img src="' + stampSrc + '" alt="" style="width:' + stampW + 'mm"></div></div>');
+  } else {
+    H.push('<div class="d-sign-gap" style="height:' + resMm + 'mm"></div>');
+  }
   if (roleOverride) {
     H.push('<div class="d-sign-name">' + esc(roleOverride) + '</div>');
   } else {
     if (s.signName) H.push('<div class="d-sign-name">' + esc(s.signName) + '</div>');
     if (s.signRole) H.push('<div class="d-sign-role">' + esc(s.signRole) + '</div>');
   }
-  H.push('</div></div>');
+  H.push('</div></div></div>');
 }
 
 /** Line items that actually print, headings included. */
@@ -3188,7 +3519,7 @@ function renderGridForm(H, opt) {
 
   H.push('</tbody><tbody class="d-tail">');
 
-  const totalRows = 1 + t.taxRows.length + (t.discount ? 1 : 0) + (t.taxRows.length ? 1 : 0);
+  const totalRows = 1 + (t.discount ? 1 : 0) + (t.otherCharges ? 1 : 0) + t.taxRows.length + (t.taxRows.length ? 1 : 0);
   const sideNote = [
     Q.sideNote ? esc(Q.sideNote) : '',
     Q.vehicle ? '<span class="veh">VEHICLE NUMBER<br>' + esc(Q.vehicle) + '</span>' : '',
@@ -3215,6 +3546,10 @@ function renderGridForm(H, opt) {
     const dl = Q.discountMode === 'pct' ? 'Less discount (' + fmtNum(Q.discountValue, 2) + '%)' : 'Less discount';
     H.push('<tr><td colspan="2" class="d-taxrow">' + esc(dl) + '</td>' +
            '<td colspan="' + RIGHT + '" class="d-taxamt">−' + esc(fmtAmount(t.discount)) + '</td></tr>');
+  }
+  if (t.otherCharges) {
+    H.push('<tr><td colspan="2" class="d-taxrow">Other charges' + (Q.otherChargesTaxable !== false ? '' : ' (Non-taxable)') + '</td>' +
+           '<td colspan="' + RIGHT + '" class="d-taxamt">' + esc(fmtAmount(t.otherCharges)) + '</td></tr>');
   }
   t.taxRows.forEach((x) => {
     H.push('<tr><td colspan="2" class="d-taxrow">' + esc(x.label) + '@ ' +
@@ -3373,8 +3708,9 @@ function renderLayoutC(H) {
 
   totRow('TOTAL', fmtAmount(t.netTotal));
   if (t.discount) totRow('Less discount', '−' + fmtAmount(t.discount));
+  if (t.otherCharges) totRow('Other charges', fmtAmount(t.otherCharges));
   t.taxRows.forEach((x) => totRow(x.label + ' @ ' + fmtNum(x.rate, 2) + '%', fmtAmount(x.amount)));
-  if (t.taxRows.length || t.discount) totRow('GRAND TOTAL', fmtAmount(t.grand), 'grand');
+  if (t.taxRows.length || t.discount || t.otherCharges) totRow('GRAND TOTAL', fmtAmount(t.grand), 'grand');
 
   if (s.showAmountWords) {
     H.push('<tr><td colspan="' + NCOLS + '">' +
@@ -3466,6 +3802,7 @@ function renderLayoutC2(H) {
            '<td class="num">' + esc(value) + '</td></tr>');
 
   sumRow('GROSS NET', fmtAmount(t.afterDiscount));
+  if (t.otherCharges) sumRow('OTHER CHARGES', fmtAmount(t.otherCharges));
   t.taxRows.forEach((x) => sumRow(x.label + ' ' + fmtNum(x.rate, 2) + '% EXTRA', fmtAmount(x.amount)));
   sumRow('TOTAL AMOUNT', fmtAmount(t.grand), 'grand');
   H.push('</tbody><tbody class="d-tail">');
@@ -3549,6 +3886,12 @@ function computePdfPagination(sheet, pageH) {
     };
   }).filter((h) => h.hPx > 1);
 
+  const signWrap = sheet.querySelector('.d-sign-wrap, .d-sign, .d-eoe');
+  const signStartY = signWrap ? (signWrap.getBoundingClientRect().top - top) / scale : Infinity;
+  const signEndY = signWrap ? (signWrap.getBoundingClientRect().bottom - top) / scale : Infinity;
+  const lastTbl = [...sheet.querySelectorAll('table.d-items, table.d-citems, table.d-c2items')].pop();
+  const lastTblBot = lastTbl ? (lastTbl.getBoundingClientRect().bottom - top) / scale : Infinity;
+
   const total = Math.max(sheet.scrollHeight, sheet.offsetHeight) - padB;
   const pages = [];
   let start = 0;
@@ -3557,12 +3900,22 @@ function computePdfPagination(sheet, pageH) {
     const rep = pages.length > 0 ? heads.find((h) => start >= h.hBot - 1 && start < h.itemsEndY - 4) : null;
     const avail = pages.length === 0 ? (padT + pageH) : Math.max(40, pageH - (rep ? rep.hPx : 0));
     const fit = breaks.filter((y) => y > start + 24 && y <= start + avail);
-    const next = fit.length ? fit[fit.length - 1] : Math.min(total, start + avail);
+    let next = fit.length ? fit[fit.length - 1] : Math.min(total, start + avail);
+    /* Atomic signature guard: NEVER split .d-sign-wrap across pages, and NEVER leave signature alone on final page. */
+    if (next < total && signWrap && next > signStartY + 1 && next < signEndY - 1) {
+      const beforeSign = fit.filter((y) => y > start + 24 && y <= signStartY - 2);
+      const withClosingRow = beforeSign.filter((y) => beforeSign.length > 1 && y <= beforeSign[beforeSign.length - 1] - 20);
+      next = withClosingRow.length ? withClosingRow[withClosingRow.length - 1]
+        : (beforeSign.length ? beforeSign[beforeSign.length - 1] : Math.max(start + 24, signStartY - 2));
+    } else if (next < total && (next >= signStartY - 4 || (total - next < 160 && next >= lastTblBot - 3))) {
+      const pulled = fit.filter((y) => y > start + 48 && y <= Math.min(next - 22, signStartY - 18));
+      if (pulled.length) next = pulled[pulled.length - 1];
+    }
     pages.push({ y0: start, y1: next, rep: rep || null });
     if (next <= start) break;
     start = next;
   }
-  if (total - start > 1 || !pages.length) {
+  if (total - start > 6 || !pages.length) {
     const rep = pages.length > 0 ? heads.find((h) => start >= h.hBot - 1 && start < h.itemsEndY - 4) : null;
     pages.push({ y0: start, y1: total, rep: rep || null });
   }
@@ -3624,47 +3977,68 @@ function commitQuote(silent, server) {
   if (!Q.imported || Q._learnNewProducts) learnFromDocument(Q, { addNewProducts: !!Q._learnNewProducts });
   delete Q._learnNewProducts;
 
+  Q.number = String(Q.number || '').trim();
+  if (!Q.number) {
+    Q.customNumber = false;
+    Q.number = nextNumber(Q.date, seriesKeyOf(Q));
+    if ($('q_number')) $('q_number').value = Q.number;
+  }
+
   const idx = DB.quotes.findIndex((x) => x.id === Q.id);
   const clone = JSON.parse(JSON.stringify(Q));
   clone.committed = true;
   clone.updatedAt = new Date().toISOString();
+  if (!Array.isArray(clone.numberHistory)) clone.numberHistory = [];
+  if (!Array.isArray(clone.revisions)) clone.revisions = [];
 
   if (idx >= 0) {
-    if (Array.isArray(DB.quotes[idx].payments)) clone.payments = DB.quotes[idx].payments;
+    const prevDoc = DB.quotes[idx];
+    if (Array.isArray(prevDoc.payments)) clone.payments = prevDoc.payments;
+    const prevNum = String(prevDoc.number || '').trim();
+    if (prevNum && clone.number !== prevNum) {
+      if (!silent && numberTaken(clone.number, clone.id)) {
+        if (!confirm('Document number "' + clone.number + '" is already used by another saved document.\n\nKeep "' + clone.number + '" anyway?')) {
+          return false;
+        }
+      }
+      clone.numberHistory.push({
+        from: prevNum,
+        to: clone.number,
+        changedAt: clone.updatedAt,
+        reason: clone.customNumber ? 'manual_edit' : 'edit'
+      });
+      Q.numberHistory = JSON.parse(JSON.stringify(clone.numberHistory));
+    }
     DB.quotes[idx] = clone;
   } else {
-    /* A number already carried by another saved document — an imported historical one,
-       most likely — must not be issued again. */
     const key = seriesKeyOf(Q);
-    /* Worked out BEFORE the document joins the list, or it would find itself holding
-       the number and report the one after it as free. */
     const info = server || nextNumberInfo(Q.date, key);
     if (!server && numberTaken(Q.number, Q.id)) {
-      toast(Q.number + ' is already used; saved as ' + info.number, true);
-      Q.number = clone.number = info.number;
-      $('q_number').value = info.number;
+      if (Q.customNumber && !silent && confirm('Document number "' + Q.number + '" is already used on another document.\n\nClick OK to keep "' + Q.number + '", or Cancel to assign "' + info.number + '".')) {
+        /* keep custom number as confirmed */
+      } else {
+        toast(Q.number + ' is already used; saved as ' + info.number, true);
+        Q.number = clone.number = info.number;
+        Q.customNumber = false;
+        if ($('q_number')) $('q_number').value = info.number;
+      }
     }
-    /* Stamped at the moment the number is taken, and only on documents this app issues.
-       Imported history keeps its empty deviceId: those documents were typed in Word
-       long before any installation existed, and inventing an origin for them would be
-       the same mistake as inventing a rate. */
     if (!clone.imported) { clone.deviceId = deviceId(); Q.deviceId = clone.deviceId; }
     DB.quotes.push(clone);
-    // Use up the number only the first time this document is saved, and only in the
-    // series this document's own template draws on.
     if (server) seriesFor(key).nextSeq = Math.max(num(seriesFor(key).nextSeq) || 1, server.seq + 1);
     else if (Q.number === info.number) seriesFor(key).nextSeq = info.seq + 1;
+    else if (Q.customNumber) bumpSeriesFromNumber(Q.date, key, Q.number);
   }
+  if (clone.fromId) syncLinkedQuoteConversion(clone);
   Q.committed = true;
   DB.working = Q;
   touchDoc(clone.id);
   touchWorking();
-  touchSettings();        /* the series counter moves when a number is used up */
+  touchSettings();
   save();
-  /* the form is fixed from this moment, and the number has just been taken, so both
-     have to say so now rather than at whatever later point something redraws them */
   renderLayoutStrip();
   renderNumberNote();
+  renderQuoteRevisions();
   updateEditorExtras();
   if (!silent) toast(Q.docType + ' ' + Q.number + ' saved');
   return true;
@@ -3768,8 +4142,9 @@ const TYPE_LABEL = {
   credit_note: 'Credit Note'
 };
 const STATUS_LABEL = {
-  draft: 'Draft', issued: 'Issued', sent: 'Sent',
-  accepted: 'Accepted', rejected: 'Rejected', expired: 'Expired'
+  draft: 'Draft', issued: 'Issued', sent: 'Sent', revised: 'Revised',
+  accepted: 'Accepted', partially_invoiced: 'Partially invoiced', invoiced: 'Invoiced',
+  rejected: 'Rejected', expired: 'Expired'
 };
 const SOURCE_LABEL = { imported: 'Imported', created: 'Created here', review: 'Needs review' };
 /* The chips, and the only place the list of types offered is written down. The value of each
@@ -3979,6 +4354,7 @@ function renderHistory() {
           (q.committed && t.key === 'invoice' ? '<button type="button" data-pay="' + q.id + '">Payments\u2026</button>' : '') +
           (q.committed && t.key === 'invoice' ? '<button type="button" data-mkcn="' + q.id + '">Make credit note</button>' : '') +
           (q.committed && (t.key === 'quotation' || t.key === 'proforma_invoice' || t.key === 'delivery_challan') ? '<button type="button" data-mkinv="' + q.id + '">Make GST invoice</button>' : '') +
+          (q.committed && (t.key === 'quotation' || t.key === 'proforma_invoice') ? '<button type="button" data-convert-partial="' + q.id + '">Convert / Negotiate / Partial…</button>' : '') +
           (q.committed ? '<button type="button" data-wa="' + q.id + '">Send PDF on WhatsApp</button>' : '') +
           '<button type="button" data-dup="' + q.id + '">Copy to a new document</button>' +
           '<button type="button" class="danger" data-delq="' + q.id + '">Delete\u2026</button>' +
@@ -4086,6 +4462,7 @@ function bindHistory() {
       if (b.dataset.dup) { closeRowMenus(); return duplicateQuote(b.dataset.dup); }
       if (b.dataset.pay) { closeRowMenus(); return openPayDialog(b.dataset.pay); }
       if (b.dataset.mkinv) { closeRowMenus(); return makeInvoiceFrom(b.dataset.mkinv); }
+      if (b.dataset.convertPartial) { closeRowMenus(); return openConvertQuoteDialog(b.dataset.convertPartial); }
       if (b.dataset.mkcn) { closeRowMenus(); return makeCreditNoteFrom(b.dataset.mkcn); }
       if (b.dataset.wa) { closeRowMenus(); return shareDocById(b.dataset.wa); }
       if (b.id === 'btnHistEmptyClear') return clearAll();
@@ -4632,14 +5009,15 @@ function renderCustomers() {
   grid.innerHTML = page.map((c) => {
     const lines = [c.address, c.pin && 'Pin : ' + c.pin, c.state && 'State : ' + c.state,
                    c.phone && 'Cell : ' + c.phone, c.gstin && 'GSTIN:' + c.gstin].filter(Boolean).join('\n');
-    const count = DB.quotes.filter((q) => q.customerId === c.id).length;
+    const count = DB.quotes.filter((q) => !q.deleted && (q.customerId === c.id || (c.gstin && String(q.customer?.gstin || '').toUpperCase().replace(/\s+/g, '') === String(c.gstin).toUpperCase().replace(/\s+/g, '')) || acNorm(q.customer?.name) === acNorm(c.name))).length;
     return '<div class="cust-card" data-id="' + c.id + '">' +
-      '<h3>' + esc(c.name || '(no name)') + '</h3>' +
+      '<h3 class="cust-card-open" data-viewc="' + c.id + '" title="Open projects & ledger">' + esc(c.name || '(no name)') + '</h3>' +
       (custIssues(c, all).length ? '<p class="cust-issues">' + custIssues(c, all).map((x) => '<span class="pill rejected">' + esc(x) + '</span>').join(' ') + '</p>' : '') +
       '<p>' + esc(lines) + '</p>' +
       (count ? '<p style="margin-top:6px;color:#8b94a3">' + count + ' document' + (count > 1 ? 's' : '') + '</p>' : '') +
       '<div class="cust-actions">' +
         '<button class="btn btn-small btn-primary" data-newfor="' + c.id + '">New document</button>' +
+        '<button class="btn btn-small" data-viewc="' + c.id + '">Projects &amp; Ledger</button>' +
         '<button class="btn btn-small" data-editc="' + c.id + '">Edit</button>' +
         '<button class="btn btn-small btn-danger-ghost" data-delc="' + c.id + '">Delete</button>' +
       '</div></div>';
@@ -4652,9 +5030,12 @@ function bindCustomers() {
   $('custSearch').addEventListener('input', () => { resetShown('customers'); renderCustomers(); });
   $('btnAddCustomer').addEventListener('click', () => openCustDialog(null));
   $('custGrid').addEventListener('click', (e) => {
+    const viewTrigger = e.target.closest('[data-viewc]');
     const b = e.target.closest('button');
+    if (!b && viewTrigger) { openCustomerHub('id:' + viewTrigger.dataset.viewc); return; }
     if (!b) return;
     if (b.dataset.more) return showMore('customers', renderCustomers);
+    if (b.dataset.viewc) { openCustomerHub('id:' + b.dataset.viewc); return; }
     const id = b.dataset.editc || b.dataset.delc || b.dataset.newfor;
     const c = DB.customers.find((x) => x.id === id);
     if (!c) return;
@@ -4675,6 +5056,584 @@ function bindCustomers() {
       PARTY_FIELDS.forEach((f) => { Q.customer[f] = c[f] || ''; });
       fillEditor();
       showView('editor');
+    }
+  });
+}
+
+/* ---------------------------------------------------------
+   15b. Customer 360° Workspace (Projects, History, Account Ledger & Exports)
+   --------------------------------------------------------- */
+function resolveCustomerHub(rawKey) {
+  const raw = String(rawKey || '').trim();
+  const customers = DB.customers || [];
+  let cust = null;
+  let normName = '';
+  let gst = '';
+  if (raw.startsWith('id:')) {
+    const id = raw.slice(3);
+    cust = customers.find((c) => c.id === id) || null;
+  } else if (raw.startsWith('gst:')) {
+    gst = raw.slice(4).toUpperCase().replace(/\s+/g, '');
+    cust = customers.find((c) => String(c.gstin || '').toUpperCase().replace(/\s+/g, '') === gst) || null;
+  } else if (raw.startsWith('n:')) {
+    normName = acNorm(raw.slice(2));
+    cust = customers.find((c) => acNorm(c.name) === normName || (c.aliases || []).some((a) => acNorm(a) === normName)) || null;
+  } else {
+    cust = customers.find((c) => c.id === raw) ||
+      customers.find((c) => acNorm(c.name) === acNorm(raw)) || null;
+    if (!cust) normName = acNorm(raw);
+  }
+  if (cust) {
+    gst = gst || String(cust.gstin || '').toUpperCase().replace(/\s+/g, '');
+    normName = normName || acNorm(cust.name);
+  }
+  const canonicalKey = cust ? ('id:' + cust.id) : (gst ? ('gst:' + gst) : ('n:' + normName));
+  return { key: canonicalKey, rawKey: raw, cust: cust, gst: gst, normName: normName };
+}
+
+function openCustomerHub(keyOrIdOrName) {
+  const resolved = resolveCustomerHub(keyOrIdOrName);
+  if (!resolved.cust && !resolved.gst && !resolved.normName) return;
+  CUST_HUB.key = resolved.key;
+  CUST_HUB.custId = resolved.cust ? resolved.cust.id : '';
+  CUST_HUB.fy = 'all';
+  CUST_HUB.tab = 'all';
+  showView('customer');
+}
+
+function collectCustomerHubData(rawKey, fyFilter) {
+  const res = resolveCustomerHub(rawKey);
+  const cust = res.cust;
+  const custAliases = new Set(cust ? [acNorm(cust.name), ...(cust.aliases || []).map(acNorm)].filter(Boolean) : [res.normName].filter(Boolean));
+  const targetGst = res.gst;
+
+  const matchesDoc = (q) => {
+    if (!q || q.deleted) return false;
+    if (cust && q.customerId === cust.id) return true;
+    if (moneyCustKey(q).k === res.key) return true;
+    const qc = q.customer || {};
+    const qGst = String(qc.gstin || '').toUpperCase().replace(/\s+/g, '');
+    if (targetGst && qGst && qGst === targetGst) return true;
+    const qn = acNorm(qc.name);
+    if (qn && custAliases.has(qn)) return true;
+    return false;
+  };
+
+  const allDocs = (DB.quotes || []).filter(matchesDoc).sort((a, b) =>
+    String(b.date || '').localeCompare(String(a.date || '')) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+  );
+  const allSaleBills = (DB.bills || []).filter((b) => {
+    if (!b || b.kind !== 'sale') return false;
+    const bg = String(b.gstin || '').toUpperCase().replace(/\s+/g, '');
+    if (targetGst && bg && bg === targetGst) return true;
+    return custAliases.has(acNorm(b.party));
+  });
+
+  // Discover all FYs across this customer's history
+  const fySet = new Set();
+  allDocs.forEach((q) => { if (q.date) fySet.add(dashFyStart(String(q.date))); });
+  allSaleBills.forEach((b) => { const f = billFyKey(b); if (f) fySet.add(f); });
+  const fys = [...fySet].filter((x) => /^\d{4}-04-01$/.test(x)).sort().reverse();
+  const fy = fyFilter && (fyFilter === 'all' || fys.includes(fyFilter)) ? fyFilter : 'all';
+
+  const inFyRange = (d) => fy === 'all' || (String(d) >= fy && String(d) < fyEndOf(fy));
+  const docs = allDocs.filter((q) => inFyRange(q.date));
+  const saleBills = allSaleBills.filter((b) => inFyRange(b.date));
+
+  // Best available display profile
+  const firstDocParty = allDocs.map((q) => q.customer).find((p) => p && p.name);
+  const displayParty = cleanPartyObject(cust || firstDocParty || { name: res.rawKey.replace(/^(?:id:|gst:|n:)/, '') });
+  if (!displayParty.gstin && targetGst) displayParty.gstin = targetGst;
+
+  // Archived project work-order ledgers
+  const workOrders = archiveLedgers().filter((l) => {
+    const ln = acNorm(l.party);
+    if (!ln) return false;
+    for (const a of custAliases) {
+      if (ln === a || (a.length >= 6 && ln.includes(a)) || (ln.length >= 6 && a.includes(ln))) return true;
+    }
+    return false;
+  });
+
+  // Count jobs / projects & financial summary
+  const S = moneySettings();
+  const projectKeys = new Set();
+  const childByFromId = new Map();
+  allDocs.forEach((q) => {
+    if (q.fromId) {
+      const list = childByFromId.get(q.fromId) || [];
+      list.push(q);
+      childByFromId.set(q.fromId, list);
+    }
+  });
+
+  let invTotal = 0, qtnTotal = 0, creditTotal = 0, trackedDue = 0, overdueAmt = 0, recdTotal = 0, recdCount = 0;
+  let invCount = 0, qtnCount = 0, dcCount = 0, piCount = 0, cnCount = 0;
+  const openInvIds = [];
+
+  docs.forEach((q) => {
+    const k = template(q).key;
+    const t = computeTotals(q);
+    const grand = num(t.grand) || 0;
+    const pTitle = String(q.projectTitle || '').trim();
+    if (pTitle) projectKeys.add('t:' + acNorm(pTitle));
+    else if (!q.fromId && !q.creditFor) projectKeys.add('d:' + q.id);
+
+    if (q.committed) {
+      if (k === 'invoice') {
+        invCount++;
+        const st = invState(q, S);
+        invTotal = round2(invTotal + (num(moneyTotals(q).grand) || 0));
+        paymentsOf(q).forEach((p) => { recdTotal = round2(recdTotal + num(p.amount)); recdCount++; });
+        if (st.tracked) {
+          trackedDue = round2(trackedDue + st.balance);
+          if (st.status === 'overdue') overdueAmt = round2(overdueAmt + st.balance);
+          if (st.balance > 0.5) openInvIds.push(q.id);
+        }
+      } else if (k === 'quotation') {
+        qtnCount++; qtnTotal = round2(qtnTotal + grand);
+      } else if (k === 'delivery_challan') {
+        dcCount++;
+      } else if (k === 'proforma_invoice') {
+        piCount++;
+      } else if (k === 'credit_note') {
+        cnCount++; creditTotal = round2(creditTotal + grand);
+      }
+    }
+  });
+  saleBills.forEach((b) => { invCount++; invTotal = round2(invTotal + (num(b.total) || billNet(b))); });
+
+  // Full Accounting Ledger Entries (chronological across Invoices, Credit Notes, Payments, Historical cutoff settlements, Sale Bills)
+  const buildAllChronoEntries = () => {
+    const raw = [];
+    allDocs.filter((q) => q.committed).forEach((q) => {
+      const k = template(q).key;
+      if (k === 'invoice') {
+        const mt = moneyTotals(q);
+        const st = invState(q, S);
+        const proj = q.projectTitle || q.category || '';
+        raw.push({
+          date: q.date, order: 1, docId: q.id, docNo: q.number || 'Invoice',
+          particulars: 'GST Invoice' + (proj ? ' — ' + proj : ''),
+          debit: num(mt.grand) || 0, credit: 0
+        });
+        paymentsOf(q).forEach((p) => {
+          raw.push({
+            date: p.date || q.date, order: 3, docId: q.id, docNo: q.number || '',
+            particulars: 'Payment (' + (PAY_MODES[p.mode] || p.mode || 'Payment') + ')' + (p.note ? ' — ' + p.note : ''),
+            debit: 0, credit: num(p.amount)
+          });
+        });
+        if (!st.tracked && st.grand > 0 && st.paid === 0) {
+          raw.push({
+            date: q.date, order: 4, docId: q.id, docNo: q.number || '',
+            particulars: 'Settled prior to payment tracking (' + fmtBillDate(S.from) + ')',
+            debit: 0, credit: st.grand
+          });
+        }
+      } else if (k === 'credit_note') {
+        const g = num(computeTotals(q).grand) || 0;
+        raw.push({
+          date: q.date, order: 2, docId: q.id, docNo: q.number || 'Credit Note',
+          particulars: 'Credit Note' + (q.fromDoc ? ' against ' + q.fromDoc : ''),
+          debit: 0, credit: g
+        });
+      }
+    });
+    allSaleBills.forEach((b) => {
+      raw.push({
+        date: b.date, order: 1, docId: '', docNo: b.billNo || 'Sale bill',
+        particulars: 'External Sale Bill' + (b.note ? ' — ' + b.note : ''),
+        debit: num(b.total) || billNet(b), credit: 0
+      });
+    });
+    raw.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || a.order - b.order);
+    return raw;
+  };
+
+  const allLedger = buildAllChronoEntries();
+  let openingBal = 0;
+  const ledger = [];
+  allLedger.forEach((e) => {
+    if (fy !== 'all' && String(e.date || '') < fy) {
+      openingBal = round2(openingBal + e.debit - e.credit);
+    } else if (fy === 'all' || (String(e.date || '') >= fy && String(e.date || '') < fyEndOf(fy))) {
+      ledger.push(Object.assign({}, e));
+    }
+  });
+  let running = openingBal;
+  ledger.forEach((e) => {
+    running = round2(running + e.debit - e.credit);
+    e.bal = running;
+  });
+
+  // Per-Customer Items & Rate History
+  const itemMap = new Map();
+  allDocs.forEach((q) => {
+    const dKey = template(q).key;
+    if (dKey === 'credit_note') return;
+    (q.lines || []).forEach((l) => {
+      if (l.sectionHeading || !printableLine(l)) return;
+      const desc = String(l.description || '').trim();
+      if (!desc) return;
+      const k = itemKey(l);
+      const rate = parseRateExpr(l.rateExpr) != null
+        ? round2(parseRateExpr(l.rateExpr) / (num(l.qty) || 1))
+        : num(l.unitPrice);
+      const cur = itemMap.get(k);
+      if (!cur) {
+        itemMap.set(k, {
+          description: desc, hsn: l.hsn || '', unit: l.unit || '',
+          lastRate: rate, minRate: rate > 0 ? rate : Infinity, maxRate: rate > 0 ? rate : 0,
+          totalQty: num(l.qty) || 0, count: 1, lastDate: q.date || ''
+        });
+      } else {
+        cur.count++;
+        cur.totalQty = round2(cur.totalQty + (num(l.qty) || 0));
+        if (rate > 0) {
+          cur.minRate = Math.min(cur.minRate, rate);
+          cur.maxRate = Math.max(cur.maxRate, rate);
+        }
+        if (String(q.date || '') >= String(cur.lastDate || '')) {
+          cur.lastDate = q.date || '';
+          if (rate > 0) cur.lastRate = rate;
+          if (!cur.hsn && l.hsn) cur.hsn = l.hsn;
+          if (!cur.unit && l.unit) cur.unit = l.unit;
+        }
+      }
+    });
+  });
+  const itemRates = [...itemMap.values()].sort((a, b) => String(b.lastDate).localeCompare(String(a.lastDate)) || b.count - a.count);
+
+  const projectCount = Math.max(projectKeys.size, workOrders.length);
+  return {
+    key: res.key, cust: cust, party: displayParty, fys: fys, fy: fy, S: S,
+    docs: docs, allDocs: allDocs, workOrders: workOrders,
+    projectCount: projectCount, childByFromId: childByFromId,
+    counts: { inv: invCount, qtn: qtnCount, dc: dcCount, pi: piCount, cn: cnCount },
+    totals: { inv: round2(invTotal - creditTotal), qtn: qtnTotal, recd: recdTotal, recdCount: recdCount, due: trackedDue, overdue: overdueAmt },
+    openingBal: openingBal, ledger: ledger, closingBal: running, itemRates: itemRates
+  };
+}
+
+function custLedgerHtml(D) {
+  const H = [];
+  const co = (DB.settings && DB.settings.company) || {};
+  const p = D.party;
+  const fyLabel = D.fy === 'all' ? 'All Financial Years' : ('FY ' + fyLabelOf(D.fy));
+  docHead(H, { proprietor: true });
+  H.push('<div class="d-ctitle">CUSTOMER LEDGER &amp; STATEMENT OF ACCOUNT</div>');
+  H.push('<table class="d-cletter" style="margin-bottom:3mm"><tbody><tr>');
+  H.push('<td class="d-cto"><div class="d-cto-label">TO:</div><div class="d-cto-name">' + esc(p.name || '') + '</div><div class="d-cto-lines">' +
+    esc([p.address, p.pin && 'Pin: ' + p.pin, p.state && 'State: ' + p.state, p.phone && 'Cell: ' + p.phone].filter(Boolean).join('\n')) +
+    '</div>' + (p.gstin ? '<div class="d-cto-code">GSTIN: ' + esc(p.gstin) + '</div>' : '') + '</td>');
+  H.push('<td class="d-cmeta">' +
+    '<div class="d-cdate"><b>Period:</b> ' + esc(fyLabel) + '</div>' +
+    '<div class="d-cdate"><b>As on:</b> ' + esc(fmtDate(todayISO())) + '</div>' +
+    '<div class="d-cdate"><b>Projects / Orders:</b> ' + esc(D.projectCount) + ' (' + esc(D.counts.inv) + ' Inv / ' + esc(D.counts.qtn) + ' Qtn)</div>' +
+    '<div class="d-cdate"><b>Balance Due: ' + esc((DB.settings.currencyCode || 'INR') + ' ' + fmtAmount(D.totals.due)) + '</b></div>' +
+    '</td></tr></tbody></table>');
+
+  H.push('<table class="d-items no-hsn" style="margin-top:3mm"><colgroup><col style="width:22mm"><col style="width:28mm"><col><col style="width:24mm"><col style="width:24mm"><col style="width:26mm"></colgroup>');
+  H.push('<thead><tr><th>Date</th><th>Voucher No</th><th class="desc">Particulars</th><th>Debit (' + esc(DB.settings.currencyCode || 'INR') + ')</th><th>Credit (' + esc(DB.settings.currencyCode || 'INR') + ')</th><th>Balance (' + esc(DB.settings.currencyCode || 'INR') + ')</th></tr></thead><tbody>');
+  if (D.fy !== 'all' && Math.abs(D.openingBal) > 0.01) {
+    H.push('<tr><td>' + esc(fmtDate(D.fy)) + '</td><td>Opening</td><td class="desc">Opening balance brought forward</td><td class="num"></td><td class="num"></td><td class="num">' + esc(fmtAmount(D.openingBal)) + '</td></tr>');
+  }
+  if (!D.ledger.length) {
+    H.push('<tr><td colspan="6" style="text-align:center;padding:4mm">No transactions recorded in this period.</td></tr>');
+  } else {
+    D.ledger.forEach((e) => {
+      H.push('<tr><td>' + esc(fmtDate(e.date)) + '</td><td>' + esc(e.docNo || '') + '</td>' +
+        '<td class="desc long">' + esc(e.particulars || '') + '</td>' +
+        '<td class="num">' + (e.debit ? esc(fmtAmount(e.debit)) : '') + '</td>' +
+        '<td class="num">' + (e.credit ? esc(fmtAmount(e.credit)) : '') + '</td>' +
+        '<td class="num">' + esc(fmtAmount(e.bal)) + '</td></tr>');
+    });
+  }
+  H.push('</tbody><tbody class="d-tail">');
+  H.push('<tr><td colspan="3" class="d-taxrow">Closing Ledger Balance (Tracked Due: ' + esc(money(D.totals.due)) + ')</td>' +
+    '<td colspan="3" class="d-grandamt mid">' + esc(money(D.closingBal)) + '</td></tr>');
+  if (DB.settings.showBank) {
+    H.push('<tr><td colspan="6"><div class="d-block-label">Payment details (' + esc(co.name || firmName()) + '):</div>' + bankLines() + '</td></tr>');
+  }
+  H.push('</tbody></table>');
+  docSign(H);
+  return H.join('');
+}
+
+function downloadCustLedgerPdf() {
+  const D = collectCustomerHubData(CUST_HUB.key, CUST_HUB.fy);
+  const safeName = String((D.party && D.party.name) || 'Customer').replace(/[\\/:*?"<>|]/g, '-').slice(0, 48);
+  const fyTag = D.fy === 'all' ? 'All-Years' : ('FY-' + fyLabelOf(D.fy));
+  toast('Creating Ledger PDF…');
+  pdfFromPage(custLedgerHtml(D), 'Ledger ' + safeName + ' ' + fyTag).then((file) => {
+    saveBlob(file.name, file);
+    toast('Downloaded ' + file.name);
+  }).catch((e) => {
+    toast('Could not make Ledger PDF: ' + ((e && e.message) || e), true);
+  });
+}
+
+function downloadCustLedgerCsv() {
+  const D = collectCustomerHubData(CUST_HUB.key, CUST_HUB.fy);
+  const fyLabel = D.fy === 'all' ? 'All Financial Years' : ('FY ' + fyLabelOf(D.fy));
+  const safeName = String((D.party && D.party.name) || 'Customer').replace(/[\\/:*?"<>|]/g, '-').slice(0, 48);
+  const cell = (v) => {
+    let s = v == null ? '' : String(v);
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+  };
+  const rows = [
+    ['CUSTOMER LEDGER & PROJECT SUMMARY', firmName()],
+    ['Customer Name', D.party.name || '', 'GSTIN', D.party.gstin || ''],
+    ['Phone', D.party.phone || '', 'Period', fyLabel],
+    ['Projects Count', D.projectCount, 'Invoiced Net of CN', D.totals.inv],
+    ['Payments Received', D.totals.recd, 'Tracked Balance Due', D.totals.due],
+    [],
+    ['ACCOUNT LEDGER'],
+    ['Date', 'Voucher No', 'Particulars', 'Debit (INR)', 'Credit (INR)', 'Balance (INR)']
+  ];
+  if (D.fy !== 'all' && Math.abs(D.openingBal) > 0.01) {
+    rows.push([fmtBillDate(D.fy), 'Opening', 'Opening balance brought forward', '', '', D.openingBal.toFixed(2)]);
+  }
+  D.ledger.forEach((e) => rows.push([
+    fmtBillDate(e.date), e.docNo || '', e.particulars || '',
+    e.debit ? round2(e.debit).toFixed(2) : '',
+    e.credit ? round2(e.credit).toFixed(2) : '',
+    round2(e.bal).toFixed(2)
+  ]));
+  rows.push(['', '', 'Closing Balance', '', '', round2(D.closingBal).toFixed(2)]);
+  rows.push([]);
+  rows.push(['DOCUMENTS & PROJECTS']);
+  rows.push(['Date', 'Number', 'Type', 'Project / Work Title', 'Status', 'Grand Total (INR)']);
+  D.docs.forEach((q) => {
+    const t = template(q);
+    rows.push([fmtBillDate(q.date), q.number || '', TYPE_LABEL[t.key] || t.label, q.projectTitle || q.category || '', STATUS_LABEL[q.status] || q.status || '', round2(computeTotals(q).grand).toFixed(2)]);
+  });
+  const csv = '\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n');
+  const fname = ('Ledger-' + safeName + '-' + (D.fy === 'all' ? 'All' : fyLabelOf(D.fy)) + '.csv').replace(/\s+/g, '-');
+  download(fname, csv, 'text/csv;charset=utf-8');
+  toast('Exported ' + fname);
+}
+
+function renderCustomerHub() {
+  const profBox = $('custHubProfile');
+  if (!profBox || !CUST_HUB.key) return;
+  const D = collectCustomerHubData(CUST_HUB.key, CUST_HUB.fy);
+  CUST_HUB.fy = D.fy;
+  CUST_HUB.custId = D.cust ? D.cust.id : '';
+  const p = D.party;
+  if ($('custHubBc')) $('custHubBc').textContent = 'Customers / ' + (p.name || 'Profile');
+
+  // FY selector options
+  const fySel = $('custHubFy');
+  if (fySel) {
+    fySel.innerHTML = '<option value="all"' + (D.fy === 'all' ? ' selected' : '') + '>All years (' + D.allDocs.length + ' docs)</option>' +
+      D.fys.map((f) => '<option value="' + f + '"' + (f === D.fy ? ' selected' : '') + '>FY ' + fyLabelOf(f) + '</option>').join('');
+    fySel.value = D.fy;
+  }
+  if ($('btnCustNewInv')) $('btnCustNewInv').hidden = !canIssueLayout('A');
+
+  const gstValid = p.gstin ? gstinOk(p.gstin) : null;
+  const gstBadge = !p.gstin ? '<span class="pill draft">No GSTIN</span>'
+    : (gstValid ? '<span class="pill accepted">GSTIN ' + esc(p.gstin) + '</span>' : '<span class="pill rejected">Check GSTIN ' + esc(p.gstin) + '</span>');
+
+  profBox.innerHTML =
+    '<div class="cust-hero-main">' +
+      '<div class="cust-hero-avatar" aria-hidden="true">' + esc((p.name || 'C').charAt(0).toUpperCase()) + '</div>' +
+      '<div class="cust-hero-info">' +
+        '<div class="cust-hero-title"><h1>' + esc(p.name || '(Unnamed Customer)') + '</h1>' + gstBadge + '</div>' +
+        '<div class="cust-hero-meta">' +
+          (p.phone ? '<span>Cell: <b>' + esc(p.phone) + '</b></span>' : '') +
+          (p.email ? '<span>Email: <b>' + esc(p.email) + '</b></span>' : '') +
+          (p.state ? '<span>State: <b>' + esc(p.state) + '</b></span>' : '') +
+          (p.pin ? '<span>Pin: <b>' + esc(p.pin) + '</b></span>' : '') +
+          (p.contact ? '<span>Contact: <b>' + esc(p.contact) + '</b></span>' : '') +
+        '</div>' +
+        (p.address ? '<p class="cust-hero-addr">' + esc(p.address) + '</p>' : '') +
+      '</div>' +
+    '</div>' +
+    '<div class="cust-hero-btns">' +
+      (D.cust ? '<button type="button" class="btn btn-small" id="btnCustHubEdit">Edit Details</button>' : '') +
+      '<button type="button" class="btn btn-small btn-wa" id="btnCustHubWa">WhatsApp Summary</button>' +
+    '</div>';
+
+  // 4 Hero KPIs
+  const kBox = $('custHubKpis');
+  if (kBox) {
+    const scopeLbl = D.fy === 'all' ? 'lifetime' : 'FY ' + fyLabelOf(D.fy);
+    kBox.innerHTML =
+      kpiTileBill(false, 'Projects & Orders', D.projectCount, '<span class="kw-trend"><span class="kt-n">' + D.counts.qtn + '</span>quotes · ' + D.counts.inv + ' inv · ' + D.counts.dc + ' challans</span>') +
+      kpiTileBill(true, 'Total Invoiced (' + scopeLbl + ')', D.totals.inv, '<span class="kw-trend"><span class="kt-n">' + esc(dashMoney(D.totals.qtn)) + '</span>quoted · ' + D.counts.inv + ' bills</span>') +
+      kpiTileBill(false, 'Payments Received', D.totals.recd, '<span class="kw-trend"><span class="kt-n">' + D.totals.recdCount + '</span>payment' + (D.totals.recdCount === 1 ? '' : 's') + ' recorded</span>') +
+      kpiTileBill(false, 'Balance Due', D.totals.due, '<span class="kw-trend">' + (D.totals.overdue > 0 ? '<span class="kt-n" style="color:#C0392B">' + esc(dashMoney(D.totals.overdue)) + '</span>overdue' : (D.totals.due > 0.5 ? 'within credit period' : 'all settled ✓')) + '</span>');
+  }
+
+  // Archived Work-Order Contract Progress
+  const woBox = $('custHubWorkOrder');
+  if (woBox) {
+    if (!D.workOrders.length) { woBox.hidden = true; woBox.innerHTML = ''; }
+    else {
+      woBox.hidden = false;
+      woBox.innerHTML = '<div class="cust-sec-head"><h3>Contract Work-Order Ledgers</h3><span class="dc-sub">' + D.workOrders.length + ' tracked contract' + (D.workOrders.length === 1 ? '' : 's') + '</span></div>' +
+        '<div class="cust-wo-grid">' + D.workOrders.map((w) => {
+          const ord = num(w.workOrderTotal), rec = num(w.received), pct = ord > 0 ? Math.min(100, Math.round((rec / ord) * 100)) : 0;
+          return '<div class="cust-wo-item"><b>' + esc(w.party) + '</b>' +
+            '<div class="cust-wo-bar"><span style="width:' + Math.max(4, pct) + '%"></span></div>' +
+            '<div class="tc-h"><small>Order ' + esc(money(ord)) + ' · Billed ' + esc(money(num(w.billed))) + '</small><b>Due ' + esc(money(num(w.balance))) + '</b></div></div>';
+        }).join('') + '</div>';
+    }
+  }
+
+  // Sub-tab visibility
+  $$('#custHubSubtabs [data-chtab]').forEach((b) => {
+    const on = b.dataset.chtab === CUST_HUB.tab;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  const showProj = CUST_HUB.tab === 'all' || CUST_HUB.tab === 'projects';
+  const showLedg = CUST_HUB.tab === 'all' || CUST_HUB.tab === 'ledger';
+  const showItem = CUST_HUB.tab === 'all' || CUST_HUB.tab === 'items';
+
+  // Projects & Documents Card
+  const pCard = $('custHubProjectsCard');
+  if (pCard) {
+    pCard.hidden = !showProj;
+    const rows = D.docs.map((q) => {
+      const k = template(q).key;
+      const g = num(computeTotals(q).grand) || 0;
+      const children = D.childByFromId.get(q.id) || [];
+      const proj = q.projectTitle || q.category || '';
+      const invSt = k === 'invoice' && q.committed ? invState(q, D.S) : null;
+      const linkTxt = q.fromDoc ? ('From ' + q.fromDoc) : (children.length ? ('→ ' + children.map((c) => c.number || TYPE_LABEL[template(c).key]).join(', ')) : '');
+      const payBadge = invSt
+        ? '<span class="pill ' + PAY_STATUS[invSt.status][0] + '">' + esc(PAY_STATUS[invSt.status][1]) + (invSt.balance > 0.5 ? ' · ' + esc(dashMoney(invSt.balance)) : '') + '</span>'
+        : '<span class="pill ' + esc(q.status || 'draft') + '">' + esc(STATUS_LABEL[q.status] || q.status || 'Saved') + '</span>';
+      return '<tr data-ch-open="' + esc(q.id) + '">' +
+        '<td>' + esc(homeDate(q.date)) + '</td>' +
+        '<td><b>' + esc(q.number || '(draft)') + '</b>' + (linkTxt ? '<div class="muted">' + esc(linkTxt) + '</div>' : '') + '</td>' +
+        '<td>' + esc(TYPE_LABEL[k] || k) + '</td>' +
+        '<td>' + (proj ? esc(proj) : '<span class="muted">—</span>') + '</td>' +
+        '<td class="col-n"><b>' + esc(money(g)) + '</b></td>' +
+        '<td>' + payBadge + '</td>' +
+        '<td class="col-a"><div class="row-actions">' +
+          '<button type="button" class="btn btn-tiny" data-ch-open="' + esc(q.id) + '">Open</button>' +
+          (q.committed && k === 'invoice' ? '<button type="button" class="btn btn-tiny" data-ch-pay="' + esc(q.id) + '">Pay</button>' : '') +
+          (q.committed && (k === 'quotation' || k === 'proforma_invoice') ? '<button type="button" class="btn btn-tiny" data-ch-conv="' + esc(q.id) + '">Convert…</button>' : '') +
+        '</div></td></tr>';
+    }).join('');
+    pCard.innerHTML =
+      '<div class="cust-sec-head"><h2>Projects &amp; Documents (' + D.docs.length + ')</h2><span class="dc-sub">' + D.projectCount + ' distinct projects / orders</span></div>' +
+      '<div class="cust-ledger-wrap"><table class="grid-table"><thead><tr><th>Date</th><th>Number</th><th>Type</th><th>Project / Work Title</th><th class="col-n">Amount</th><th>Status</th><th class="col-a"></th></tr></thead><tbody>' +
+      (rows || '<tr class="empty-row"><td colspan="7">No documents saved for this customer yet.</td></tr>') + '</tbody></table></div>';
+  }
+
+  // Account Ledger Card
+  const lCard = $('custHubLedgerCard');
+  if (lCard) {
+    lCard.hidden = !showLedg;
+    const ledRows = D.ledger.map((e) =>
+      '<tr><td>' + esc(homeDate(e.date)) + '</td>' +
+      '<td>' + (e.docId ? '<button type="button" class="link-cust" data-ch-open="' + esc(e.docId) + '">' + esc(e.docNo || '') + '</button>' : esc(e.docNo || '')) + '</td>' +
+      '<td>' + esc(e.particulars || '') + '</td>' +
+      '<td class="col-n">' + (e.debit ? esc(money(e.debit)) : '') + '</td>' +
+      '<td class="col-n">' + (e.credit ? esc(money(e.credit)) : '') + '</td>' +
+      '<td class="col-n"><b>' + esc(money(e.bal)) + '</b></td></tr>'
+    ).join('');
+    const openRow = (D.fy !== 'all' && Math.abs(D.openingBal) > 0.01)
+      ? '<tr><td>' + esc(homeDate(D.fy)) + '</td><td>Opening</td><td>Opening balance brought forward</td><td class="col-n"></td><td class="col-n"></td><td class="col-n"><b>' + esc(money(D.openingBal)) + '</b></td></tr>'
+      : '';
+    lCard.innerHTML =
+      '<div class="cust-sec-head"><h2>Account Ledger (' + (D.fy === 'all' ? 'All Years' : 'FY ' + fyLabelOf(D.fy)) + ')</h2>' +
+        '<div class="row-actions wrap"><button type="button" class="btn btn-small" data-ch-pdf>Download Ledger PDF</button><button type="button" class="btn btn-small" data-ch-csv>Export CSV</button></div>' +
+      '</div>' +
+      '<div class="cust-ledger-wrap"><table class="grid-table"><thead><tr><th>Date</th><th>Voucher</th><th>Particulars</th><th class="col-n">Debit</th><th class="col-n">Credit</th><th class="col-n">Running Balance</th></tr></thead><tbody>' +
+      openRow + (ledRows || '<tr class="empty-row"><td colspan="6">No invoices or payments in this period.</td></tr>') +
+      '</tbody><tfoot><tr><td colspan="5"><b>Closing Balance (Tracked Receivable Due: ' + esc(money(D.totals.due)) + ')</b></td><td class="col-n"><b>' + esc(money(D.closingBal)) + '</b></td></tr></tfoot></table></div>';
+  }
+
+  // Customer Items & Rates History Card
+  const iCard = $('custHubItemsCard');
+  if (iCard) {
+    iCard.hidden = !showItem;
+    const iCards = D.itemRates.slice(0, 24).map((it, idx) =>
+      '<div class="cust-rate-item">' +
+        '<b>' + esc(it.description) + '</b>' +
+        '<div class="muted">' + [it.hsn && 'HSN ' + it.hsn, 'Quoted ' + it.count + 'x', it.lastDate && 'Last ' + homeDate(it.lastDate)].filter(Boolean).join(' · ') + '</div>' +
+        '<div class="tc-h" style="margin-top:4px"><b>' + (it.lastRate > 0 ? esc(money(it.lastRate)) + (it.unit ? ' / ' + esc(it.unit) : '') : 'Rate on request') + '</b>' +
+        '<button type="button" class="btn btn-tiny" data-ch-quote-item="' + idx + '">+ Quote</button></div>' +
+      '</div>'
+    ).join('');
+    iCard.innerHTML =
+      '<div class="cust-sec-head"><h2>Items &amp; Rates History (' + D.itemRates.length + ')</h2><span class="dc-sub">Past pricing specific to this customer</span></div>' +
+      (iCards ? '<div class="cust-rate-grid">' + iCards + '</div>' : '<p class="hint">Line items quoted or invoiced to this customer will appear here.</p>');
+  }
+}
+
+function startDocForCustomerHub(layout, prefillItem) {
+  const D = collectCustomerHubData(CUST_HUB.key, 'all');
+  if (layout && !canIssueLayout(layout)) { toast(cannotIssueText(TEMPLATES[layout].key), true); return; }
+  Q = newQuote(layout || 'C');
+  if (D.cust) Q.customerId = D.cust.id;
+  PARTY_FIELDS.forEach((f) => { Q.customer[f] = D.party[f] || ''; });
+  if (prefillItem) {
+    Q.lines = [blankLine({ description: prefillItem.description, hsn: prefillItem.hsn, unit: prefillItem.unit, unitPrice: prefillItem.lastRate })];
+  }
+  fillEditor();
+  autoTaxForCustomer(true);
+  showView('editor');
+}
+
+function bindCustomerHub() {
+  const view = $('view-customer');
+  if (!view || view._bound) return;
+  view._bound = true;
+  if ($('btnCustBack')) $('btnCustBack').addEventListener('click', () => navBack('customers'));
+  if ($('custHubFy')) $('custHubFy').addEventListener('change', (e) => { CUST_HUB.fy = e.target.value || 'all'; renderCustomerHub(); });
+  if ($('btnCustLedgerPdf')) $('btnCustLedgerPdf').addEventListener('click', downloadCustLedgerPdf);
+  if ($('btnCustLedgerCsv')) $('btnCustLedgerCsv').addEventListener('click', downloadCustLedgerCsv);
+  if ($('btnCustNewQtn')) $('btnCustNewQtn').addEventListener('click', () => startDocForCustomerHub('C'));
+  if ($('btnCustNewInv')) $('btnCustNewInv').addEventListener('click', () => startDocForCustomerHub('A'));
+  if ($('custHubSubtabs')) $('custHubSubtabs').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-chtab]');
+    if (!b) return;
+    CUST_HUB.tab = b.dataset.chtab;
+    renderCustomerHub();
+  });
+  view.addEventListener('click', (e) => {
+    if (e.target.closest('#btnCustHubEdit')) {
+      const c = DB.customers.find((x) => x.id === CUST_HUB.custId);
+      if (c) openCustDialog(c);
+      return;
+    }
+    if (e.target.closest('#btnCustHubWa')) {
+      const D = collectCustomerHubData(CUST_HUB.key, CUST_HUB.fy);
+      const lines = ['Dear ' + (D.party.name || 'Sir/Madam') + ',', '', 'Account summary as on ' + fmtBillDate(todayISO()) + ':',
+        '• Total Projects / Orders: ' + D.projectCount,
+        '• Total Invoiced: ' + money(D.totals.inv),
+        '• Total Received: ' + money(D.totals.recd),
+        '• Balance Due: ' + money(D.totals.due)];
+      const bl = bankTextLines(); if (bl) lines.push('', bl);
+      lines.push('', 'Thank you,', firmName());
+      waOpen(D.party.phone, lines.join('\n'));
+      return;
+    }
+    if (e.target.closest('[data-ch-pdf]')) return downloadCustLedgerPdf();
+    if (e.target.closest('[data-ch-csv]')) return downloadCustLedgerCsv();
+    const payBtn = e.target.closest('[data-ch-pay]');
+    if (payBtn) return openPayDialog(payBtn.dataset.chPay);
+    const convBtn = e.target.closest('[data-ch-conv]');
+    if (convBtn) return openConvertQuoteDialog(convBtn.dataset.chConv);
+    const qiBtn = e.target.closest('[data-ch-quote-item]');
+    if (qiBtn) {
+      const D = collectCustomerHubData(CUST_HUB.key, CUST_HUB.fy);
+      const it = D.itemRates[+qiBtn.dataset.chQuoteItem];
+      if (it) startDocForCustomerHub('C', it);
+      return;
+    }
+    const openBtn = e.target.closest('[data-ch-open]');
+    if (openBtn && !e.target.closest('button:not([data-ch-open])')) {
+      openQuote(openBtn.dataset.chOpen);
     }
   });
 }
@@ -4731,7 +5690,10 @@ const SET_MAP = {
 
   s_showSign: ['showSign', null, 'bool'], s_signFor: ['signFor'],
   s_signName: ['signName'], s_signRole: ['signRole'],
-  s_signWidth: ['signWidthMm', null, 'num'], s_eoe: ['eoe']
+  s_signWidth: ['signWidthMm', null, 'num'], s_eoe: ['eoe'],
+  s_signPosition: ['signPosition'], s_signReservedMm: ['signReservedMm', null, 'num'],
+  s_showCustSign: ['showCustSign', null, 'bool'], s_custSignLabel: ['custSignLabel'],
+  s_showStamp: ['showStamp', null, 'bool'], s_stampWidth: ['stampWidthMm', null, 'num']
 };
 
 const getSet = (p) => (p[1] ? DB.settings[p[0]][p[1]] : DB.settings[p[0]]);
@@ -4748,6 +5710,7 @@ function fillSettings() {
   renderImgPreview('logoPreview', activeLogoUrl(), 'No logo');
   const signPrev = (buildRole() === 'web' && /^assets\//.test(String(DB.settings.signatureDataUrl || ''))) ? '' : DB.settings.signatureDataUrl;
   renderImgPreview('signPreview', signPrev, 'No signature');
+  if ($('stampPreview')) renderImgPreview('stampPreview', DB.settings.stampDataUrl, 'No stamp');
   fillSeries();
   renderDeviceCard();
 }
@@ -4844,6 +5807,7 @@ function bindSettings() {
   bindDevice();
   /* no logo picker: the logo is fixed and built in (see normaliseDB) */
   bindImagePicker('btnSignPick', 'signFile', 'btnSignClear', 'signPreview', 'signatureDataUrl', 'No signature');
+  if ($('btnStampPick')) bindImagePicker('btnStampPick', 'stampFile', 'btnStampClear', 'stampPreview', 'stampDataUrl', 'No stamp');
 
   $('btnExport').addEventListener('click', exportBackup);
   bindCloud();
@@ -4886,6 +5850,7 @@ function bindImagePicker(btnId, fileId, clearId, previewId, key, emptyText) {
     const r = new FileReader();
     r.onload = () => {
       DB.settings[key] = r.result;
+      if (key === 'signatureDataUrl') DB.settings.signatureRemoved = false;
       touchSettings();
       save();
       renderImgPreview(previewId, r.result, emptyText);
@@ -4896,6 +5861,7 @@ function bindImagePicker(btnId, fileId, clearId, previewId, key, emptyText) {
   });
   $(clearId).addEventListener('click', () => {
     DB.settings[key] = '';
+    if (key === 'signatureDataUrl') DB.settings.signatureRemoved = true;
     touchSettings();
     save();
     renderImgPreview(previewId, '', emptyText);
@@ -5405,9 +6371,20 @@ function isWebBuild() { return buildRole() === 'web'; }
 function serverNumbering() {
   return CLOUD_UI && cloudReady() && !(counterMissingAt && Date.now() - counterMissingAt < 10 * 60000);
 }
+function bumpSeriesFromNumber(dateISO, key, customNum) {
+  const S = seriesFor(key), mark = deviceMarker(key);
+  const shape = formatNumber(dateISO, S, 'QQSEQQQ', mark).replace(/[.*+?^${}()|[\]\\/]/g, '\\$&').replace(/0*QQSEQQQ/, '(\\d+)');
+  const m = new RegExp('^' + shape + '$', 'i').exec(String(customNum || '').trim());
+  if (m) {
+    const seq = parseInt(m[1], 10);
+    if (seq > 0) S.nextSeq = Math.max(num(S.nextSeq) || 1, seq + 1);
+  }
+}
+
 /** True when the document in the editor is new and must take its number from the counter. */
 function needsServerNumber() {
   if (!Q || Q.imported) return false;
+  if (Q.customNumber && String(Q.number || '').trim()) return false;
   if (DB.quotes.some((x) => x.id === Q.id)) return false;
   return isWebBuild() || serverNumbering();
 }
@@ -5530,7 +6507,13 @@ function renderWebAuthGate() {
     refresh();
     fillSettings();
     refreshPickers();
-    showView(draftInProgress() ? 'editor' : 'home');
+    const startView = draftInProgress() ? 'editor' : 'home';
+  if (startView === 'editor') {
+    syncNavHistory('home', '', { replace: true });
+    showView('editor');
+  } else {
+    showView('home', { replace: true });
+  }
     fitZoom();
   }
 }
@@ -8116,31 +9099,40 @@ async function cleanImage(source) {
 async function ocrCanvas(canvas, onStep) {
   const w = await ocrWorker();
   ocrProgress = (status, p) => onStep && onStep(status === 'recognizing text' ? 'Reading the text' : 'Getting ready', p);
-  try { const r = await w.recognize(canvas); return r && r.data ? r.data.text || '' : ''; }
-  finally { ocrProgress = null; }
+  try {
+    const r = await w.recognize(canvas);
+    const d = r && r.data;
+    if (!d) return '';
+    let wordList = Array.isArray(d.words) && d.words.length ? d.words : [];
+    if (!wordList.length && Array.isArray(d.blocks)) {
+      d.blocks.forEach((b) => (b.paragraphs || []).forEach((pg) => (pg.lines || []).forEach((ln) => {
+        (ln.words || []).forEach((wd) => wordList.push(wd));
+      })));
+    }
+    if (wordList.length) {
+      const positioned = wordList
+        .filter((wd) => wd && wd.bbox && String(wd.text || '').trim())
+        .map((wd) => ({ text: wd.text, x0: wd.bbox.x0, y0: wd.bbox.y0, x1: wd.bbox.x1, y1: wd.bbox.y1 }));
+      const structured = reconstructTextFromWords(positioned);
+      if (structured) return structured;
+    }
+    return d.text || '';
+  } finally { ocrProgress = null; }
 }
 
-/** Text of a PDF page with its lines put back together from the positions of the words. */
+/** Text of a PDF page reconstructed cleanly into aligned columns using shared coordinate clustering. */
 async function pdfPageText(page) {
+  const vp = page.getViewport({ scale: 1 });
   const tc = await page.getTextContent();
-  const rows = [];
+  const words = [];
   tc.items.forEach((it) => {
     if (!it.str || !it.str.trim()) return;
-    const x = it.transform[4], y = it.transform[5];
-    let row = rows.find((r) => Math.abs(r.y - y) <= 3);
-    if (!row) { row = { y: y, items: [] }; rows.push(row); }
-    row.items.push({ x: x, w: it.width || 0, s: it.str });
+    const x0 = it.transform[4];
+    const h = Math.max(6, it.height || Math.abs(it.transform[3]) || 10);
+    const y0 = vp.height - it.transform[5] - h;
+    words.push({ text: it.str, x0: x0, y0: y0, x1: x0 + (it.width || 0), y1: y0 + h });
   });
-  rows.sort((a, b) => b.y - a.y);
-  return rows.map((r) => {
-    r.items.sort((a, b) => a.x - b.x);
-    let line = '', end = null;
-    r.items.forEach((it) => {
-      if (end !== null) line += it.x - end > 12 ? '   ' : (it.x - end > 1.5 ? ' ' : '');
-      line += it.s; end = it.x + it.w;
-    });
-    return line;
-  }).join('\n');
+  return reconstructTextFromWords(words);
 }
 
 async function thumbOf(canvas) {
@@ -9902,7 +10894,7 @@ async function readZipFileEntries(file) {
   for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65558); i--) {
     if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
   }
-  if (eocd < 0) throw new Error('Not a valid .docx archive');
+  if (eocd < 0) throw new Error('Not a valid OOXML (.docx / .xlsx) archive');
   const cdCount = dv.getUint16(eocd + 10, true);
   const cdOff = dv.getUint32(eocd + 16, true);
   const td = new TextDecoder('utf-8');
@@ -9918,7 +10910,7 @@ async function readZipFileEntries(file) {
     const lho = dv.getUint32(p + 42, true);
     const name = td.decode(u8.subarray(p + 46, p + 46 + nlen));
     p += 46 + nlen + xlen + clen;
-    if (!/\.xml$/i.test(name)) continue;
+    if (!/\.(xml|rels)$/i.test(name)) continue;
     if (lho + 30 > u8.length || dv.getUint32(lho, true) !== 0x04034b50) continue;
     const ln = dv.getUint16(lho + 26, true);
     const lx = dv.getUint16(lho + 28, true);
@@ -9971,10 +10963,13 @@ async function readDocxStructured(file) {
         for (let tc = tr.firstElementChild; tc; tc = tc.nextElementSibling) {
           if ((tc.localName || tc.nodeName.replace(/^.*:/, '')) !== 'tc') continue;
           let span = 1;
+          let vMerge = '';
           const tcPr = [...tc.children].find((x) => (x.localName || x.nodeName.replace(/^.*:/, '')) === 'tcPr');
           if (tcPr) {
             const gs = [...tcPr.children].find((x) => (x.localName || x.nodeName.replace(/^.*:/, '')) === 'gridSpan');
             if (gs) span = Math.max(1, parseInt(gs.getAttribute('w:val') || gs.getAttribute('val') || '1', 10));
+            const vm = [...tcPr.children].find((x) => (x.localName || x.nodeName.replace(/^.*:/, '')) === 'vMerge');
+            if (vm) vMerge = vm.getAttribute('w:val') || vm.getAttribute('val') || 'continue';
           }
           const lines = [];
           for (let sub = tc.firstElementChild; sub; sub = sub.nextElementSibling) {
@@ -9988,7 +10983,7 @@ async function readDocxStructured(file) {
             }
           }
           const cellTxt = lines.join('\n').trim();
-          cells.push({ text: cellTxt, span: span });
+          cells.push({ text: cellTxt, span: span, vMerge: vMerge });
           for (let k = 1; k < span; k++) cells.push({ text: '', span: 0, cont: true });
         }
         if (cells.length) {
@@ -10001,6 +10996,15 @@ async function readDocxStructured(file) {
     }
   }
   return { text: textParts.join('\n'), tables: tables, method: 'Word (.docx)' };
+}
+
+async function readXlsxStructured(file) {
+  const entries = await readZipFileEntries(file);
+  const res = parseXlsxSheetsFromEntries(entries);
+  if (!res || (!res.text && !(res.tables && res.tables.length))) {
+    throw new Error('This .xlsx file contains no readable worksheet rows');
+  }
+  return res;
 }
 
 function ownFirmGuards() {
@@ -10092,24 +11096,25 @@ function extractLinesFromDocTables(tables) {
   const out = [];
   if (!Array.isArray(tables)) return out;
   const HEAD_RE = /description|particulars|item/i;
-  const SKIP_ROW = /^(?:net\s*total|gross\s*net|total\s*incl|grand\s*total|total\s*amount|total\b|cgst|sgst|igst|less\s*discount|amount\s*(?:of\s*)?chargeable|notes?:|terms\s*&|payment\s*details|bank\s*account|add\s*items)/i;
+  const SKIP_ROW = /^(?:net\s*total|gross\s*net|total\s*incl|grand\s*total|total\s*amount|total\b|cgst|sgst|igst|less\s*discount|amount\s*(?:of\s*)?chargeable|notes?:|terms\s*&|payment\s*details|bank\s*account|add\s*items|other\s*charges|freight|packing)/i;
 
   for (const tbl of tables) {
     let hdrIdx = -1;
-    for (let r = 0; r < Math.min(3, tbl.length); r++) {
+    for (let r = 0; r < Math.min(6, tbl.length); r++) {
       const joined = tbl[r].map((c) => c.text).join(' ');
-      if (HEAD_RE.test(joined) && /amount|rate|price|qty|quantity|hsn/i.test(joined)) { hdrIdx = r; break; }
+      if (HEAD_RE.test(joined) && /amount|rate|price|qty|quantity|hsn|sac/i.test(joined)) { hdrIdx = r; break; }
     }
     if (hdrIdx < 0) continue;
     const hCells = tbl[hdrIdx];
     const findCol = (re) => hCells.findIndex((c) => re.test(c.text));
-    let iSl = findCol(/\bsl\.?\s*no|s\.?\s*no\b/i);
-    let iDesc = findCol(/description|particulars|item/i);
+    const iSl = findCol(/\bsl\.?\s*no|s\.?\s*no|#\b/i);
+    const iDesc = findCol(/description|particulars|item/i);
     const iHsn = findCol(/hsn|sac/i);
     const iQty = findCol(/qty|quantity/i);
-    const iRate = findCol(/unit\s*(?:price|rate)|rate/i);
+    const iUnit = findCol(/\b(?:unit|uom)\b/i);
+    const iRate = findCol(/unit\s*(?:price|rate)|^rate\b|price/i);
     const iDisc = findCol(/disc/i);
-    let iAmt = findCol(/total\s*amount|amount/i);
+    let iAmt = findCol(/total\s*amount|amount|total/i);
     if (iAmt < 0 && hCells.length >= 2) iAmt = hCells.length - 1;
     if (iDesc < 0) continue;
 
@@ -10117,6 +11122,9 @@ function extractLinesFromDocTables(tables) {
       const row = tbl[r];
       const joined = row.map((c) => c.text).join(' ').trim();
       if (!joined) continue;
+      // Skip repeated table headers on page 2+ or unit sub-header lines
+      if (HEAD_RE.test(joined) && /amount|rate|price|qty|quantity|hsn|sac/i.test(joined)) continue;
+      if (r === hdrIdx + 1 && /^(?:[\(\w\s/%\.\-]+)$/.test(joined) && !/\d{2,}/.test(joined) && /(?:inr|rs\.?|code|%|\bqty\b|\brate\b)/i.test(joined)) continue;
       if (SKIP_ROW.test(joined) || /\b(?:net\s*total|gross\s*net|amount\s*(?:of\s*)?chargeable|grand\s*total|total\s*incl\.?\s*taxes)\b/i.test(joined)) {
         if (/net\s*total|gross\s*net|cgst|sgst|igst|grand\s*total|total\b|amount\s*(?:of\s*)?chargeable/i.test(joined)) break;
         continue;
@@ -10127,27 +11135,47 @@ function extractLinesFromDocTables(tables) {
         continue;
       }
       const desc = String((row[iDesc] && row[iDesc].text) || '').trim();
-      if (!desc) continue;
       const slTxt = iSl >= 0 && row[iSl] ? row[iSl].text.trim() : '';
+      const qCellText = iQty >= 0 && row[iQty] ? row[iQty].text.trim() : '';
+      const rCellText = iRate >= 0 && row[iRate] ? row[iRate].text.trim() : '';
+      const aCellText = iAmt >= 0 && row[iAmt] ? row[iAmt].text.trim() : '';
       const hsnTxt = iHsn >= 0 && row[iHsn] ? row[iHsn].text.trim() : '';
-      const qRaw = iQty >= 0 && row[iQty] ? parseDocQtyAndUnit(row[iQty].text) : { qty: 1, unit: '' };
-      const rParsed = iRate >= 0 && row[iRate] ? parseDocRateCell(row[iRate].text, qRaw.qty) : { unitPrice: 0, rateExpr: '' };
-      const amtRaw = iAmt >= 0 && row[iAmt] ? parseFloat(String(row[iAmt].text).replace(/,/g, '').replace(/[^\d.\-]/g, '')) : 0;
-      const discRaw = iDisc >= 0 && row[iDisc] ? parseFloat(String(row[iDisc].text).replace(/[^\d.]/g, '')) : 0;
-      let rate = rParsed.unitPrice;
-      if (!rate && isFinite(amtRaw) && amtRaw > 0 && qRaw.qty > 0) {
-        rate = Math.round((amtRaw / qRaw.qty) * 100) / 100;
+
+      // Continuation sub-row inside merged multi-line description
+      const hasRowNums = /\d/.test(qCellText) || /\d/.test(rCellText) || /\d/.test(aCellText);
+      if (desc && !slTxt && !hasRowNums && out.length && !out[out.length - 1].sectionHeading) {
+        out[out.length - 1].description = (out[out.length - 1].description + '\n' + desc).trim();
+        continue;
       }
-      if (!slTxt && !rate && !amtRaw && desc.length < 40) continue;
-      out.push(blankLine({
+      if (!desc) continue;
+
+      const qtyMissing = iQty >= 0 && !/\d/.test(qCellText);
+      const qRaw = qtyMissing ? { qty: 0, unit: '' } : (iQty >= 0 ? parseDocQtyAndUnit(qCellText) : { qty: 1, unit: '' });
+      if (!qRaw.unit && iUnit >= 0 && row[iUnit]) qRaw.unit = row[iUnit].text.trim();
+      const rParsed = iRate >= 0 ? parseDocRateCell(rCellText, qRaw.qty || 1) : { unitPrice: 0, rateExpr: '' };
+      const rawRatePresent = iRate >= 0 && /\d/.test(rCellText);
+      const amtRaw = iAmt >= 0 && row[iAmt] ? parseFloat(aCellText.replace(/,/g, '').replace(/[^\d.\-]/g, '')) : NaN;
+      const discRaw = iDisc >= 0 && row[iDisc] ? parseFloat(String(row[iDisc].text).replace(/[^\d.]/g, '')) : 0;
+
+      let rate = rParsed.unitPrice;
+      const effQty = qRaw.qty > 0 ? qRaw.qty : 1;
+      if (!rate && !rawRatePresent && isFinite(amtRaw) && amtRaw > 0 && effQty > 0 && iRate < 0) {
+        rate = Math.round((amtRaw / effQty) * 100) / 100;
+      }
+      const lineObj = blankLine({
         description: desc,
         hsn: /^\d{4,8}$/.test(hsnTxt) ? hsnTxt : hsnTxt,
-        qty: qRaw.qty,
+        qty: qtyMissing && isFinite(amtRaw) && amtRaw > 0 && rate > 0 ? Math.max(1, Math.round((amtRaw / rate) * 100) / 100) : qRaw.qty,
         unit: qRaw.unit,
         unitPrice: rate,
         rateExpr: rParsed.rateExpr,
         discountPct: isFinite(discRaw) ? discRaw : 0
-      }));
+      });
+      if (qtyMissing) lineObj._qtyMissing = true;
+      if (iRate >= 0 && !rawRatePresent && !rParsed.rateExpr) lineObj._rateMissing = true;
+      if (isFinite(amtRaw) && amtRaw > 0) lineObj._printedAmt = amtRaw;
+      if (!slTxt && !rate && !isFinite(amtRaw) && desc.length < 40 && !lineObj._qtyMissing) continue;
+      out.push(lineObj);
     }
   }
   return out;
@@ -10155,43 +11183,60 @@ function extractLinesFromDocTables(tables) {
 
 function extractLinesFromDocText(text) {
   const lines = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
-  const start = lines.findIndex((l) => /(?:s\.?\s*no|sl\.?\s*no|description|particulars)/i.test(l) && /(?:amount|rate|price|qty|hsn)/i.test(l));
+  const HDR_RE = /(?:s\.?\s*no|sl\.?\s*no|description|particulars|item)/i;
+  const HDR_TAIL_RE = /(?:amount|rate|price|qty|hsn|sac)/i;
+  const start = lines.findIndex((l) => HDR_RE.test(l) && HDR_TAIL_RE.test(l));
   const slice = start >= 0 ? lines.slice(start + 1) : lines;
-  const STOP = /^(?:net\s*total|gross\s*net|total\s*incl|grand\s*total|cgst|sgst|igst|amount\s*(?:of\s*)?chargeable|terms\s*&|payment\s*details|bank\s*account)/i;
+  const hdrCols = start >= 0 ? lines[start].replace(/^\s*\|+|\|+\s*$/g, '').split(/\s{2,}|\s*\|\s*/).map((x) => x.trim()).filter(Boolean) : [];
+  const hdrHasHsn = start >= 0 && /hsn|sac/i.test(lines[start]);
+  const STOP = /^(?:net\s*total|gross\s*net|total\s*incl|grand\s*total|sub\s*-?\s*total|cgst|sgst|igst|round\s*off|amount\s*(?:of\s*)?chargeable|terms\s*&|payment\s*details|bank\s*account|for\s+ssv)/i;
+  const SKIP = /^(?:s\.?\s*no|sl\.?\s*no|code|inr\)|\(inr\)|\(rs\.?\)|unit\s*rate|total\s*amount|page\s*\d+(?:\s*of\s*\d+)?)$/i;
   const out = [];
-  for (const ln of slice) {
+  for (const rawLn of slice) {
+    const ln = rawLn.replace(/^\s*\|+|\|+\s*$/g, '').replace(/\s*\|\s*/g, '   ').trim();
+    if (!ln || SKIP.test(ln)) continue;
+    if (HDR_RE.test(ln) && HDR_TAIL_RE.test(ln)) continue; // skip repeated multi-page table header
     if (STOP.test(ln)) break;
-    if (/^(?:s\.?\s*no|sl\.?\s*no|code|inr\))$/i.test(ln)) continue;
     const cols = ln.split(/\s{2,}/).map((x) => x.trim()).filter(Boolean);
     const m = ln.match(/^0?(\d{1,2})[.)]?\s+(.+)$/);
-    if (!m) {
-      if (out.length && !amountsIn(ln).length && ln.length < 70 && !/^(?:date|gst|for\s+ssv)/i.test(ln)) {
+    const amsLine = amountsIn(ln);
+    const colUnnumberedItem = !m && start >= 0 && cols.length >= 2 && amsLine.length >= 1 &&
+      !/^\d+(?:\.\d+)?$/.test(cols[0]) && /[A-Za-z]{2}/.test(cols[0]) &&
+      !/(?:gstin|pin\s*code|cell\s*:|phone\s*:|date\s*:|state\s*:|invoice\s*no|qtn\s*no|other\s*charges|freight|packing)/i.test(ln);
+    if (!m && !colUnnumberedItem) {
+      if (out.length && !amsLine.length && ln.length < 180 && !/^(?:date|gst|for\s+ssv|authorised|terms|payment)/i.test(ln)) {
         out[out.length - 1].description += '\n' + ln;
       }
       continue;
     }
-    let desc = m[2];
-    let hsn = '', qty = 1, unit = '', rate = 0, amt = 0;
-    if (cols.length >= 3) {
-      const rest = cols.slice(/^\d+[.)]?$/.test(cols[0]) ? 1 : 0);
+    let desc = m ? m[2] : cols[0];
+    let hsn = '', qty = 1, unit = '', rate = 0, amt = 0, qtyMissing = false, rateMissing = false;
+    if (cols.length >= 3 || (colUnnumberedItem && cols.length >= 2)) {
+      const rest = m ? cols.slice(/^\d+[.)]?$/.test(cols[0]) ? 1 : 0) : cols;
       desc = rest[0] || desc;
       const tail = rest.slice(1);
-      const nums = tail.map((t) => ({ raw: t, num: parseFloat(t.replace(/,/g, '')) }));
-      const hdrHasHsn = start >= 0 && /hsn|sac/i.test(lines[start]);
-      const hsnIdx = nums.findIndex((x, idx) => idx === 0 && /^\d{4,8}$/.test(x.raw) && (hdrHasHsn || nums.length >= 4 || x.raw.length >= 6));
+      const nums = tail.map((t) => ({ raw: t, num: parseFloat(t.replace(/[^\d.\-]/g, '')) }));
+      const expectCols = hdrCols.length ? hdrCols.length - (/s\.?\s*no|sl\.?\s*no/i.test(hdrCols[0] || '') ? 1 : 0) : 0;
+      const hsnIdx = nums.findIndex((x, idx) => idx === 0 && /^\d{4,8}$/.test(x.raw) && (hdrHasHsn || nums.length >= 4 || x.raw.length >= 6 || (expectCols >= 5 && rest.length >= 5)));
       if (hsnIdx >= 0) hsn = nums.splice(hsnIdx, 1)[0].raw;
       if (nums.length >= 3) {
-        const q = parseDocQtyAndUnit(nums[0].raw); qty = q.qty; unit = q.unit;
-        const rp = parseDocRateCell(nums[1].raw, qty); rate = rp.unitPrice;
+        if (!/\d/.test(nums[0].raw)) { qty = 0; qtyMissing = true; }
+        else { const q = parseDocQtyAndUnit(nums[0].raw); qty = q.qty; unit = q.unit; }
+        if (!/\d/.test(nums[1].raw)) rateMissing = true;
+        else { const rp = parseDocRateCell(nums[1].raw, qty || 1); rate = rp.unitPrice; }
         amt = isFinite(nums[nums.length - 1].num) ? nums[nums.length - 1].num : 0;
       } else if (nums.length === 2) {
-        const q = parseDocQtyAndUnit(nums[0].raw); qty = q.qty; unit = q.unit;
+        if (!/\d/.test(nums[0].raw)) { qty = 0; qtyMissing = true; }
+        else { const q = parseDocQtyAndUnit(nums[0].raw); qty = q.qty; unit = q.unit; }
         amt = isFinite(nums[1].num) ? nums[1].num : 0;
-        rate = qty > 0 ? Math.round((amt / qty) * 100) / 100 : amt;
+        if (qty > 0 && amt > 0) rate = Math.round((amt / qty) * 100) / 100;
+        else if (!(amt > 0)) rateMissing = true;
       } else if (nums.length === 1 && isFinite(nums[0].num)) {
-        amt = nums[0].num; rate = amt;
+        amt = nums[0].num; rate = amt; qtyMissing = expectCols >= 4;
+      } else if (!nums.length) {
+        qty = 0; qtyMissing = true; rateMissing = true;
       }
-    } else {
+    } else if (m) {
       const trailing = ln.match(/^(?:0?\d{1,2}[.)]?\s+)(.+?)\s+(?:(\d{4,8})\s+)?(\d+(?:\.\d+)?)\s*(?:([A-Za-z]+)\s+)?(\d[\d,]*(?:\.\d{1,2})?)\s+(\d[\d,]*(?:\.\d{1,2})?)$/);
       if (trailing) {
         desc = trailing[1]; hsn = trailing[2] || ''; qty = parseFloat(trailing[3]) || 1;
@@ -10201,12 +11246,19 @@ function extractLinesFromDocText(text) {
         const ams = amountsIn(m[2]);
         if (ams.length >= 2) { rate = ams[ams.length - 2]; amt = ams[ams.length - 1]; }
         else if (ams.length === 1) { rate = ams[0]; amt = ams[0]; }
+        else { qty = 0; qtyMissing = true; rateMissing = true; }
         desc = m[2].replace(/\s+\d[\d.,]*(?:\s+\d[\d.,]*)*\s*$/, '').trim();
       }
     }
-    if (!rate && amt > 0 && qty > 0) rate = Math.round((amt / qty) * 100) / 100;
+    if (!rate && amt > 0 && qty > 0 && !rateMissing) rate = Math.round((amt / qty) * 100) / 100;
     desc = desc.replace(/^0?\d{1,2}[.)]?\s+/, '').trim();
-    if (desc) out.push(blankLine({ description: desc, hsn: hsn, qty: qty, unit: unit, unitPrice: rate }));
+    if (desc) {
+      const lineObj = blankLine({ description: desc, hsn: hsn, qty: qty, unit: unit, unitPrice: rate });
+      if (qtyMissing) lineObj._qtyMissing = true;
+      if (rateMissing) lineObj._rateMissing = true;
+      if (amt > 0) lineObj._printedAmt = amt;
+      out.push(lineObj);
+    }
   }
   return out;
 }
@@ -10232,7 +11284,9 @@ function parseUploadedDocument(parsed) {
         if (/billing\s*address\s*:/i.test(t) && !billCell) billCell = t;
         else if (/shipping\s*address\s*:/i.test(t) && !shipCell) shipCell = t;
         else if (/^TO:\s*\n/i.test(t) && !toCell) toCell = t;
-        else if (/^(?:DATE|INVOICE\s*NO|VALID\s*UNTIL|REFERENCE)/i.test(t)) metaCellTexts.push(t);
+        else if (/^(?:DATE|INVOICE\s*NO|VALID\s*UNTIL|REFERENCE)/i.test(t)) {
+          metaCellTexts.push(/:\s*$/.test(t.trim()) ? row.map((x) => x.text).filter(Boolean).join(' ') : t);
+        }
       });
     });
   });
@@ -10246,8 +11300,8 @@ function parseUploadedDocument(parsed) {
     else doc.number = '';
   }
 
-  const dateLine = metaAll.split('\n').find((l) => /^\s*date\s*:/i.test(l));
-  const dFound = findDate(dateLine || text);
+  const dateLine = metaAll.split('\n').find((l) => /^\s*date\s*:/i.test(l) && findDate(l).v);
+  const dFound = dateLine ? findDate(dateLine) : findDate(text);
   if (dFound.v) doc.date = dFound.v;
   const valLine = metaAll.split('\n').find((l) => /valid\s*(?:until|till|upto)/i.test(l));
   if (valLine) { const vd = findDate(valLine); if (vd.v) doc.validUntil = vd.v; }
@@ -10309,6 +11363,12 @@ function parseUploadedDocument(parsed) {
     doc.tax1 = Object.assign({}, pair[0]);
     doc.tax2 = Object.assign({}, pair[1]);
   }
+  if (doc.customer) doc.customer = cleanPartyObject(doc.customer);
+  if (doc.shipping && !doc.shipSame) doc.shipping = cleanPartyObject(doc.shipping);
+  const norm = normalizeExtractedDoc(doc, { text: text, tables: tables, method: (parsed && parsed.method) || '' });
+  doc._extractMeta = norm;
+  if (norm.otherCharges > 0) doc.otherCharges = norm.otherCharges;
+  if (norm.paymentTerms && !doc.terms) doc.terms = norm.paymentTerms;
   return doc;
 }
 
@@ -10359,6 +11419,8 @@ function docUpReadForm(doc) {
   doc.date = $('docUp_date').value || todayISO();
   doc.validUntil = $('docUp_validUntil').value || '';
   doc.projectTitle = String($('docUp_projectTitle').value || '').trim();
+  if ($('docUp_otherCharges')) doc.otherCharges = Math.max(0, num($('docUp_otherCharges').value));
+  if ($('docUp_terms')) doc.terms = String($('docUp_terms').value || '').trim();
   const mode = $('docUp_taxMode').value;
   if (mode === 'none' || (TEMPLATES[doc.layout] && TEMPLATES[doc.layout].tax === false)) {
     doc.tax1 = { on: false, label: 'CGST', rate: 9 }; doc.tax2 = { on: false, label: 'SGST', rate: 9 };
@@ -10384,25 +11446,32 @@ function docUpReadForm(doc) {
 function renderDocUpLines(doc) {
   const tbody = $('docUpLinesBody');
   if (!tbody) return;
-  tbody.innerHTML = (doc.lines || []).map((l, i) =>
-    '<tr data-up-idx="' + i + '"' + (l.sectionHeading ? ' class="section-row"' : '') + '>' +
-    '<td>' + (i + 1) + '</td>' +
-    '<td><input type="text" data-upf="description"' + (l.sectionHeading ? ' class="section-input"' : '') + ' value="' + esc(l.description || '') + '"></td>' +
-    '<td><input type="text" data-upf="hsn"' + (l.sectionHeading ? ' disabled' : '') + ' value="' + esc(l.hsn || '') + '"></td>' +
-    '<td><input type="number" step="any" data-upf="qty"' + (l.sectionHeading ? ' disabled' : '') + ' value="' + esc(l.qty == null ? 1 : l.qty) + '"></td>' +
-    '<td><input type="text" data-upf="unit"' + (l.sectionHeading ? ' disabled' : '') + ' value="' + esc(l.unit || '') + '"></td>' +
-    '<td><input type="number" step="0.01" data-upf="unitPrice"' + (l.sectionHeading ? ' disabled' : '') + ' value="' + esc(l.unitPrice || 0) + '"></td>' +
-    '<td class="col-n">' + (l.sectionHeading ? '—' : esc(fmtAmount(lineAmount(l)))) + '</td>' +
-    '<td><button type="button" class="icon-btn" data-up-del="' + i + '" title="Remove row">×</button></td>' +
-    '</tr>'
-  ).join('');
+  let itemIdx = -1;
+  tbody.innerHTML = (doc.lines || []).map((l, i) => {
+    if (!l.sectionHeading && String(l.description || '').trim()) itemIdx++;
+    const qtyBad = !l.sectionHeading && (l._qtyMissing || !(num(l.qty) > 0));
+    const rateBad = !l.sectionHeading && (l._rateMissing || !(num(l.unitPrice) > 0 || parseRateExpr(l.rateExpr) != null));
+    return '<tr data-up-idx="' + i + '"' + (l.sectionHeading ? ' class="section-row"' : '') + '>' +
+      '<td>' + (i + 1) + '</td>' +
+      '<td><input type="text" data-upf="description"' + (l.sectionHeading ? ' class="section-input"' : '') + ' value="' + esc(l.description || '') + '"></td>' +
+      '<td><input type="text" data-upf="hsn"' + (l.sectionHeading ? ' disabled' : '') + ' value="' + esc(l.hsn || '') + '"></td>' +
+      '<td><input type="number" step="any" data-upf="qty"' + (l.sectionHeading ? ' disabled' : '') + (qtyBad ? ' class="is-uncertain" title="Verify quantity"' : '') + ' value="' + esc(l.qty == null ? 0 : l.qty) + '"></td>' +
+      '<td><input type="text" data-upf="unit"' + (l.sectionHeading ? ' disabled' : '') + ' value="' + esc(l.unit || '') + '"></td>' +
+      '<td><input type="number" step="0.01" data-upf="unitPrice"' + (l.sectionHeading ? ' disabled' : '') + (rateBad ? ' class="is-uncertain" title="Verify rate"' : '') + ' value="' + esc(l.unitPrice || 0) + '"></td>' +
+      '<td class="col-n">' + (l.sectionHeading ? '—' : esc(fmtAmount(lineAmount(l)))) + '</td>' +
+      '<td><button type="button" class="icon-btn" data-up-del="' + i + '" title="Remove row">×</button></td>' +
+      '</tr>';
+  }).join('');
   updateDocUpSummary(doc);
 }
 
 function updateDocUpSummary(doc) {
   const t = computeTotals(doc);
   if ($('docUpTotals')) {
-    $('docUpTotals').textContent = 'Net ' + money(t.netTotal) + (t.taxSum ? ' + Tax ' + money(t.taxSum) : '') + ' = Total ' + money(t.grand);
+    $('docUpTotals').textContent = 'Net ' + money(t.netTotal) +
+      (t.otherCharges ? ' + Charges ' + money(t.otherCharges) : '') +
+      (t.taxSum ? ' + Tax ' + money(t.taxSum) : '') +
+      ' = Total ' + money(t.grand);
   }
   const box = $('docUpAutoInfo');
   if (box) {
@@ -10421,11 +11490,18 @@ function renderDocUploadModal() {
   const item = DOCQ[0];
   $('docUpTitle').textContent = 'Upload document' + (DOCQ.length > 1 ? ' (' + DOCQ.length + ' waiting)' : '');
   $('docUpSub').textContent = item.name + (item.method ? ' · Read via ' + item.method : '');
+  const badge = $('docUpConfBadge');
+  const unBox = $('docUpUncertain');
+  const bankBox = $('docUpBankCheck');
   if (item.status === 'reading') {
     $('docUpReading').hidden = false;
     $('docUpBody').hidden = true;
     $('docUpSave').disabled = true;
     $('docUpEditor').disabled = true;
+    if ($('docUpMakeInv')) $('docUpMakeInv').disabled = true;
+    if (badge) badge.hidden = true;
+    if (unBox) unBox.hidden = true;
+    if (bankBox) bankBox.hidden = true;
     $('docUpProgBar').style.width = Math.round((item.p || 0) * 100) + '%';
     $('docUpProgStep').textContent = (item.step || 'Reading file') + '…';
     return;
@@ -10434,12 +11510,15 @@ function renderDocUploadModal() {
   $('docUpBody').hidden = false;
   $('docUpSave').disabled = false;
   $('docUpEditor').disabled = false;
+  if ($('docUpMakeInv')) $('docUpMakeInv').disabled = !canIssueLayout('A');
   const doc = item.doc;
   $('docUp_layout').value = TEMPLATES[doc.layout] ? doc.layout : 'C';
   $('docUp_number').value = doc.number || '';
   $('docUp_date').value = doc.date || todayISO();
   $('docUp_validUntil').value = doc.validUntil || '';
   $('docUp_projectTitle').value = doc.projectTitle || '';
+  if ($('docUp_otherCharges')) $('docUp_otherCharges').value = doc.otherCharges || 0;
+  if ($('docUp_terms')) $('docUp_terms').value = doc.terms || '';
   $('docUp_taxMode').value = !doc.tax1.on ? 'none' : (/igst/i.test(doc.tax1.label) ? 'igst' : 'cgst_sgst');
   const c = doc.customer || blankParty();
   $('docUp_custName').value = c.name || '';
@@ -10449,6 +11528,34 @@ function renderDocUploadModal() {
   $('docUp_custPin').value = c.pin || '';
   $('docUp_custState').value = c.state || '';
   $('docUp_custAddr').value = c.address || '';
+
+  // Confidence badge & uncertain fields review highlight
+  const meta = doc._extractMeta || null;
+  const fieldIds = ['docUp_number', 'docUp_date', 'docUp_custName', 'docUp_custGstin'];
+  fieldIds.forEach((fid) => { if ($(fid)) $(fid).classList.remove('is-uncertain'); });
+  if (badge) {
+    if (meta && meta.confidence) {
+      badge.hidden = false;
+      badge.className = 'pill ' + (meta.confidence === 'high' ? 'accepted' : (meta.confidence === 'medium' ? 'sent' : 'rejected'));
+      badge.textContent = meta.confidence.toUpperCase() + ' CONFIDENCE (' + meta.score + '%)';
+    } else badge.hidden = true;
+  }
+  if (unBox) {
+    if (meta && meta.uncertainFields && meta.uncertainFields.length) {
+      unBox.hidden = false;
+      unBox.innerHTML = '<b>Needs quick check (' + meta.uncertainFields.length + '):</b> ' +
+        meta.uncertainFields.map((u) => esc(u.label + ' — ' + u.reason)).join(' · ');
+      const mapEl = { number: 'docUp_number', date: 'docUp_date', custName: 'docUp_custName', custGstin: 'docUp_custGstin' };
+      meta.uncertainFields.forEach((u) => { if (mapEl[u.field] && $(mapEl[u.field])) $(mapEl[u.field]).classList.add('is-uncertain'); });
+    } else unBox.hidden = true;
+  }
+  if (bankBox) {
+    const bd = meta && meta.bankDetails;
+    if (bd && (bd.bank || bd.accNo || bd.ifsc)) {
+      bankBox.hidden = false;
+      bankBox.textContent = 'Extracted bank info (reference only): ' + [bd.bank, bd.accNo ? 'A/C ' + bd.accNo : '', bd.ifsc ? 'IFSC ' + bd.ifsc : ''].filter(Boolean).join(' · ');
+    } else bankBox.hidden = true;
+  }
   renderDocUpLines(doc);
 }
 
@@ -10458,6 +11565,7 @@ function saveCurrentUploadedDoc() {
   const doc = item.doc;
   docUpReadForm(doc);
   if (!String(doc.customer.name || '').trim()) { toast('Enter the customer name first', true); return; }
+  doc.customer = cleanPartyObject(doc.customer);
   doc.id = uid();
   doc.committed = true;
   doc.imported = true;
@@ -10467,7 +11575,10 @@ function saveCurrentUploadedDoc() {
   doc.sourceFile = item.name;
   if (!doc.status || doc.status === 'draft') doc.status = 'issued';
   if (!doc.number) doc.number = nextNumber(doc.date, seriesKeyOf(doc));
+  else doc.customNumber = true;
   doc.lines = (doc.lines || []).filter((l) => l.sectionHeading || String(l.description || '').trim());
+  doc.lines.forEach((l) => { delete l._qtyMissing; delete l._rateMissing; delete l._printedAmt; });
+  delete doc._extractMeta;
   if (!doc.lines.length) doc.lines = [blankLine()];
 
   const learned = learnFromDocument(doc, { addNewProducts: true });
@@ -10490,11 +11601,31 @@ function saveCurrentUploadedDoc() {
   renderHomeSummary();
 }
 
-function openUploadedInEditor() {
+function openUploadedInEditor(asInvoice) {
   const item = DOCQ[0];
   if (!item || !item.doc) return;
   const doc = item.doc;
   docUpReadForm(doc);
+  doc.customer = cleanPartyObject(doc.customer);
+  doc.lines.forEach((l) => { delete l._qtyMissing; delete l._rateMissing; delete l._printedAmt; });
+  delete doc._extractMeta;
+  if (doc.number) doc.customNumber = true;
+  if (asInvoice) {
+    if (!canIssueLayout('A')) { toast(cannotIssueText('invoice'), true); return; }
+    const origNum = String(doc.number || '').trim();
+    doc.layout = 'A';
+    doc.docType = TEMPLATES.A.title;
+    doc.date = todayISO();
+    doc.validUntil = todayISO(num(DB.settings.validDays) || 15);
+    doc.number = nextNumber(doc.date, 'invoice');
+    doc.customNumber = false;
+    if (origNum) {
+      doc.fromDoc = origNum;
+      if (!String(doc.reference || '').trim()) doc.reference = origNum;
+    }
+    doc.status = 'draft';
+    doc.committed = false;
+  }
   doc._learnNewProducts = true;
   DOCQ.shift();
   $('docUploadDialog').hidden = true;
@@ -10502,24 +11633,27 @@ function openUploadedInEditor() {
   DB.working = Q;
   showView('editor');
   fillEditor();
+  if (asInvoice) autoTaxForCustomer(true);
   renderDocument();
-  toast('Loaded in Editor — press Save to record document and new customer/products');
+  toast(asInvoice ? 'Converted to GST Invoice in Editor — review prices & press Save' : 'Loaded in Editor — press Save to record document and new customer/products');
 }
 
 async function extractDocumentFromFile(f, onProgress) {
   const low = String((f && f.name) || '').toLowerCase();
   const isDocx = /\.docx$/i.test(low) || /wordprocessingml/i.test(f.type);
+  const isXlsx = /\.xlsx$/i.test(low) || /spreadsheetml/i.test(f.type);
   const isTxt = /\.(txt|csv)$/i.test(low) || /^text\//.test(f.type);
   const isPdfImg = /\.pdf$/i.test(low) || /pdf$/i.test(f.type) || /^image\//.test(f.type) || /\.(png|jpe?g|webp)$/i.test(low);
-  if (!isDocx && !isTxt && !isPdfImg) throw new Error('Supported files: .docx, .pdf, photos, .txt, or .json');
+  if (!isDocx && !isXlsx && !isTxt && !isPdfImg) throw new Error('Supported files: .docx, .xlsx, .pdf, photos, .txt, or .json');
   if (isPdfImg && !readersAvailable()) {
-    throw new Error('Reading PDFs or photos needs the website or PC app (.docx and .txt work anywhere).');
+    throw new Error('Reading PDFs or photos needs the website or PC app (.docx, .xlsx, and .txt work anywhere).');
   }
   let extracted;
   if (isDocx) extracted = await readDocxStructured(f);
+  else if (isXlsx) extracted = await readXlsxStructured(f);
   else if (isTxt) extracted = { text: await f.text(), tables: [], method: 'Text file' };
   else extracted = await readBillFile(f, onProgress);
-  const doc = parseUploadedDocument({ text: extracted.text, tables: extracted.tables || [], fileName: f.name });
+  const doc = parseUploadedDocument({ text: extracted.text, tables: extracted.tables || [], fileName: f.name, method: extracted.method || '' });
   return { text: extracted.text || '', tables: extracted.tables || [], method: extracted.method || '', doc: doc };
 }
 
@@ -10546,10 +11680,12 @@ async function startDocUploadFiles(files) {
       } catch (e) { toast('Could not read JSON file ' + f.name, true); continue; }
     }
     const isDocx = /\.docx$/i.test(low) || /wordprocessingml/i.test(f.type);
+    const isXlsx = /\.xlsx$/i.test(low) || /spreadsheetml/i.test(f.type);
+    const isTxt = /\.(txt|csv)$/i.test(low) || /^text\//.test(f.type);
     const isPdfImg = /\.pdf$/i.test(low) || /pdf$/i.test(f.type) || /^image\//.test(f.type) || /\.(png|jpe?g|webp)$/i.test(low);
-    if (!isDocx && !isPdfImg) { toast('Supported files: .docx, .pdf, photos, or .json', true); continue; }
+    if (!isDocx && !isXlsx && !isTxt && !isPdfImg) { toast('Supported files: .docx, .xlsx, .pdf, photos, .txt, or .json', true); continue; }
     if (isPdfImg && !readersAvailable()) {
-      toast('Reading PDFs or photos needs the website or PC app (.docx and .json work anywhere).', true);
+      toast('Reading PDFs or photos needs the website or PC app (.docx, .xlsx, and .json work anywhere).', true);
       continue;
     }
     const it = { key: uid(), name: f.name, status: 'reading', step: 'Reading file', p: 0.1 };
@@ -10596,7 +11732,8 @@ function bindDocUpload() {
   dlg.addEventListener('click', (e) => { if (e.target === dlg) { DOCQ = []; dlg.hidden = true; } });
   $('docUpSkip').addEventListener('click', () => { DOCQ.shift(); renderDocUploadModal(); });
   $('docUpSave').addEventListener('click', saveCurrentUploadedDoc);
-  $('docUpEditor').addEventListener('click', openUploadedInEditor);
+  $('docUpEditor').addEventListener('click', () => openUploadedInEditor(false));
+  if ($('docUpMakeInv')) $('docUpMakeInv').addEventListener('click', () => openUploadedInEditor(true));
   $('docUpAddLine').addEventListener('click', () => {
     const item = DOCQ[0]; if (!item || !item.doc) return;
     item.doc.lines.push(blankLine());
@@ -10604,12 +11741,15 @@ function bindDocUpload() {
   });
   dlg.addEventListener('input', (e) => {
     const item = DOCQ[0]; if (!item || !item.doc) return;
+    if (e.target.classList) e.target.classList.remove('is-uncertain');
     const fInp = e.target.getAttribute('data-upf');
     if (fInp) {
       const tr = e.target.closest('[data-up-idx]');
       const l = tr && item.doc.lines[+tr.getAttribute('data-up-idx')];
       if (!l) return;
       l[fInp] = (fInp === 'qty' || fInp === 'unitPrice') ? num(e.target.value) : e.target.value;
+      if (fInp === 'qty' && l[fInp] > 0) delete l._qtyMissing;
+      if (fInp === 'unitPrice' && l[fInp] > 0) delete l._rateMissing;
       tr.querySelector('.col-n').textContent = fmtAmount(lineAmount(l));
       updateDocUpSummary(item.doc);
       return;
@@ -10927,7 +12067,7 @@ function renderMoney() {
   const groups = Object.values(F.groups).filter((g) => g.pending > 0.5).sort((a, b) => b.pending - a.pending);
   $('recvCount').textContent = groups.length ? groups.length + ' customer' + (groups.length === 1 ? '' : 's') : '';
   $('recvBody').innerHTML = groups.length ? groups.map((g) =>
-    '<tr><td><b>' + esc(g.name || '(no name)') + '</b>' + (g.gstin ? '<div class="muted">' + esc(g.gstin) + '</div>' : '') + '</td>' +
+    '<tr><td><button type="button" class="link-cust" data-cust-open="' + esc(g.key) + '">' + esc(g.name || '(no name)') + '</button>' + (g.gstin ? '<div class="muted">' + esc(g.gstin) + '</div>' : '') + '</td>' +
     '<td class="col-n">' + g.n + '</td><td class="col-n">' + esc(money(g.billed)) + '</td><td class="col-n">' + esc(money(g.paid)) + '</td>' +
     '<td class="col-n"><b>' + esc(money(g.pending)) + '</b></td>' +
     '<td>' + (g.late > 0 ? '<span class="pill rejected">' + g.late + ' days late</span>' : '<span class="pill issued">Not yet due</span>') + '</td>' +
@@ -11032,7 +12172,7 @@ function renderAgingAndCusts(F, lbl) {
     const top = list.slice(0, 8);
     cBody.innerHTML = top.length ? top.map((c) => {
       const share = Math.round((c.taxable / totalSales) * 100);
-      return '<tr><td><b>' + esc(c.name) + '</b>' + (c.gstin ? '<div class="muted">' + esc(c.gstin) + '</div>' : '') + '</td>' +
+      return '<tr><td><button type="button" class="link-cust" data-cust-open="' + esc(c.key) + '">' + esc(c.name) + '</button>' + (c.gstin ? '<div class="muted">' + esc(c.gstin) + '</div>' : '') + '</td>' +
         '<td class="col-n">' + c.n + '</td>' +
         '<td class="col-n"><b>' + esc(dashMoney(c.taxable)) + '</b><div class="muted">' + share + '% share</div></td>' +
         '<td class="col-n">' + (c.pending > 0.5 ? esc(dashMoney(c.pending)) : '—') + '</td>' +
@@ -11230,6 +12370,7 @@ function addPayment(amount) {
 
 function moneyRefresh() {
   if ($('view-money') && !$('view-money').hidden) renderMoney();
+  if ($('view-customer') && !$('view-customer').hidden) renderCustomerHub();
   if ($('view-home') && !$('view-home').hidden) renderDueBanner('homeDue', true);
   if (typeof updateEditorExtras === 'function') updateEditorExtras();
 }
@@ -11250,7 +12391,7 @@ function waOpen(phone, text) {
   return w;
 }
 
-function bankLines() {
+function bankTextLines() {
   const s = DB.settings, b = s.bank || {};
   return [b.name && 'Bank: ' + b.name, b.accName && 'A/C name: ' + b.accName, b.accNo && 'A/C no: ' + b.accNo, b.ifsc && 'IFSC: ' + b.ifsc]
     .filter(Boolean).join('\n');
@@ -11266,7 +12407,7 @@ function waForDoc(q) {
     if (st.paid > 0) lines.push('Received so far: ' + money(st.paid) + '. Balance: ' + money(Math.max(0, st.grand - st.paid)) + '.');
     if (st.status === 'overdue') lines.push('This was due on ' + fmtBillDate(st.due) + '. Kindly arrange the payment at the earliest.');
     else if (st.balance > 0) lines.push('Payment due by ' + fmtBillDate(st.due) + '.');
-    const bl = bankLines(); if (bl && st.balance > 0) lines.push('', bl);
+    const bl = bankTextLines(); if (bl && st.balance > 0) lines.push('', bl);
   } else {
     lines.push('', (TYPE_LABEL[t.key] || t.label) + ' ' + (q.number || '') + ' dated ' + fmtBillDate(q.date) + ': ' + money(num(computeTotals(q).grand)) + '.');
     lines.push('Please find the document attached.');
@@ -11303,7 +12444,7 @@ function statementHtml(D) {
     '<table class="stmt-t"><thead><tr><th>Date</th><th>Particulars</th><th class="n">Debit</th><th class="n">Credit</th><th class="n">Balance</th></tr></thead><tbody>' +
     (rows || '<tr><td colspan="5">No invoices since ' + esc(fmtBillDate(D.S.from)) + '.</td></tr>') + '</tbody>' +
     '<tfoot><tr><td colspan="4"><b>Balance due</b></td><td class="n"><b>' + esc(money(D.balance)) + '</b></td></tr></tfoot></table>' +
-    (bankLines() ? '<pre class="stmt-bank">' + esc(bankLines()) + '</pre>' : '') + '</div>';
+    (bankTextLines() ? '<pre class="stmt-bank">' + esc(bankTextLines()) + '</pre>' : '') + '</div>';
 }
 
 const STMT_CSS = 'body{font-family:Arial,sans-serif;color:#111;margin:18mm 14mm;font-size:12px}' +
@@ -11342,7 +12483,7 @@ function waStatement() {
   open.forEach((x) => lines.push('• ' + (x.q.number || '') + ' (' + fmtBillDate(x.q.date) + '): ' + money(x.balance) +
     (x.status === 'overdue' ? ' — ' + x.late + ' days overdue' : '')));
   lines.push('', 'Total balance due: ' + money(D.balance));
-  const bl = bankLines(); if (bl) lines.push('', bl);
+  const bl = bankTextLines(); if (bl) lines.push('', bl);
   lines.push('', 'Thank you,', firmName());
   waOpen(D.head.phone, lines.join('\n'));
 }
@@ -11419,6 +12560,120 @@ function downloadYearBook() {
 }
 
 /* ---------- the editor's extra buttons ---------- */
+function saveRevisionSnapshot(doc, note) {
+  if (!doc) return;
+  if (!Array.isArray(doc.revisions)) doc.revisions = [];
+  const nextRev = doc.revisions.length + 1;
+  doc.revisions.push({
+    rev: nextRev,
+    at: new Date().toISOString(),
+    status: doc.status || 'draft',
+    note: note || ('Revision #' + nextRev),
+    number: doc.number || '',
+    discountMode: doc.discountMode || 'none',
+    discountValue: num(doc.discountValue),
+    otherCharges: num(doc.otherCharges),
+    lines: JSON.parse(JSON.stringify(doc.lines || [])),
+    totals: computeTotals(doc)
+  });
+  doc.revision = nextRev;
+  if (!doc.status || doc.status === 'draft' || doc.status === 'sent') {
+    doc.status = 'revised';
+    if ($('q_status')) $('q_status').value = 'revised';
+  }
+  const savedIdx = DB.quotes.findIndex((x) => x.id === doc.id);
+  if (savedIdx >= 0) {
+    DB.quotes[savedIdx].revisions = JSON.parse(JSON.stringify(doc.revisions));
+    DB.quotes[savedIdx].revision = doc.revision;
+    if (DB.quotes[savedIdx].status === 'draft' || DB.quotes[savedIdx].status === 'sent') DB.quotes[savedIdx].status = doc.status;
+    DB.quotes[savedIdx].updatedAt = new Date().toISOString();
+    touchDoc(doc.id);
+    save();
+  }
+  renderQuoteRevisions();
+  if (doc === Q) refresh();
+  toast('Saved Revision #' + nextRev + ' snapshot');
+}
+
+function billedQtyMapForQuote(src) {
+  const map = new Map();
+  if (!src) return map;
+  const children = (DB.quotes || []).filter((x) => x.id !== src.id && x.fromId === src.id && !x.deleted);
+  children.forEach((ch) => {
+    (ch.lines || []).forEach((cl) => {
+      if (cl.sectionHeading || !printableLine(cl)) return;
+      const key = cl.origLineId || itemKey(cl);
+      if (key) map.set(key, round2((map.get(key) || 0) + num(cl.qty)));
+    });
+  });
+  return { children: children, map: map };
+}
+
+function syncLinkedQuoteConversion(childDoc) {
+  if (!childDoc || !childDoc.fromId) return;
+  const src = DB.quotes.find((x) => x.id === childDoc.fromId);
+  if (!src || src === childDoc) return;
+  const key = template(src).key;
+  if (key !== 'quotation' && key !== 'proforma_invoice') return;
+  const info = billedQtyMapForQuote(src);
+  const srcItems = (src.lines || []).filter((l) => !l.sectionHeading && printableLine(l));
+  if (!srcItems.length) return;
+  let allFull = true, anyBilled = false;
+  srcItems.forEach((l) => {
+    const qQty = num(l.qty) > 0 ? num(l.qty) : 1;
+    const b = (info.map.get(l.id) || 0) + (l.id !== itemKey(l) ? (info.map.get(itemKey(l)) || 0) : 0);
+    if (b > 0) anyBilled = true;
+    if (b + 0.001 < qQty) allFull = false;
+  });
+  if (anyBilled) {
+    src.status = allFull ? 'invoiced' : 'partially_invoiced';
+    src.updatedAt = new Date().toISOString();
+    touchDoc(src.id);
+  }
+}
+
+function renderQuoteRevisions() {
+  const badge = $('quoteRevBadge');
+  const bar = $('quoteRevBar');
+  const list = $('quoteRevList');
+  const sum = $('quoteConvSummary');
+  if (!Q) return;
+  const key = template(Q).key;
+  const isQuote = key === 'quotation' || key === 'proforma_invoice';
+  const revs = Array.isArray(Q.revisions) ? Q.revisions : [];
+  const revNo = Q.revision || (revs.length ? revs.length : 1);
+  if (badge) {
+    if (isQuote && (revNo > 1 || revs.length > 0)) {
+      badge.hidden = false;
+      badge.textContent = 'Rev ' + revNo;
+    } else {
+      badge.hidden = true;
+    }
+  }
+  if (!bar) return;
+  bar.hidden = !isQuote;
+  if (!isQuote) return;
+  const saved = !!(Q.committed && DB.quotes.some((x) => x.id === Q.id && x.committed));
+  const convInfo = billedQtyMapForQuote(Q);
+  if (sum) {
+    const parts = [];
+    if (convInfo.children.length) {
+      parts.push('Converted: ' + convInfo.children.map((c) => (c.number || c.docType) + ' (' + money(computeTotals(c).grand) + ')').join(', '));
+    }
+    if (saved) parts.push('<button type="button" class="btn btn-tiny" id="btnOpenConvertDlg">Negotiated / Partial Invoice…</button>');
+    sum.innerHTML = parts.join(' · ');
+    const openBtn = $('btnOpenConvertDlg');
+    if (openBtn) openBtn.addEventListener('click', () => openConvertQuoteDialog(Q.id));
+  }
+  if (list) {
+    list.innerHTML = revs.slice().reverse().map((r) =>
+      '<div class="rev-item"><b>Rev ' + esc(r.rev) + '</b> · ' + esc(fmtDate(String(r.at || '').slice(0, 10))) +
+      ' · ' + esc(money(r.totals && r.totals.grand || 0)) +
+      (r.note ? ' · <span>' + esc(r.note) + '</span>' : '') + '</div>'
+    ).join('');
+  }
+}
+
 function updateEditorExtras() {
   const mk = $('btnMakeInvoice'), py = $('btnPayments');
   if (!mk || !Q) return;
@@ -11442,22 +12697,209 @@ function updateEditorExtras() {
 }
 
 /** Quotation or proforma → GST invoice: a copy on the invoice form with today's date and
-    the next invoice number; the quotation is marked accepted and left as it was. */
+    the next invoice number; the original quotation prices remain untouched. */
 function makeInvoiceFrom(id) {
   const src = DB.quotes.find((x) => x.id === id);
   if (!src) return;
+  const existing = (DB.quotes || []).filter((x) => x.id !== src.id && x.fromId === src.id && !x.deleted);
+  const dupNote = existing.length
+    ? '\n\nWarning: ' + existing.length + ' document(s) already created from this quotation (' +
+      existing.map((e) => e.number || e.docType).join(', ') + '). Continue creating another invoice?'
+    : '';
   if (!confirm('Make a GST invoice from ' + (src.number || 'this document') + '?\n\nThe invoice gets today\'s date and the next invoice number. ' +
-               'The ' + (TYPE_LABEL[template(src).key] || 'document').toLowerCase() + ' itself is kept as it is and marked Accepted.')) return;
+               'The ' + (TYPE_LABEL[template(src).key] || 'document').toLowerCase() + ' itself is kept as it is with original prices untouched.' + dupNote)) return;
   duplicateQuote(id, 'A');
   if (!Q || Q.id === id || template(Q).key !== 'invoice') return;
   Q.fromDoc = src.number || '';
   Q.fromId = src.id;
+  Q.otherCharges = num(src.otherCharges);
+  Q.otherChargesTaxable = src.otherChargesTaxable !== false;
+  (Q.lines || []).forEach((nl, i) => {
+    const sl = (src.lines || [])[i];
+    if (sl) {
+      nl.origLineId = sl.id;
+      nl.quotedQty = sl.qty;
+      nl.quotedUnitPrice = parseRateExpr(sl.rateExpr) != null ? parseRateExpr(sl.rateExpr) : num(sl.unitPrice);
+    }
+  });
   if (!String(Q.reference || '').trim() && src.number) { Q.reference = src.number; if ($('q_reference')) $('q_reference').value = Q.reference; }
-  if (src.status !== 'accepted') {
+  if (src.status !== 'accepted' && src.status !== 'invoiced' && src.status !== 'partially_invoiced') {
     src.status = 'accepted'; src.updatedAt = new Date().toISOString(); touchDoc(src.id); save();
   }
   refresh();
-  toast('Invoice ' + Q.number + ' made from ' + (src.number || 'the quotation') + ' — check it and press Save');
+  toast('Invoice ' + Q.number + ' made from ' + (src.number || 'the quotation') + ' — check prices and press Save');
+}
+
+let CQ_STATE = null;
+function openConvertQuoteDialog(id) {
+  const src = DB.quotes.find((x) => x.id === id);
+  const dlg = $('convertQuoteDialog');
+  if (!src || !dlg) return;
+  const info = billedQtyMapForQuote(src);
+  const rows = (src.lines || []).filter((l) => !l.sectionHeading && printableLine(l)).map((l) => {
+    const qQty = num(l.qty) > 0 ? num(l.qty) : 1;
+    const billed = round2((info.map.get(l.id) || 0) + (l.id !== itemKey(l) ? (info.map.get(itemKey(l)) || 0) : 0));
+    const rem = Math.max(0, round2(qQty - billed));
+    const quotedUnit = parseRateExpr(l.rateExpr) != null ? round2(parseRateExpr(l.rateExpr) / qQty) : num(l.unitPrice);
+    return {
+      srcLine: l,
+      desc: l.description || '',
+      quotedQty: qQty,
+      billedQty: billed,
+      billQty: rem > 0 ? rem : qQty,
+      quotedRate: quotedUnit,
+      agreedRate: quotedUnit,
+      discPct: num(l.discountPct),
+      checked: rem > 0 || !info.children.length
+    };
+  });
+  CQ_STATE = { src: src, children: info.children, rows: rows };
+  $('cqTitle').textContent = 'Convert ' + (src.number || 'Quotation') + ' to Document';
+  $('cqSub').textContent = (src.customer && src.customer.name ? src.customer.name + ' · ' : '') +
+    'Select items, adjust partial quantities or negotiated rates — original quotation stays intact.';
+  const warn = $('cqDupWarn');
+  if (warn) {
+    if (info.children.length) {
+      warn.hidden = false;
+      warn.textContent = 'Existing conversions (' + info.children.length + '): ' +
+        info.children.map((c) => (c.number || c.docType) + ' (' + fmtDate(c.date) + ')').join(', ') +
+        '. Remaining unbilled quantities are pre-selected below.';
+    } else warn.hidden = true;
+  }
+  if ($('cqTargetLayout')) {
+    const allowed = ['A', 'C2', 'B'].filter((k) => canIssueLayout(k));
+    if (allowed.length) $('cqTargetLayout').value = allowed[0];
+  }
+  if ($('cqPriceMode')) $('cqPriceMode').value = 'negotiated';
+  if ($('cqAllCheck')) $('cqAllCheck').checked = rows.every((r) => r.checked);
+  renderConvertRows();
+  dlg.hidden = false;
+}
+
+function renderConvertRows() {
+  if (!CQ_STATE) return;
+  const tbody = $('cqLinesBody');
+  const origOnly = $('cqPriceMode') && $('cqPriceMode').value === 'original';
+  tbody.innerHTML = CQ_STATE.rows.map((r, i) => {
+    const amt = fromPaise(calcLineAmountPaise({ qty: r.billQty, unitPrice: origOnly ? r.quotedRate : r.agreedRate, discountPct: r.discPct }));
+    return '<tr data-cq-i="' + i + '">' +
+      '<td><input type="checkbox" data-cq-chk="' + i + '"' + (r.checked ? ' checked' : '') + '></td>' +
+      '<td>' + esc(String(r.desc).split('\n')[0]) + '</td>' +
+      '<td class="col-n">' + esc(fmtQty(r.quotedQty)) + '</td>' +
+      '<td class="col-n">' + esc(fmtQty(r.billedQty)) + '</td>' +
+      '<td><input type="number" step="any" min="0" data-cq-f="billQty" value="' + esc(r.billQty) + '"' + (r.checked ? '' : ' disabled') + '></td>' +
+      '<td class="col-n">' + esc(fmtAmount(r.quotedRate)) + '</td>' +
+      '<td><input type="number" step="0.01" data-cq-f="agreedRate" value="' + esc(origOnly ? r.quotedRate : r.agreedRate) + '"' + (origOnly || !r.checked ? ' disabled' : '') + '></td>' +
+      '<td><input type="number" step="0.01" min="0" max="100" data-cq-f="discPct" value="' + esc(r.discPct) + '"' + (origOnly || !r.checked ? ' disabled' : '') + '></td>' +
+      '<td class="col-n" data-cq-amt>' + (r.checked ? esc(fmtAmount(amt)) : '—') + '</td>' +
+      '</tr>';
+  }).join('');
+  updateConvertSummary();
+}
+
+function updateConvertSummary() {
+  if (!CQ_STATE || !$('cqSummary')) return;
+  const origOnly = $('cqPriceMode') && $('cqPriceMode').value === 'original';
+  let net = 0, count = 0;
+  CQ_STATE.rows.forEach((r) => {
+    if (!r.checked || !(r.billQty > 0)) return;
+    count++;
+    net = round2(net + fromPaise(calcLineAmountPaise({ qty: r.billQty, unitPrice: origOnly ? r.quotedRate : r.agreedRate, discountPct: r.discPct })));
+  });
+  $('cqSummary').textContent = count + ' item(s) selected · Negotiated Net ' + money(net);
+}
+
+function bindConvertQuoteDialog() {
+  const dlg = $('convertQuoteDialog');
+  if (!dlg || dlg._bound) return;
+  dlg._bound = true;
+  const close = () => { dlg.hidden = true; CQ_STATE = null; };
+  if ($('cqClose')) $('cqClose').addEventListener('click', close);
+  if ($('cqCancel')) $('cqCancel').addEventListener('click', close);
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+  if ($('cqPriceMode')) $('cqPriceMode').addEventListener('change', renderConvertRows);
+  if ($('cqAllCheck')) {
+    $('cqAllCheck').addEventListener('change', (e) => {
+      if (!CQ_STATE) return;
+      CQ_STATE.rows.forEach((r) => { r.checked = !!e.target.checked; });
+      renderConvertRows();
+    });
+  }
+  dlg.addEventListener('input', (e) => {
+    if (!CQ_STATE) return;
+    const f = e.target.getAttribute('data-cq-f');
+    const tr = e.target.closest('[data-cq-i]');
+    if (!f || !tr) return;
+    const r = CQ_STATE.rows[+tr.getAttribute('data-cq-i')];
+    if (!r) return;
+    r[f] = num(e.target.value);
+    const origOnly = $('cqPriceMode') && $('cqPriceMode').value === 'original';
+    const amt = fromPaise(calcLineAmountPaise({ qty: r.billQty, unitPrice: origOnly ? r.quotedRate : r.agreedRate, discountPct: r.discPct }));
+    const amtEl = tr.querySelector('[data-cq-amt]');
+    if (amtEl) amtEl.textContent = r.checked ? fmtAmount(amt) : '—';
+    updateConvertSummary();
+  });
+  dlg.addEventListener('change', (e) => {
+    if (!CQ_STATE) return;
+    const chk = e.target.getAttribute('data-cq-chk');
+    if (chk != null) {
+      CQ_STATE.rows[+chk].checked = !!e.target.checked;
+      renderConvertRows();
+    }
+  });
+  if ($('cqConfirm')) {
+    $('cqConfirm').addEventListener('click', () => {
+      if (!CQ_STATE) return;
+      const targetLayout = ($('cqTargetLayout') && $('cqTargetLayout').value) || 'A';
+      if (!canIssueLayout(targetLayout)) { toast(cannotIssueText(TEMPLATES[targetLayout].key), true); return; }
+      const origOnly = $('cqPriceMode') && $('cqPriceMode').value === 'original';
+      const chosen = CQ_STATE.rows.filter((r) => r.checked && r.billQty > 0);
+      if (!chosen.length) { toast('Select at least one item with Bill Qty > 0', true); return; }
+      const src = CQ_STATE.src;
+      const saveSnap = !!($('cqSaveSnapshot') && $('cqSaveSnapshot').checked);
+      if (saveSnap) {
+        if (!Array.isArray(src.revisions)) src.revisions = [];
+        src.revisions.push({
+          rev: src.revisions.length + 1,
+          at: new Date().toISOString(),
+          status: src.status || 'accepted',
+          note: (origOnly ? 'Standard conversion' : 'Negotiated acceptance') + ' (' + TEMPLATES[targetLayout].label + ')',
+          number: src.number || '',
+          lines: JSON.parse(JSON.stringify(src.lines || [])),
+          totals: computeTotals(src)
+        });
+        src.revision = src.revisions.length;
+        src.updatedAt = new Date().toISOString();
+        touchDoc(src.id);
+        save();
+      }
+      duplicateQuote(src.id, targetLayout);
+      if (!Q || Q.id === src.id) return;
+      Q.fromDoc = src.number || '';
+      Q.fromId = src.id;
+      Q.otherCharges = num(src.otherCharges);
+      Q.otherChargesTaxable = src.otherChargesTaxable !== false;
+      Q.lines = chosen.map((r) => {
+        const l = JSON.parse(JSON.stringify(r.srcLine));
+        l.id = uid();
+        l.origLineId = r.srcLine.id;
+        l.quotedQty = r.quotedQty;
+        l.quotedUnitPrice = r.quotedRate;
+        l.qty = r.billQty;
+        l.rateExpr = '';
+        l.unitPrice = origOnly ? r.quotedRate : r.agreedRate;
+        l.discountPct = origOnly ? num(r.srcLine.discountPct) : r.discPct;
+        l.amountOverride = null;
+        return l;
+      });
+      if (!String(Q.reference || '').trim() && src.number) Q.reference = src.number;
+      close();
+      fillEditor();
+      if (targetLayout === 'A') autoTaxForCustomer(true);
+      renderDocument();
+      toast('Created ' + TEMPLATES[targetLayout].label + ' ' + Q.number + ' from ' + (src.number || 'quotation') + ' — press Save when ready');
+    });
+  }
 }
 
 /** Invoice → credit note: a copy on the credit-note form, linked to the invoice. Lower the
@@ -11605,6 +13047,7 @@ function bindMoney() {
     if (b.dataset.pay) return openPayDialog(b.dataset.pay);
     if (b.dataset.wa) return shareDocById(b.dataset.wa);
     if (b.dataset.stmt) return openStatement(b.dataset.stmt);
+    if (b.dataset.custOpen) return openCustomerHub(b.dataset.custOpen);
   });
   $('payBody').addEventListener('dblclick', (e) => {
     const tr = e.target.closest('[data-pay-row]'); if (tr) openQuote(tr.getAttribute('data-pay-row'));
@@ -11776,7 +13219,7 @@ function pdfFromPage(html, name) {
       const plan = computePdfPagination(sheet, pageH);
       const sr = plan.sr, top = plan.top, sw = sr.width || 1, px2mm = 210 / sw;
 
-      // Preload actual inline images (logo + signature only)
+      // Preload actual inline images (logo + signature + stamp) preserving exact aspect ratio
       const imgEls = [...sheet.querySelectorAll('img')];
       const imgRecords = (await Promise.all(imgEls.map((im) => {
         const src = im.getAttribute('src');
@@ -11784,6 +13227,7 @@ function pdfFromPage(html, name) {
         if (!src || !r.width || !r.height) return Promise.resolve(null);
         return loadDocxImage(src).then((d) => ({
           r: r, fmt: d.ext === 'jpg' ? 'JPEG' : 'PNG',
+          natW: d.natW || 0, natH: d.natH || 0,
           dataUrl: 'data:' + d.mime + ';base64,' + bytesToB64(d.u8)
         })).catch(() => null);
       }))).filter(Boolean);
@@ -11892,8 +13336,22 @@ function pdfFromPage(html, name) {
         imgRecords.forEach((im) => {
           const mid = (im.r.top + im.r.bottom) / 2 - top;
           if (mid < y0 || mid >= y1) return;
-          pdf.addImage(im.dataUrl, im.fmt, (im.r.left - sr.left) * px2mm, 7 + (im.r.top - top + repH - y0) * px2mm,
-            im.r.width * px2mm, im.r.height * px2mm);
+          const boxW = im.r.width * px2mm;
+          const boxH = im.r.height * px2mm;
+          let drawW = boxW, drawH = boxH, offX = 0, offY = 0;
+          if (im.natW > 0 && im.natH > 0) {
+            const natRatio = im.natW / im.natH;
+            if (boxW / boxH > natRatio) {
+              drawH = boxH;
+              drawW = boxH * natRatio;
+              offX = (boxW - drawW) / 2;
+            } else {
+              drawW = boxW;
+              drawH = boxW / natRatio;
+              offY = (boxH - drawH) / 2;
+            }
+          }
+          pdf.addImage(im.dataUrl, im.fmt, (im.r.left - sr.left) * px2mm + offX, 7 + (im.r.top - top + repH - y0) * px2mm + offY, drawW, drawH);
         });
 
         drawTexts(textRecords.filter((t) => t.midY >= y0 && t.midY < y1), repH - y0);
@@ -11905,6 +13363,31 @@ function pdfFromPage(html, name) {
           pdf.text('Page ' + (p + 1) + ' of ' + pageCount, 198, 294, { align: 'right' });
         }
       }
+
+      // Pre-flight layout validation telemetry
+      const logoImg = sheet.querySelector('.d-logo img');
+      const brandEl = sheet.querySelector('.d-brand');
+      const lr = logoImg && logoImg.getBoundingClientRect();
+      const br = brandEl && brandEl.getBoundingClientRect();
+      const headerOverlap = !!(lr && br && lr.right > br.left + 4 && lr.bottom > br.top + 4 && lr.top < br.bottom - 4);
+      const swEl = sheet.querySelector('.d-sign-wrap');
+      const swR = swEl && swEl.getBoundingClientRect();
+      const swTop = swR ? (swR.top - top) / (plan.scale || 1) : -1;
+      const swBot = swR ? (swR.bottom - top) / (plan.scale || 1) : -1;
+      const signSplit = !!(swEl && plan.pages.some((pg) => swTop < pg.y1 - 2 && swBot > pg.y1 + 2));
+      const lastPg = plan.pages[plan.pages.length - 1];
+      const lastHasContent = !lastPg || textRecords.some((t) => t.midY >= lastPg.y0 && t.midY < lastPg.y1) ||
+        imgRecords.some((im) => { const m = (im.r.top + im.r.bottom) / 2 - top; return m >= lastPg.y0 && m < lastPg.y1; });
+      const validation = validateLayoutMetrics({
+        pageWidthPx: sw,
+        scrollWidthPx: sheet.scrollWidth,
+        printablePageHeightPx: pageH,
+        rowHeights: [...sheet.querySelectorAll('table tr')].map((r) => r.getBoundingClientRect().height / (plan.scale || 1)),
+        headerOverlap: headerOverlap,
+        signSplit: signSplit,
+        emptyTrailingPage: plan.pages.length > 1 && !lastHasContent
+      });
+      if (typeof window !== 'undefined') window._LAST_PDF_VALIDATION = validation;
 
       pdf.setProperties({ title: name, author: firmName(), creator: 'SSV Quotations' });
       return done(new File([pdf.output('blob')], name + '.pdf', { type: 'application/pdf' }));
@@ -11977,28 +13460,53 @@ function hexColor(c, fb) {
 }
 
 function loadDocxImage(src) {
-  return fetch(src).then((r) => r.blob()).then((blob) => new Promise((resolve) => {
-    const finish = (u8, ext, mime, natW, natH) => resolve({ u8: u8, ext: ext, mime: mime, natW: natW || 100, natH: natH || 100 });
-    const fr = new FileReader();
-    fr.onload = () => {
-      const dataUrl = String(fr.result || '');
-      const im = new Image();
-      im.onload = () => {
-        const mime = blob.type || (/^data:([^;]+)/.exec(dataUrl) || [])[1] || 'image/png';
-        if (mime === 'image/png' || mime === 'image/jpeg') {
-          blob.arrayBuffer().then((buf) => finish(new Uint8Array(buf), mime === 'image/jpeg' ? 'jpg' : 'png', mime, im.naturalWidth, im.naturalHeight));
-        } else {
-          const cv = document.createElement('canvas');
-          cv.width = im.naturalWidth || 200; cv.height = im.naturalHeight || 200;
-          cv.getContext('2d').drawImage(im, 0, 0);
-          cv.toBlob((pb) => pb.arrayBuffer().then((buf) => finish(new Uint8Array(buf), 'png', 'image/png', cv.width, cv.height)), 'image/png');
-        }
-      };
-      im.onerror = () => blob.arrayBuffer().then((buf) => finish(new Uint8Array(buf), 'png', 'image/png', 100, 100));
-      im.src = dataUrl;
+  const decodeDataUri = (dataUrl) => new Promise((resolve, reject) => {
+    const m = /^data:(image\/[a-z0-9+.-]+);base64,(.+)$/i.exec(String(dataUrl || ''));
+    if (!m) { reject(new Error('not base64 data uri')); return; }
+    const bin = atob(m[2].replace(/\s+/g, ''));
+    const raw = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i);
+    const mime = m[1].toLowerCase();
+    const im = new Image();
+    im.onload = () => {
+      if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/jpg') {
+        resolve({ u8: raw, ext: /jpe?g/.test(mime) ? 'jpg' : 'png', mime: mime === 'image/jpg' ? 'image/jpeg' : mime, natW: im.naturalWidth || 100, natH: im.naturalHeight || 100 });
+      } else {
+        const cv = document.createElement('canvas');
+        cv.width = im.naturalWidth || 200; cv.height = im.naturalHeight || 200;
+        cv.getContext('2d').drawImage(im, 0, 0);
+        cv.toBlob((pb) => pb.arrayBuffer().then((buf) => resolve({ u8: new Uint8Array(buf), ext: 'png', mime: 'image/png', natW: cv.width, natH: cv.height })), 'image/png');
+      }
     };
-    fr.readAsDataURL(blob);
-  }));
+    im.onerror = () => resolve({ u8: raw, ext: /jpe?g/.test(mime) ? 'jpg' : 'png', mime: mime, natW: 100, natH: 100 });
+    im.src = dataUrl;
+  });
+  if (/^data:image\//i.test(String(src || ''))) return decodeDataUri(src);
+  return fetch(src).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); }).then((blob) => {
+    if (!/^image\//i.test(blob.type || '')) throw new Error('Non-image response');
+    return new Promise((resolve) => {
+      const finish = (u8, ext, mime, natW, natH) => resolve({ u8: u8, ext: ext, mime: mime, natW: natW || 100, natH: natH || 100 });
+      const fr = new FileReader();
+      fr.onload = () => {
+        const dataUrl = String(fr.result || '');
+        const im = new Image();
+        im.onload = () => {
+          const mime = blob.type || (/^data:([^;]+)/.exec(dataUrl) || [])[1] || 'image/png';
+          if (mime === 'image/png' || mime === 'image/jpeg') {
+            blob.arrayBuffer().then((buf) => finish(new Uint8Array(buf), mime === 'image/jpeg' ? 'jpg' : 'png', mime, im.naturalWidth, im.naturalHeight));
+          } else {
+            const cv = document.createElement('canvas');
+            cv.width = im.naturalWidth || 200; cv.height = im.naturalHeight || 200;
+            cv.getContext('2d').drawImage(im, 0, 0);
+            cv.toBlob((pb) => pb.arrayBuffer().then((buf) => finish(new Uint8Array(buf), 'png', 'image/png', cv.width, cv.height)), 'image/png');
+          }
+        };
+        im.onerror = () => blob.arrayBuffer().then((buf) => finish(new Uint8Array(buf), 'png', 'image/png', 100, 100));
+        im.src = dataUrl;
+      };
+      fr.readAsDataURL(blob);
+    });
+  });
 }
 
 function wRun(text, o) {
@@ -12171,8 +13679,8 @@ function buildSheetDocxXml(sheet, mediaMap) {
       : wRow(wCell(midCell, { w: DOCX_BODY_W, borders: 0, mar: marZero }), { cantSplit: true });
 
     const hlines = [...headEl.querySelectorAll('.d-hline')].map((el) =>
-      wP(wRun(el.textContent, { pt: isBoiler ? 8.6 : 9, bold: true, color: cAccent }),
-        { align: 'center', before: el.classList.contains('tight') ? 18 : 28, line: 256 })
+      wP(wRun(el.textContent, { pt: 10, bold: true, color: cAccent }),
+        { align: 'center', before: el.classList.contains('tight') ? 16 : 24, line: 248 })
     ).join('');
     const row2 = hlines
       ? wRow(wCell(hlines, { w: DOCX_BODY_W, gridSpan: colsH.length, borders: 0, mar: marZero }), { cantSplit: true })
@@ -12191,12 +13699,13 @@ function buildSheetDocxXml(sheet, mediaMap) {
     };
     const rowsXml = [];
     const thead = tbl.querySelector('thead');
-    const parseSectionRows = (trs, isHead) => {
+    const tbodies = [...tbl.querySelectorAll('tbody')];
+    const parseSectionRows = (trs, isHead, isFinalTbody) => {
       // Track active vMerge rowspan counts per column across trs
       const spanLeft = new Array(nCols).fill(0);
       const spanW = new Array(nCols).fill(0);
       const spanG = new Array(nCols).fill(1);
-      trs.forEach((tr) => {
+      trs.forEach((tr, ri) => {
         const isSection = tr.classList.contains('d-section');
         const isC2Sum = tr.classList.contains('d-c2sum');
         const isHsnTot = tr.classList.contains('d-hsn-total');
@@ -12288,11 +13797,14 @@ function buildSheetDocxXml(sheet, mediaMap) {
           }));
           col += gSpan;
         }
+        if (opts.keepLast && !isHead && isFinalTbody && ri === trs.length - 1) {
+          cells.forEach((cx, ci) => { cells[ci] = cx.replace(/<w:pPr>(?!<w:keepNext\/>)/g, '<w:pPr><w:keepNext/>'); });
+        }
         rowsXml.push(wRow(cells.join(''), { cantSplit: true, tblHeader: isHead }));
       });
     };
-    if (thead) parseSectionRows([...thead.querySelectorAll('tr')], true);
-    tbl.querySelectorAll('tbody').forEach((tb) => parseSectionRows([...tb.querySelectorAll(':scope > tr')], false));
+    if (thead) parseSectionRows([...thead.querySelectorAll('tr')], true, false);
+    tbodies.forEach((tb, bi) => parseSectionRows([...tb.querySelectorAll(':scope > tr')], false, bi === tbodies.length - 1));
     body.push(wTbl(colsDxa, rowsXml.join(''), { borderSz: borderHair }));
   };
 
@@ -12427,6 +13939,7 @@ function buildSheetDocxXml(sheet, mediaMap) {
     const sw = String(colEl.style && colEl.style.width || '').match(/^([\d.]+)mm$/);
     return sw ? parseFloat(sw[1]) : 0;
   };
+  const hasSign = !!sheet.querySelector('.d-sign .d-sign-box');
   itemTables.forEach((tbl, idx) => {
     if (idx > 0) body.push(wP('', { line: 20, lineRule: 'exact', tiny: true }));
     if (tbl.classList.contains('d-hsn')) {
@@ -12434,7 +13947,7 @@ function buildSheetDocxXml(sheet, mediaMap) {
       const wEach = Math.floor(DOCX_BODY_W / ths);
       const hCols = Array.from({ length: ths }, (_, i) => i === ths - 1 ? (DOCX_BODY_W - wEach * (ths - 1)) : wEach);
       body.push(wP('', { before: 45, line: 20, lineRule: 'exact', tiny: true }));
-      pushDocTable(tbl, hCols, { isHsn: true });
+      pushDocTable(tbl, hCols, { isHsn: true, keepLast: hasSign && idx === itemTables.length - 1 });
     } else {
       const isC = tbl.classList.contains('d-citems') || tbl.classList.contains('d-rates');
       const noHsn = tbl.classList.contains('no-hsn');
@@ -12446,43 +13959,79 @@ function buildSheetDocxXml(sheet, mediaMap) {
       const flexIdx = cols.indexOf(0);
       if (flexIdx >= 0) cols[flexIdx] = DOCX_BODY_W - cols.reduce((a, b) => a + b, 0);
       else if (cols.length) cols[cols.length - 1] += DOCX_BODY_W - cols.reduce((a, b) => a + b, 0);
-      pushDocTable(tbl, cols, { isC: isC });
+      pushDocTable(tbl, cols, { isC: isC, keepLast: hasSign && idx === itemTables.length - 1 });
     }
   });
 
-  // 4. E.&O.E. + Right-aligned Signature Block
-  const eoeEl = sheet.querySelector(':scope > .d-eoe');
+  // 4. E.&O.E. + Indivisible Signature / Stamp / Receiver Block
+  const eoeEl = sheet.querySelector('.d-eoe');
   if (eoeEl && eoeEl.textContent.trim()) {
     body.push(wP(wRun(eoeEl.textContent, { pt: fsPt * 0.75 }), { align: 'right', before: 24, line: 220, keepNext: true }));
   }
-  const signEl = sheet.querySelector(':scope > .d-sign .d-sign-box');
+  const signOuter = sheet.querySelector('.d-sign');
+  const signEl = sheet.querySelector('.d-sign .d-sign-box');
+  const custEl = sheet.querySelector('.d-sign .d-sign-cust');
   if (signEl) {
     const sParas = [];
     const sFor = signEl.querySelector('.d-sign-for');
-    if (sFor) sParas.push(wP(wRun(sFor.textContent, { pt: fsPt * 0.95, bold: true }), { align: 'center', line: 240 }));
+    if (sFor) sParas.push(wP(wRun(sFor.textContent, { pt: fsPt * 0.95, bold: true }), { align: 'center', line: 240, keepNext: true }));
     const sImg = signEl.querySelector('.d-sign-img img');
     const sMedia = sImg && mediaMap.get(sImg.getAttribute('src'));
+    const stImg = signEl.querySelector('.d-stamp-img img');
+    const stMedia = stImg && mediaMap.get(stImg.getAttribute('src'));
+    const imgRuns = [];
+    if (stMedia) {
+      let swMm = Math.min(num(s.stampWidthMm) || 26, 50);
+      const sr = stMedia.natH ? (stMedia.natW / stMedia.natH) : 1;
+      let shMm = swMm / sr;
+      if (shMm > 22) { shMm = 22; swMm = shMm * sr; }
+      imgRuns.push(wDrawing(stMedia.rId, docPrSeq++, mmToEmu(swMm), mmToEmu(shMm), 'Company Stamp'));
+    }
     if (sMedia) {
+      if (imgRuns.length) imgRuns.push(wRun('   ', { pt: fsPt }));
       let wMm = Math.min(num(s.signWidthMm) || 46, 58);
       const ratio = sMedia.natH ? (sMedia.natW / sMedia.natH) : 2.5;
       let hMm = wMm / ratio;
       if (hMm > 20) { hMm = 20; wMm = hMm * ratio; }
-      sParas.push(wP(wDrawing(sMedia.rId, docPrSeq++, mmToEmu(wMm), mmToEmu(hMm), 'Authorised Signature'),
-        { align: 'center', before: 16, after: 12, line: 240 }));
+      imgRuns.push(wDrawing(sMedia.rId, docPrSeq++, mmToEmu(wMm), mmToEmu(hMm), 'Authorised Signature'));
+    }
+    if (imgRuns.length) {
+      sParas.push(wP(imgRuns.join(''), { align: 'center', before: 16, after: 12, line: 240, keepNext: true }));
     } else {
-      sParas.push(wP(wRun(' ', { pt: fsPt }), { align: 'center', before: 260, after: 140, line: 240 }));
+      const gapTw = Math.max(200, Math.round((num(s.signReservedMm) || 14) * 26));
+      sParas.push(wP(wRun(' ', { pt: fsPt }), { align: 'center', before: gapTw, after: 120, line: 240, keepNext: true }));
     }
     const sNm = signEl.querySelector('.d-sign-name');
     const sRl = signEl.querySelector('.d-sign-role');
-    if (sNm) sParas.push(wP(wRun(sNm.textContent, { pt: fsPt * 0.9, bold: true }), { align: 'center', line: 230 }));
+    if (sNm) sParas.push(wP(wRun(sNm.textContent, { pt: fsPt * 0.9, bold: true }), { align: 'center', line: 230, keepNext: !!sRl }));
     if (sRl) sParas.push(wP(wRun(sRl.textContent, { pt: fsPt * 0.85 }), { align: 'center', line: 230 }));
-    const rightW = mmToDxa(64);
+
+    const custParas = [];
+    if (custEl) {
+      const gapTw = Math.max(200, Math.round((num(s.signReservedMm) || 14) * 26));
+      custParas.push(wP(wRun(' ', { pt: fsPt }), { align: 'left', before: gapTw, after: 120, line: 240, keepNext: true }));
+      const cNm = custEl.querySelector('.d-sign-name');
+      if (cNm) custParas.push(wP(wRun(cNm.textContent, { pt: fsPt * 0.9, bold: true }), { align: 'left', line: 230 }));
+    }
+    const rightW = mmToDxa(68);
     const leftW = DOCX_BODY_W - rightW;
     body.push(wP('', { before: 40, line: 20, lineRule: 'exact', tiny: true }));
-    body.push(wTbl([leftW, rightW], wRow(
-      wCell(wP(''), { w: leftW, borders: 0, mar: marZero }) +
-      wCell(sParas.join(''), { w: rightW, borders: 0, mar: marZero }),
-      { cantSplit: true }), { borderSz: 0 }));
+    if (signOuter && signOuter.classList.contains('pos-dual')) {
+      body.push(wTbl([leftW, rightW], wRow(
+        wCell(custParas.join('') || wP(''), { w: leftW, borders: 0, mar: marZero, vAlign: 'bottom' }) +
+        wCell(sParas.join(''), { w: rightW, borders: 0, mar: marZero, vAlign: 'bottom' }),
+        { cantSplit: true }), { borderSz: 0 }));
+    } else if (signOuter && signOuter.classList.contains('pos-left')) {
+      body.push(wTbl([rightW, leftW], wRow(
+        wCell(sParas.join(''), { w: rightW, borders: 0, mar: marZero, vAlign: 'bottom' }) +
+        wCell(wP(''), { w: leftW, borders: 0, mar: marZero }),
+        { cantSplit: true }), { borderSz: 0 }));
+    } else {
+      body.push(wTbl([leftW, rightW], wRow(
+        wCell(wP(''), { w: leftW, borders: 0, mar: marZero }) +
+        wCell(sParas.join(''), { w: rightW, borders: 0, mar: marZero, vAlign: 'bottom' }),
+        { cantSplit: true }), { borderSz: 0 }));
+    }
   }
 
   return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
@@ -12700,7 +14249,8 @@ function cloudAfterSignIn() {
     if (b && localIsEmpty()) return cloudLoadInto(b);
     if (b && b.device_id !== (DEVICE && DEVICE.deviceId)) showCloudNewer(b);
     return cloudBackupNow(true);
-  }).catch((e) => toast('Signed in, but the cloud could not be read: ' + e.message, true));
+  }).then(() => fetchAuthorizedWebSignature())
+    .catch((e) => toast('Signed in, but the cloud could not be read: ' + e.message, true));
 }
 
 function cloudStartupCheck() {
@@ -12863,6 +14413,7 @@ function saveCustDialog() {
   touchCustomer(c.id); acInvalidate(); save();
   $('custDialog').hidden = true;
   renderCustomers(); refreshPickers();
+  if ($('view-customer') && !$('view-customer').hidden) renderCustomerHub();
   toast((mergedDup ? 'Updated existing ' : 'Saved ') + c.name);
 }
 
@@ -13298,9 +14849,10 @@ function renderAssistAttachBar() {
   if (!att) { bar.hidden = true; bar.innerHTML = ''; return; }
   bar.hidden = false;
   const itemN = att.doc ? (att.doc.lines || []).filter((l) => String(l.description || '').trim()).length : 0;
+  const uncN = (att.doc && att.doc._extractMeta && att.doc._extractMeta.uncertainFields) ? att.doc._extractMeta.uncertainFields.length : 0;
   const meta = att.status === 'reading' ? (att.step || 'Reading') + '…'
     : att.status === 'error' ? (att.error || 'Could not read')
-    : [att.method || 'Read', itemN ? itemN + ' item' + (itemN > 1 ? 's' : '') : ''].filter(Boolean).join(' · ');
+    : [att.method || 'Read', itemN ? itemN + ' item' + (itemN > 1 ? 's' : '') : '', uncN ? uncN + ' check' : ''].filter(Boolean).join(' · ');
   bar.innerHTML = '<div class="as-attach-pill"><span>' + esc(att.name) + (meta ? ' (' + esc(meta) + ')' : '') + '</span>' +
     '<button type="button" id="assistClearFile" title="Remove attachment" aria-label="Remove attachment">×</button></div>';
 }
@@ -13371,6 +14923,15 @@ function assistContext(text) {
       L.push('PARSED ITEMS: ' + att.doc.lines.filter((l) => String(l.description || '').trim())
         .map((l) => num(l.qty) + ' ' + (l.unit || '') + ' x ' + l.description + (l.hsn ? ' [HSN ' + l.hsn + ']' : '') + ' @ ' + num(l.unitPrice)).join('; '));
     }
+    if (att.doc && num(att.doc.otherCharges) > 0) L.push('OTHER CHARGES: ' + num(att.doc.otherCharges));
+    if (att.doc && att.doc.terms) L.push('PAYMENT TERMS: ' + att.doc.terms);
+    if (att.doc && att.doc._extractMeta) {
+      const em = att.doc._extractMeta;
+      if (em.confidence) L.push('CONFIDENCE: ' + em.confidence + ' (' + em.score + '%)');
+      if (em.uncertainFields && em.uncertainFields.length) {
+        L.push('UNCERTAIN FIELDS (confirm with user before guessing): ' + em.uncertainFields.map((u) => u.label + ' — ' + u.reason).join('; '));
+      }
+    }
     if (att.text) L.push('EXTRACTED TEXT:\n' + att.text.slice(0, 5500));
   }
   return L.join('\n');
@@ -13439,6 +15000,9 @@ function assistParse(text) {
       customerEmail: partySeg ? '' : (cust.email || ''),
       projectTitle: src.projectTitle || '',
       reference: src.reference || '',
+      otherCharges: num(src.otherCharges),
+      terms: src.terms || '',
+      uncertainFields: (src._extractMeta && src._extractMeta.uncertainFields) ? src._extractMeta.uncertainFields.map((u) => u.label) : [],
       lines: customLines && customLines.length ? customLines : srcLines,
       reply: 'Converted ' + att.name + ' to ' + (TYPE_LABEL[pickedType] || pickedType) + '.'
     };
@@ -13491,6 +15055,14 @@ function assistParse(text) {
             unit: l.unit || '', rate: num(l.unitPrice), discountPct: num(l.discountPct)
           }))
         };
+      }
+    }
+    const totUp = t.match(/^\s*(?:change|update|set|adjust|make)\s+(?:the\s+)?(?:(gst[\s\-]*inclusive|grand|final|total)\s+(?:total|amount)?|(net|taxable)\s+(?:total|amount)?)\s+(?:to|as|=)\s*₹?\s*([\d,]+(?:\.\d+)?)\s*$/i);
+    if (totUp) {
+      const targetVal = num(totUp[3].replace(/,/g, ''));
+      const kLbl = totUp[2] ? (/taxable/i.test(totUp[2]) ? 'taxable' : 'net') : (/inclusive/i.test(totUp[1] || '') ? 'gst_inclusive' : 'grand');
+      if (targetVal > 0) {
+        return { action: 'update', targetTotal: targetVal, targetKind: kLbl, replaceLines: false, lines: [], reply: 'Adjusted items to match target ' + kLbl.replace('_', ' ') + ' total.' };
       }
     }
   }
@@ -13617,11 +15189,18 @@ function assistApply(r) {
   if (String(r.projectTitle || '').trim()) Q.projectTitle = String(r.projectTitle).trim();
   if (String(r.reference || '').trim()) Q.reference = String(r.reference).trim();
   if (String(r.notes || '').trim()) Q.notes = String(r.notes).trim();
+  if (String(r.terms || '').trim()) Q.terms = String(r.terms).trim();
   if (String(r.validUntil || '').trim()) Q.validUntil = String(r.validUntil).trim();
+  if (r.otherCharges != null && num(r.otherCharges) > 0) Q.otherCharges = num(r.otherCharges);
+  if (r.discountMode && ['none', 'pct', 'amount'].includes(r.discountMode)) {
+    Q.discountMode = r.discountMode;
+    if (r.discountValue != null) Q.discountValue = num(r.discountValue);
+  }
   if (r.tax && TAX_STD[r.tax]) { Q.tax1 = Object.assign({}, TAX_STD[r.tax][0]); Q.tax2 = Object.assign({}, TAX_STD[r.tax][1]); }
   else if (r.tax === 'none') { Q.tax1 = Object.assign({}, Q.tax1, { on: false }); Q.tax2 = Object.assign({}, Q.tax2, { on: false }); }
   fillEditor();
   if (!r.tax) autoTaxForCustomer(true);
+  if (num(r.targetTotal) > 0) repriceQuoteToTarget(Q, num(r.targetTotal), r.targetKind || 'grand', 'selected_proportional', template(Q).tax !== false);
   renderLines(); refresh(); saveSoon();
   r._applied = true;
   const noRate = Q.lines.filter((l) => String(l.description || '').trim() && !num(l.unitPrice)).length;
@@ -13632,7 +15211,10 @@ function assistApply(r) {
 
 function assistActionHtml(r, fromAtt) {
   if (!r || !r._applied || !Q || Q.committed) return '';
-  return (fromAtt ? '<div class="as-check-note">Converted from file — verify parsed customer details, quantities &amp; rates before saving.</div>' : '') +
+  const unc = Array.isArray(r.uncertainFields) && r.uncertainFields.length
+    ? '<div class="as-check-note">Needs check: ' + esc(r.uncertainFields.join(', ')) + '</div>' : '';
+  return unc +
+    (fromAtt ? '<div class="as-check-note">Converted from file — verify parsed customer details, quantities &amp; rates before saving.</div>' : '') +
     '<button type="button" class="btn btn-tiny" data-as-act="edit">Edit in form</button>' +
     '<button type="button" class="btn btn-tiny" data-as-act="preview">Preview</button>' +
     '<button type="button" class="btn btn-tiny btn-primary" data-as-act="save">Save document</button>';
@@ -13670,7 +15252,7 @@ async function assistSend(text) {
   const online = typeof navigator === 'undefined' || navigator.onLine !== false;
   /* plain deterministic commands run offline immediately without spending AI quota */
   const plainLines = local && !local.fromAttachment && local.lines.length && local.lines.every((l) => !l.loose && (l.rate > 0 || l.productId));
-  const plainEdit = local && local.action === 'update' && (local.convertOpen || local.customerAddress || local.customerName || plainLines);
+  const plainEdit = local && local.action === 'update' && (local.convertOpen || local.targetTotal > 0 || local.customerAddress || local.customerName || plainLines);
   const hasFreeformEdit = /\b(?:change|edit|modify|update|remove|delete|double|halve|discount|gst|igst|cgst|note|spec|only|except)\b/i.test(text);
   const plainAttach = local && local.fromAttachment && (!text || (/^\s*(?:please\s+)?(?:convert|make|create|prepare|turn)\b/i.test(text) && !hasFreeformEdit));
   const plain = plainLines || plainEdit || plainAttach;
@@ -13719,7 +15301,7 @@ function openAssist(on) {
   ['assistOpen', 'assistFab'].forEach((id) => { const b = $(id); if (b) b.setAttribute('aria-expanded', String(!!on)); });
   if (on) {
     $('assistMode').textContent = cloudReady() || assistLocalDev() ? 'AI · free daily allowance · files supported' : 'typed commands · attach file · sign in for AI';
-    if (!ASSIST.msgs.length) assistSay('assistant', 'Tell me what to make — or attach an image, PDF, or Word (.docx) file to convert and edit. I fill the editor; you check and Save.');
+    if (!ASSIST.msgs.length) assistSay('assistant', 'Tell me what to make — or attach an image, PDF, Word (.docx), or Excel (.xlsx) file to convert and edit. I fill the editor; you check and Save.');
     setTimeout(() => $('assistInput').focus(), 30);
   }
 }
@@ -13925,16 +15507,39 @@ function bindChrome() {
       return '<button type="button" class="newdoc-opt" data-layout="' + id + '">' +
         '<b>' + esc(t.label) + '</b><small>' + esc(t.blurb) + '</small></button>';
     }).join('');
+    if ($('newDocFromQuote') && $('nd_quotePick')) {
+      const canInv = canIssue('invoice');
+      const quots = (DB.quotes || []).filter((q) => {
+        const k = template(q).key;
+        return k === 'quotation' || k === 'proforma_invoice';
+      }).slice().sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).slice(0, 40);
+      $('nd_quotePick').innerHTML = '<option value="">Make GST Invoice from saved quotation…</option>' +
+        quots.map((q) => '<option value="' + esc(q.id) + '">' + esc((q.number || 'Draft') + ' · ' + ((q.customer && q.customer.name) || '') + ' · ' + money(docGrand(q))) + '</option>').join('');
+      $('nd_quotePick').hidden = !quots.length;
+      $('newDocFromQuote').hidden = !canInv;
+    }
     $('newDocDialog').hidden = false;
   });
 
   $('btnSaveQuote').addEventListener('click', () => saveDocument());
 
-  /* The editor is a screen you enter, so it needs a way out. Documents is where you came
-     from in every case except a brand-new one, and it is where a person looks for what they
-     have just saved. Nothing is discarded: the draft is already in the store. */
+  /* The editor is a screen you enter, so it needs a way out via back history stack. */
   const back = $('btnEditorBack');
-  if (back) back.addEventListener('click', () => showView('history'));
+  if (back) back.addEventListener('click', () => navBack('history'));
+
+  /* Clicking a customer on Home's Top Customers opens their Customer 360° Workspace. */
+  const topCustBox = $('homeTopCust');
+  if (topCustBox) {
+    topCustBox.addEventListener('click', (e) => {
+      const row = e.target.closest('[data-cust-key]');
+      if (row) openCustomerHub(row.dataset.custKey);
+    });
+    topCustBox.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const row = e.target.closest('[data-cust-key]');
+      if (row) { e.preventDefault(); openCustomerHub(row.dataset.custKey); }
+    });
+  }
 
   /* Home's buttons start a document of that form directly — the two taps the brief asks
      for, with no chooser in between, because choosing IS the tap. */
@@ -14085,8 +15690,11 @@ function init() {
   bindLines();
   bindHistory();
   bindDocUpload();
+  bindConvertQuoteDialog();
   bindItems();
   bindCustomers();
+  bindCustomerHub();
+  bindNavHistory();
   bindBills();
   bindMoney();
   bindExport();
@@ -14105,10 +15713,17 @@ function init() {
      one a person has on launch. A document already being written is the exception. Putting
      four new-document buttons in front of it would read as though it had been lost, so it
      opens where it was left, and Home carries a Continue draft card as well. */
-  showView(draftInProgress() ? 'editor' : 'home');
+  const startView = draftInProgress() ? 'editor' : 'home';
+  if (startView === 'editor') {
+    syncNavHistory('home', '', { replace: true });
+    showView('editor');
+  } else {
+    showView('home', { replace: true });
+  }
   fitZoom();
   renderWebAuthGate();
   handleAuthRedirect();
+  if (buildRole() === 'web' && cloudReady()) fetchAuthorizedWebSignature();
   window.addEventListener('hashchange', handleAuthRedirect);
   if (isWebBuild() && typeof navigator !== 'undefined' && 'serviceWorker' in navigator &&
       typeof location !== 'undefined' && /^https?:$/.test(location.protocol) &&

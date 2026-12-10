@@ -32,7 +32,9 @@ try {
     if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text); });
   await send('Page.enable'); await send('Runtime.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await send('Page.navigate', { url }); await sleep(3000);
+  await send('Page.navigate', { url });
+  for (let w = 0; w < 45 && !(await js(`typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
   await js(`document.querySelector('#tabs .tab[data-view="bills"]').click()`); await sleep(800);
   check('Bills screen opens with 4 KPI tiles and an empty ledger', (await js(`document.querySelectorAll('#billKpis .kw').length`)) === 4 && /No bills yet/.test(await js(`document.getElementById('billBody').textContent`)));
   await shot('b-empty');
@@ -97,7 +99,9 @@ try {
   await shot('b-ledger');
 
   // persistence across a reload
-  await js('location.reload()'); await sleep(3000);
+  await js('window.__oldPage=true;location.reload()');
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
   await js(`document.querySelector('#tabs .tab[data-view="bills"]').click()`); await sleep(800);
   check('bills are still there after closing and reopening', (await js(`document.querySelectorAll('#billBody tr[data-bill]').length`)) === 3);
 
@@ -124,7 +128,9 @@ try {
 
   // phone layout
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-  await js('location.reload()'); await sleep(3000);
+  await js('window.__oldPage=true;location.reload()');
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
   await js(`document.querySelector('#tabs .tab[data-view="bills"]').click()`); await sleep(800);
   check('phone: Bills tab in the bottom bar, no sideways scroll', (await js(`getComputedStyle(document.querySelector('#tabs .tab[data-view="bills"]')).display`)) !== 'none' &&
     await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));

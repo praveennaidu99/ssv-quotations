@@ -27,8 +27,10 @@ try {
     if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map((a) => a.value || a.description).join(' ')); });
   await send('Page.enable'); await send('Runtime.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await send('Page.navigate', { url }); await sleep(2500);
-  await js(`localStorage.removeItem('ssv.ui.sideMini'); location.reload()`); await sleep(2500);
+  await send('Page.navigate', { url }); await sleep(2000);
+  for (let w = 0; w < 30 && !(await js(`typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await js(`localStorage.removeItem('ssv.ui.sideMini'); window.__oldPage=true; location.reload()`); await sleep(300);
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.__ssvNavBack === 'function' && !!document.querySelector('.nav-pill') && !!document.querySelector('#tabs .tab.active')`)); w++) await sleep(200);
 
   check('starts expanded at 1440px with nothing saved', !(await js(`document.body.classList.contains('side-mini')`)));
   await js(`document.querySelector('#tabs .tab[data-view="home"]').click()`); await sleep(900);
@@ -79,7 +81,9 @@ try {
   await mouse('mouseMoved', p4); await sleep(350); await shot('m-rail-tip');
   check('label appears beside a rail icon', (await js(`(()=>{const t=document.querySelector('.rail-tip');return t.classList.contains('on')?t.textContent:''})()`)) === 'Products');
   check('labels still readable by screen readers in the rail', (await js(`document.querySelector('#tabs .tab[data-view="items"]').innerText.trim()`)) !== '' || (await js(`document.querySelector('#tabs .tab[data-view="items"] .tab-label').textContent`)) === 'Products');
-  await js(`location.reload()`); await sleep(2500);
+  await js(`window.__oldPage=true;location.reload()`);
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.__ssvNavBack === 'function' && !!document.querySelector('.nav-pill')`)); w++) await sleep(200);
+  await sleep(250);
   check('rail survives a reload', await js(`document.body.classList.contains('side-mini')`));
   await shot('m-rail-reloaded');
   await js(`document.getElementById('sideToggle').click()`); await sleep(700);
@@ -87,7 +91,9 @@ try {
 
   // phone
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-  await js(`location.reload()`); await sleep(2500);
+  await js(`window.__oldPage=true;location.reload()`);
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.__ssvNavBack === 'function' && !!document.querySelector('.nav-pill')`)); w++) await sleep(200);
+  await sleep(250);
   check('phone: toggle hidden', (await js(`getComputedStyle(document.getElementById('sideToggle')).display`)) === 'none');
   check('phone: pill hidden', (await js(`getComputedStyle(document.querySelector('.nav-pill')).display`)) === 'none');
   check('phone: no sideways scroll', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));

@@ -26,7 +26,9 @@ try {
   await send('Page.enable'); await send('Runtime.enable');
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dl });
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await send('Page.navigate', { url }); await sleep(2500);
+  await send('Page.navigate', { url });
+  for (let w = 0; w < 45 && !(await js(`typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
   await js(`window.open=(u)=>{window.__wa=u;return null}`);
   await tab('import'); await sleep(700); await click(`document.getElementById('btnRunImport')`); await sleep(6500);
 

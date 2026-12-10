@@ -501,7 +501,9 @@ function fingerprint(data) {
     (q.lines || []).map((l) => j(l.description) + '~' + j(l.unitPrice) + '~' + j(l.rateExpr) +
                                '~' + j(l.amountOverride) + '~' + j(l.hsn)).join(';'),
     j((q.customer || {}).name), j((q.customer || {}).gstin),
-    j(q.descHeading), j(q.projectTitle), j(q.transfer)
+    j(q.descHeading), j(q.projectTitle), j(q.transfer),
+    j(q.revision), (q.revisions || []).length, j(q.fromId),
+    j(q.otherCharges), (q.numberHistory || []).length
   ].join('|')).sort();
 
   const prods = (data.items || []).map((p) => [

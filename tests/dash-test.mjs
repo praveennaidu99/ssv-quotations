@@ -28,7 +28,9 @@ try {
     if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text); });
   await send('Page.enable'); await send('Runtime.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await send('Page.navigate', { url }); await sleep(3000);
+  await send('Page.navigate', { url });
+  for (let w = 0; w < 45 && !(await js(`typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
 
   // empty state first
   await go('home');
@@ -103,7 +105,10 @@ try {
 
   // phone (390px and 360px web mobile nav bar checks)
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-  await js(`location.reload()`); await sleep(3000); await go('home');
+  await js(`window.__oldPage=true;location.reload()`);
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
+  await go('home');
   check('phone: no sideways scroll', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
   check('phone: side footer/signout hidden from bottom nav', await js(`getComputedStyle(document.querySelector('.side-foot')).display === 'none'`));
   const navClean390 = await js(`(()=>{

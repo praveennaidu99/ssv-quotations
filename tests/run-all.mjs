@@ -24,6 +24,7 @@ const SUITES = [
   ['motion', 'motion-test.mjs', () => [URL, OUT]],
   ['sug', 'sug-test.mjs', () => [URL, OUT]],
   ['bills', 'bills-test.mjs', () => [URL, path.join(OUT, 'bills-in'), OUT], 'make-test-bills.mjs'],
+  ['upgrade', 'upgrade-test.mjs', () => [URL, OUT]],
   ['qa', 'qa-probe.mjs', () => [URL, OUT]]
 ];
 const want = process.argv.slice(2);

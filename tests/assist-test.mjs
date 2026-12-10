@@ -63,8 +63,12 @@ try {
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dl });
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   const origin = new URL(url).origin;
-  await send('Page.navigate', { url }); await sleep(2500);
-  await js(useTestCloud); await send('Page.reload'); await sleep(2500);
+  await send('Page.navigate', { url });
+  for (let w = 0; w < 60 && !(await js(`typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(200);
+  await js(useTestCloud + ';window.__oldPage=true'); await send('Page.reload');
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
 
   /* ===== device 1: has the data, signs in, backs up ===== */
   ok('empty device offers "Sign in to load my data"', await js(`!!document.querySelector('#homeStart [data-start-signin]')`));
@@ -78,8 +82,12 @@ try {
 
   /* ===== device 2: brand new, empty, signs in ===== */
   await send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' }); await sleep(500);
-  await send('Page.reload'); await sleep(2500);
-  await js(useTestCloud); await send('Page.reload'); await sleep(2500);
+  await js(`window.__oldPage=true`); await send('Page.reload');
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(200);
+  await js(useTestCloud + ';window.__oldPage=true'); await send('Page.reload');
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
   const before = backups.length;
   await signIn();
   const loaded = await waitFor(async () => (await js(`document.querySelectorAll('#tabs').length && (window.__n = 1)`)) && (await js(`!document.getElementById('homeStart') || document.getElementById('homeStart').hidden`)), 15000);

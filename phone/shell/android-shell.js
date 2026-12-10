@@ -46,6 +46,11 @@
       if (!modals[i].hidden) return 'close-dialog';
     }
 
+    var custView = doc.getElementById('view-customer');
+    if (custView && !custView.hidden && doc.getElementById('btnCustBack')) {
+      return 'cust-back';
+    }
+
     var tab = doc.querySelector('#tabs .tab.active');
     var view = tab && tab.getAttribute('data-view');
     if (view && view !== HOME) return 'go-home';
@@ -98,7 +103,11 @@
     if (action === 'close-suggestions') closeSuggestions(doc);
     else if (action === 'close-row-menu') closeRowMenu(doc);
     else if (action === 'close-dialog') closeDialog(doc);
-    else if (action === 'go-home') goHome(doc);
+    else if (action === 'cust-back') { var b = doc.getElementById('btnCustBack'); if (b) b.click(); }
+    else if (action === 'go-home') {
+      if (typeof window.__ssvNavBack === 'function' && window.__ssvNavBack('home')) return action;
+      goHome(doc);
+    }
     else if (plugins && plugins.App && plugins.App.minimizeApp) plugins.App.minimizeApp();
     return action;
   }

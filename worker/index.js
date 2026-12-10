@@ -17,11 +17,13 @@
 const MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const SUPABASE = 'https://obilpqktsamyjyynnvdj.supabase.co';
 const ANON = 'sb_publishable_0aGLjOqFYzGDE5APJQnEqA_q-qvubRo';   /* public key, safe here */
+/* Populated ONLY inside gitignored web/dist/_worker.js during make-web-dist.mjs so signature.png stays off public static hosting. */
+const BUNDLED_SIGNATURE_B64 = '';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Max-Age': '86400'
 };
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
@@ -29,7 +31,7 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
 });
 
 const SYSTEM = `You are the assistant inside SSV Engineering Works' quotation and invoice app (Hyderabad, India).
-You help the owner create, convert, and edit documents by chat (including from attached images, PDFs, or Word files).
+You help the owner create, convert, and edit documents by chat (including from attached images, PDFs, Word .docx, or Excel .xlsx files).
 You never save or issue anything: you fill the editor, and the person checks it and presses Save.
 
 Answer ONLY with one JSON object:
@@ -46,16 +48,19 @@ Answer ONLY with one JSON object:
   the product's own description (or full technical specification if user gave one, preserving details).
   hsn if known from PRODUCTS, prompt, or ATTACHED DOCUMENT; qty (default 1); unit if said; discountPct if said.
   rate: only a price the person or ATTACHED DOCUMENT actually gave; 0 when none — the app then uses the last rate.
-  NEVER invent a price.
+  NEVER invent a price or fabricate a quantity when missing/illegible.
 - replaceLines: true when converting an attached document, replacing all lines, or editing specific items inside the full revised list; false when only appending items or updating metadata/customer fields.
-- projectTitle, reference, notes, validUntil: fill when given or extracted; else "".
+- projectTitle, reference, notes, terms, validUntil: fill when given or extracted; else "".
+- otherCharges: extra freight/packing/forwarding charge number if present (default 0).
+- discountMode: "none" | "pct" | "amount" | "" ; discountValue: number if discount given.
 - tax: "igst", "cgst_sgst" or "none" only when the person asks; else "" (the app decides from the GSTIN).
+- confidence: "high" | "medium" | "low"; uncertainFields: list any illegible, ambiguous, or unverified field labels (e.g. ["Customer GSTIN", "Row 2 Rate"]).
 
 CONVERSIONS & EDITS:
-- When ATTACHED DOCUMENT is present in context, extract its customer, address, items, quantities, units, HSNs, and rates, apply any requested edits (new customer, changed qty/rate/description, requested format), and return action "new" (or "update" if updating an open draft).
+- When ATTACHED DOCUMENT is present in context, extract its customer, address, items, quantities, units, HSNs, other charges, terms, and rates, apply any requested edits (new customer, changed qty/rate/description, requested format), and return action "new" (or "update" if updating an open draft).
 - When modifying/correcting existing lines on an OPEN IN THE EDITOR (unsaved) document, return the full corrected lines array with replaceLines: true. If only changing customer, address, title, notes, tax, or docType without adding/changing items, leave lines: [] and replaceLines: false.
 
-ASK, DO NOT GUESS: if a typed name is ambiguous across two CUSTOMERS entries, or an item fits multiple PRODUCTS with no rate/spec distinction, set action "question", leave lines empty, and ask which one.
+ASK, DO NOT GUESS: if a typed name is ambiguous across two CUSTOMERS entries, an item fits multiple PRODUCTS with no rate/spec distinction, or an attached scan has critical unreadable values (UNCERTAIN FIELDS), set action "question", leave doubtful lines empty or flagged in uncertainFields, and ask the user to confirm.
 Use action "update" only when OPEN IN THE EDITOR shows an unsaved document (and NOT starting/converting a brand-new external attachment); otherwise "new".`;
 
 const SCHEMA = {
@@ -88,8 +93,17 @@ const SCHEMA = {
     projectTitle: { type: 'string' },
     reference: { type: 'string' },
     notes: { type: 'string' },
+    terms: { type: 'string' },
+    bankDetails: { type: 'string' },
+    otherCharges: { type: 'number' },
+    discountMode: { type: 'string', enum: ['none', 'pct', 'amount', ''] },
+    discountValue: { type: 'number' },
+    targetTotal: { type: 'number' },
+    targetKind: { type: 'string', enum: ['grand', 'gst_inclusive', 'net', 'taxable', ''] },
     validUntil: { type: 'string' },
-    tax: { type: 'string', enum: ['igst', 'cgst_sgst', 'none', ''] }
+    tax: { type: 'string', enum: ['igst', 'cgst_sgst', 'none', ''] },
+    confidence: { type: 'string', enum: ['high', 'medium', 'low', ''] },
+    uncertainFields: { type: 'array', items: { type: 'string' } }
   },
   required: ['reply', 'action']
 };
@@ -142,10 +156,20 @@ async function assist(request, env) {
   }
 }
 
+async function serveSignature(request) {
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+  if (request.method !== 'GET') return json({ error: 'GET only' }, 405);
+  const token = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+  if (!(await allowed(token))) return json({ error: 'Unauthorized' }, 401);
+  if (!BUNDLED_SIGNATURE_B64) return json({ error: 'No signature bundled' }, 404);
+  return json({ dataUrl: 'data:image/png;base64,' + BUNDLED_SIGNATURE_B64 });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/api/assist') return assist(request, env);
+    if (url.pathname === '/api/signature') return serveSignature(request);
     if (url.pathname === '/quotation.html') {
       const clean = new URL('/', url);
       clean.search = url.search;

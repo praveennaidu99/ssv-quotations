@@ -39,7 +39,7 @@ try {
   ok('allowed → the plan comes back', r.status === 200 && b.result.action === 'new' && b.result.lines[0].rate === 750, JSON.stringify(b.result).slice(0, 80));
   const call = aiCalls[0];
   ok('uses the free Llama 3.3 70B model', call.model === '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
-  ok('asks for JSON in a fixed shape', call.input.response_format.type === 'json_schema' && !!call.input.response_format.json_schema.properties.lines && !!call.input.response_format.json_schema.properties.customerAddress && !!call.input.response_format.json_schema.properties.lines.items.properties.hsn);
+  ok('asks for JSON in a fixed shape', call.input.response_format.type === 'json_schema' && !!call.input.response_format.json_schema.properties.lines && !!call.input.response_format.json_schema.properties.customerAddress && !!call.input.response_format.json_schema.properties.lines.items.properties.hsn && !!call.input.response_format.json_schema.properties.otherCharges && !!call.input.response_format.json_schema.properties.uncertainFields && !!call.input.response_format.json_schema.properties.targetTotal);
   ok('the system message carries the rules and the context', call.input.messages[0].role === 'system' && /NEVER invent a price/.test(call.input.messages[0].content) && /ATTACHED DOCUMENT/.test(call.input.messages[0].content) && /ARMTEC/.test(call.input.messages[0].content));
   ok('CORS headers for the PC and phone apps', r.headers.get('Access-Control-Allow-Origin') === '*');
   r = await worker.fetch(new Request('https://x.workers.dev/api/assist', { method: 'OPTIONS' }), env);
@@ -52,7 +52,11 @@ try {
   r = await post({ messages: [{ role: 'assistant', content: 'hi' }] }, 'good');
   ok('a conversation not ending with the person → 400', r.status === 400);
   r = await worker.fetch(new Request('https://x.workers.dev/api/assist'), env);
-  ok('GET → 405', r.status === 405);
+  ok('GET /api/assist → 405', r.status === 405);
+  r = await worker.fetch(new Request('https://x.workers.dev/api/signature'), env);
+  ok('/api/signature without token → 401', r.status === 401);
+  r = await worker.fetch(new Request('https://x.workers.dev/api/signature', { headers: { Authorization: 'Bearer good' } }), env);
+  ok('/api/signature with token → 404 when not bundled in source', r.status === 404);
 } catch (err) { fail++; console.log('FAIL crashed', err.stack); }
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

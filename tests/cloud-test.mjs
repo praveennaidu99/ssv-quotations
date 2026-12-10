@@ -67,14 +67,18 @@ try {
   await send('Page.enable'); await send('Runtime.enable');
   await send('Fetch.enable', { patterns: [{ urlPattern: SB + '/*' }] });
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await send('Page.navigate', { url }); await sleep(3000);
+  await send('Page.navigate', { url });
+  for (let w = 0; w < 45 && !(await js(`typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
   const toast = () => js(`(document.querySelector('.toast')||{}).textContent||''`);
   /* The app now ships with SSV's own project built in, so the setup form never shows; point
      this device at the simulated project instead, and give it data — an empty device is
      (deliberately) never backed up. */
   check('built-in project: the card opens on sign-in, not setup', await js(`document.querySelector('#tabs .tab[data-view="settings"]').click(), document.getElementById('cloudSetup').hidden && !document.getElementById('cloudSignIn').hidden`));
-  await js(`localStorage.setItem('ssv.cloud.config', JSON.stringify({url:'${SB}', anonKey:'anon-key-for-testing-1234567890'}))`);
-  await send('Page.reload'); await sleep(2500);
+  await js(`localStorage.setItem('ssv.cloud.config', JSON.stringify({url:'${SB}', anonKey:'anon-key-for-testing-1234567890'}));window.__oldPage=true`);
+  await send('Page.reload');
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
   await js(`document.querySelector('#tabs .tab[data-view="import"]').click()`); await sleep(800);
   await js(`document.getElementById('btnRunImport').click()`); await sleep(6500);
   await js(`document.querySelector('#tabs .tab[data-view="settings"]').click()`); await sleep(500);

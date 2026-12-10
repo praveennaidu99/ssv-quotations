@@ -443,6 +443,7 @@
   function duplicateNumbers(docs) {
     var seen = Object.create(null), dup = Object.create(null);
     (docs || []).forEach(function (q) {
+      if (!q || q.deleted) return;
       var n = String(q.number || '').trim().toUpperCase();
       if (!n) return;
       if (seen[n]) { (dup[n] = dup[n] || [seen[n]]).push(q); } else { seen[n] = q; }

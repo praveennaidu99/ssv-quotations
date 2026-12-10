@@ -67,7 +67,9 @@ try {
 
   // 3. an SSV invoice printed by the app itself (archive imported, newest invoice opened)
   await send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
-  await send('Page.navigate', { url: appUrl }); await sleep(3000);
+  await send('Page.navigate', { url: appUrl });
+  for (let w = 0; w < 45 && !(await js(`typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  await sleep(250);
   await js(`document.querySelector('#tabs .tab[data-view="import"]').click()`); await sleep(800);
   await js(`document.getElementById('btnRunImport').click()`); await sleep(6000);
   const pickId = await js(`(()=>{const qs=[...document.querySelectorAll('#homeRecent .home-doc')];return null})()`);

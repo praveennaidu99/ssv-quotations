@@ -88,10 +88,16 @@ if (/archive-data/.test(html.replace(/<!--[\s\S]*?-->/g, ''))) throw new Error('
 fs.writeFileSync(path.join(DIST, 'index.html'), html);
 bytes += Buffer.byteLength(html);
 
-/* Cloudflare Pages Functions (Advanced Mode): /api/assist + clean / redirect */
+/* Cloudflare Pages Functions (Advanced Mode): /api/assist + authenticated /api/signature + clean / redirect */
 const WORKER_SRC = path.join(HERE, 'worker', 'index.js');
 if (!fs.existsSync(WORKER_SRC)) throw new Error('missing source file: worker/index.js');
-fs.copyFileSync(WORKER_SRC, path.join(DIST, '_worker.js'));
+let workerCode = fs.readFileSync(WORKER_SRC, 'utf8');
+const SIGN_SRC = path.join(HERE, 'assets', 'signature.png');
+if (fs.existsSync(SIGN_SRC)) {
+  const sigB64 = fs.readFileSync(SIGN_SRC).toString('base64');
+  workerCode = workerCode.replace("const BUNDLED_SIGNATURE_B64 = '';", () => "const BUNDLED_SIGNATURE_B64 = '" + sigB64 + "';");
+}
+fs.writeFileSync(path.join(DIST, '_worker.js'), workerCode);
 bytes += fs.statSync(path.join(DIST, '_worker.js')).size;
 
 /* PWA manifest & offline-capable shell cache for Chrome/Edge/Android Add-to-Home-Screen */
