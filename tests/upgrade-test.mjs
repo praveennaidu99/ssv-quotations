@@ -252,15 +252,17 @@ try {
   let pdfPages = 0, pdfLastHasContent = false, pdfHasCustSign = false;
   if (mpPdf) {
     const pb = fs.readFileSync(path.join(dl, mpPdf));
-    const lat = pb.toString('latin1');
-    const stMatches = [...lat.matchAll(/stream\r?\n([\s\S]*?)\r?\n?endstream/g)];
-    const pageTexts = [];
-    for (const m of stMatches) {
-      const hdrLen = m[0].startsWith('stream\r\n') ? 8 : 7;
+    const lat = pb.toString('latin1'), pageTexts = [];
+    const obRe = /(\d+)\s+0\s+obj\s*<<([\s\S]*?)>>\s*stream\r?\n/g; let m;
+    while ((m = obRe.exec(lat))) {
+      const lm = m[2].match(/\/Length\s+(\d+)/);
+      if (!lm) continue;
+      const st = m.index + m[0].length, len = parseInt(lm[1], 10);
       try {
-        const s = zlib.inflateSync(pb.subarray(m.index + hdrLen, m.index + hdrLen + m[1].length)).toString('latin1');
+        const s = zlib.inflateSync(pb.subarray(st, st + len)).toString('latin1');
         if (/\)\s*Tj/.test(s)) pageTexts.push(s);
       } catch {}
+      obRe.lastIndex = st + len;
     }
     pdfPages = pageTexts.length;
     const allPdfTxt = pageTexts.join('\n');

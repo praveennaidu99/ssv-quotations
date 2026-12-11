@@ -331,5 +331,32 @@ test('validateLayoutMetrics flags overflow and split signature cleanly', () => {
   assert.equal(U.validateLayoutMetrics({ signSplit: true }).ok, false);
 });
 
+test('own-firm guards strip leaked SSV phone & truncated email from customers cleanly', () => {
+  U.setOwnFirmGuards({ gst: '36GKYPS9767L1ZG', phones: ['8247032775', '7893647135'], emails: ['ssvengworks111@gmail.com'] });
+  const c = U.cleanPartyObject({
+    name: 'SAHASRA RICE INDUSTRIES',
+    gstin: '36AFPFS1361G1ZS',
+    phone: '8247032775',
+    email: 'ssvengworks111@gmail.c',
+    pin: '507160',
+    state: 'Telangana',
+    address: 'Bodulabanda'
+  });
+  assert.equal(c.gstin, '36AFPFS1361G1ZS');
+  assert.equal(c.phone, '');
+  assert.equal(c.email, '');
+  assert.equal(c.address, 'Bodulabanda');
+  U.setOwnFirmGuards({});
+});
+
+test('parseAssistRateAdjust & repairOcrRateAndTotals handle supplier quotes accurately', () => {
+  assert.equal(U.parseAssistRateAdjust('create quotation with 1 rs rise for every quantity in our style').delta, 1);
+  assert.equal(U.parseAssistRateAdjust('increase by 5% margin').pct, 5);
+  assert.equal(U.parseAssistRateAdjust('less 2.5 rs').delta, -2.5);
+  assert.equal(U.parseAssistRateAdjust('10 flange @ 750'), null);
+  assert.equal(U.repairOcrRateAndTotals(560, 6850, 38360).rate, 68.5);
+  assert.equal(U.repairOcrRateAndTotals(50, 5200, 2600).rate, 52);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

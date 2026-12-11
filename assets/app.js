@@ -27,6 +27,7 @@ const {
   hasAnyHsn, gstinOk, phoneOk, pinOk, ewayOk, JUNK_LINE, DOC_START, GREETING, tidyName,
   dedupePhoneList, dedupeEmailList, cleanTextLinesOnly, cleanAddressText, cleanPartyObject,
   cleanCompanySettings, parseDocQtyAndUnit, parseDocRateCell, parseAssistPartySegment,
+  parseAssistRateAdjust, repairOcrRateAndTotals, setOwnFirmGuards,
   crc32Bytes, buildZipStore, docSanityWarnings, findDuplicateCustPairs,
   reconstructTextFromWords, toPaise, fromPaise, calcLineAmountPaise, calcDocTotals, previewRepriceToTarget,
   applyRepricePlan, normalizeDateString, parseXlsxSheetsFromEntries, normalizeExtractedDoc,
@@ -534,6 +535,9 @@ function normaliseDB() {
     const own = String(bundled[k] || '');
     if (/^assets\//.test(have) && /^data:/.test(own)) DB.settings[k] = own;
   });
+  if (typeof ownFirmGuards === 'function' && typeof setOwnFirmGuards === 'function') {
+    setOwnFirmGuards(ownFirmGuards());
+  }
 }
 
 /** The legacy database read straight from localStorage, for the one case that needs it:
@@ -11019,7 +11023,17 @@ function ownFirmGuards() {
     const m = String(e || '').match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
     return m ? m[0].toLowerCase() : '';
   }).filter(Boolean));
-  return { gst: gst, phones: phones, emails: emails };
+  const names = [co.name, co.fromName].map((n) => String(n || '').trim()).filter(Boolean);
+  return { gst: gst, phones: phones, emails: emails, names: names };
+}
+
+function isOwnFirmName(name, guards) {
+  const nn = acNorm(name);
+  if (!nn || nn.length < 6) return false;
+  const g = guards || ownFirmGuards();
+  const brandTop = String((DB.settings && DB.settings.brandLines) || '').replace(/\n+/g, ' ').trim();
+  const candidates = [...(g.names || []), brandTop].map(acNorm).filter((x) => x.length >= 6);
+  return candidates.some((o) => nn === o || o.startsWith(nn) || nn.startsWith(o));
 }
 
 function inferDocTypeAndLayout(text, tables) {
@@ -11092,11 +11106,15 @@ function parsePartyLines(rawLines, guards) {
 
 /* parseDocQtyAndUnit() and parseDocRateCell() live in assets/doc-utils.js. */
 
+const DOC_NON_ITEM_ROW_RE = /^(?:net\s*total|gross\s*net|total\s*incl|grand\s*total|total\s*amount|total\b(?:\s|$)|cgst|sgst|igst|u\.?t\.?gst|gst\s*\d*\s*%?\s*(?:extra|@|:|$)|vat\b|cess\b|less\s*discount|hamali(?:\s*charges?)?|freight(?:\s*charges?)?(?:\s*extra)?|loading(?:\s*&\s*unloading)?(?:\s*charges?)?|unloading(?:\s*charges?)?|packing(?:\s*&\s*forwarding)?(?:\s*charges?)?|forwarding(?:\s*charges?)?|courier(?:\s*charges?)?|other\s*charges?|round\s*off|rounded\s*off|amount\s*(?:of\s*)?chargeable|note\s*:|weigh\s*bridge|bank\s*(?:particulars|details|name|account)|goods\s*once|interest\s*will|checked\s*by|terms\s*&|payment\s*details|regd\.?\s*office|for\s+(?:ssv|sri|m\/s))/i;
+const DOC_UNIT_TOKEN_RE = /^(?:nos?|kgs?|kg|mtrs?|mtr|mt|pcs?|sets?|ltrs?|ltr|rmt|sqm|sq\.?ft|ft|feet|lot|box|bags?|tons?)\.?$/i;
+const DOC_UNIT_WITH_EQ_RE = /\b(nos?|kgs?|kg|mtrs?|mtr|mt|pcs?|sets?|ltrs?|ltr|rmt|sqm|lot|box|bags?|tons?)\b\.?\s*[=|\/\\\[\]]+\s*(\d[\d.,]*)/gi;
+
 function extractLinesFromDocTables(tables) {
   const out = [];
   if (!Array.isArray(tables)) return out;
   const HEAD_RE = /description|particulars|item/i;
-  const SKIP_ROW = /^(?:net\s*total|gross\s*net|total\s*incl|grand\s*total|total\s*amount|total\b|cgst|sgst|igst|less\s*discount|amount\s*(?:of\s*)?chargeable|notes?:|terms\s*&|payment\s*details|bank\s*account|add\s*items|other\s*charges|freight|packing)/i;
+  const SKIP_ROW = DOC_NON_ITEM_ROW_RE;
 
   for (const tbl of tables) {
     let hdrIdx = -1;
@@ -11162,50 +11180,75 @@ function extractLinesFromDocTables(tables) {
       if (!rate && !rawRatePresent && isFinite(amtRaw) && amtRaw > 0 && effQty > 0 && iRate < 0) {
         rate = Math.round((amtRaw / effQty) * 100) / 100;
       }
+      if (isChargeOrTaxDescription(desc)) continue;
+      const rep = repairOcrRateAndTotals(
+        qtyMissing && isFinite(amtRaw) && amtRaw > 0 && rate > 0 ? Math.max(1, Math.round((amtRaw / rate) * 100) / 100) : qRaw.qty,
+        rate,
+        isFinite(amtRaw) ? amtRaw : 0
+      );
+      const finalQty = qtyMissing && !rep.amt ? 0 : rep.qty;
+      const finalRate = rep.rate;
       const lineObj = blankLine({
         description: desc,
         hsn: /^\d{4,8}$/.test(hsnTxt) ? hsnTxt : hsnTxt,
-        qty: qtyMissing && isFinite(amtRaw) && amtRaw > 0 && rate > 0 ? Math.max(1, Math.round((amtRaw / rate) * 100) / 100) : qRaw.qty,
+        qty: finalQty,
         unit: qRaw.unit,
-        unitPrice: rate,
+        unitPrice: finalRate,
         rateExpr: rParsed.rateExpr,
         discountPct: isFinite(discRaw) ? discRaw : 0
       });
-      if (qtyMissing) lineObj._qtyMissing = true;
-      if (iRate >= 0 && !rawRatePresent && !rParsed.rateExpr) lineObj._rateMissing = true;
+      if (qtyMissing && !(finalQty > 0)) lineObj._qtyMissing = true;
+      if (iRate >= 0 && !rawRatePresent && !rParsed.rateExpr && !(finalRate > 0)) lineObj._rateMissing = true;
       if (isFinite(amtRaw) && amtRaw > 0) lineObj._printedAmt = amtRaw;
-      if (!slTxt && !rate && !isFinite(amtRaw) && desc.length < 40 && !lineObj._qtyMissing) continue;
+      if (!slTxt && !finalRate && !isFinite(amtRaw) && desc.length < 40 && !lineObj._qtyMissing) continue;
       out.push(lineObj);
     }
   }
   return out;
 }
 
+function isChargeOrTaxDescription(desc) {
+  return DOC_NON_ITEM_ROW_RE.test(String(desc || '').trim());
+}
+
+function cleanOcrItemDesc(s) {
+  return String(s || '')
+    .replace(/^(?:[\|\[\]\']+\s*)+(?=[A-Za-z0-9])/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 function extractLinesFromDocText(text) {
   const lines = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
   const HDR_RE = /(?:s\.?\s*no|sl\.?\s*no|description|particulars|item)/i;
-  const HDR_TAIL_RE = /(?:amount|rate|price|qty|hsn|sac)/i;
+  const HDR_TAIL_RE = /(?:amount|rate|price|qty|q[rt]y|hsn|sac|unit|nit|make)/i;
   const start = lines.findIndex((l) => HDR_RE.test(l) && HDR_TAIL_RE.test(l));
   const slice = start >= 0 ? lines.slice(start + 1) : lines;
-  const hdrCols = start >= 0 ? lines[start].replace(/^\s*\|+|\|+\s*$/g, '').split(/\s{2,}|\s*\|\s*/).map((x) => x.trim()).filter(Boolean) : [];
+  const hdrCols = start >= 0
+    ? lines[start].replace(/^\s*\|+|\|+\s*$/g, '').split(/\s{2,}|\s*\|\s*/).map((x) => x.trim()).filter(Boolean)
+    : [];
   const hdrHasHsn = start >= 0 && /hsn|sac/i.test(lines[start]);
-  const STOP = /^(?:net\s*total|gross\s*net|total\s*incl|grand\s*total|sub\s*-?\s*total|cgst|sgst|igst|round\s*off|amount\s*(?:of\s*)?chargeable|terms\s*&|payment\s*details|bank\s*account|for\s+ssv)/i;
   const SKIP = /^(?:s\.?\s*no|sl\.?\s*no|code|inr\)|\(inr\)|\(rs\.?\)|unit\s*rate|total\s*amount|page\s*\d+(?:\s*of\s*\d+)?)$/i;
   const out = [];
   for (const rawLn of slice) {
-    const ln = rawLn.replace(/^\s*\|+|\|+\s*$/g, '').replace(/\s*\|\s*/g, '   ').trim();
+    // Strip border noise ('|', '[', ']' around columns) and separate "6 |CHANNEL" or "KGS = 62.50"
+    let ln = rawLn.replace(/^\s*\|+|\|+\s*$/g, '')
+      .replace(/^0?(\d{1,2})[.)]?\s*[\|\[]+\s*(?=[A-Z])/i, '$1   ')
+      .replace(DOC_UNIT_WITH_EQ_RE, '$1   $2')
+      .replace(/\s*\|\s*/g, '   ')
+      .trim();
     if (!ln || SKIP.test(ln)) continue;
     if (HDR_RE.test(ln) && HDR_TAIL_RE.test(ln)) continue; // skip repeated multi-page table header
-    if (STOP.test(ln)) break;
+    if (DOC_NON_ITEM_ROW_RE.test(ln)) break;
     const cols = ln.split(/\s{2,}/).map((x) => x.trim()).filter(Boolean);
     const m = ln.match(/^0?(\d{1,2})[.)]?\s+(.+)$/);
     const amsLine = amountsIn(ln);
     const colUnnumberedItem = !m && start >= 0 && cols.length >= 2 && amsLine.length >= 1 &&
       !/^\d+(?:\.\d+)?$/.test(cols[0]) && /[A-Za-z]{2}/.test(cols[0]) &&
-      !/(?:gstin|pin\s*code|cell\s*:|phone\s*:|date\s*:|state\s*:|invoice\s*no|qtn\s*no|other\s*charges|freight|packing)/i.test(ln);
+      !/(?:gstin|pin\s*code|cell\s*:|phone\s*:|date\s*:|state\s*:|invoice\s*no|qtn\s*no|pi[\s\-]*no|other\s*charges|freight|packing|hamali|round\s*off|gst\s*\d*%?)/i.test(ln);
     if (!m && !colUnnumberedItem) {
       if (out.length && !amsLine.length && ln.length < 180 && !/^(?:date|gst|for\s+ssv|authorised|terms|payment)/i.test(ln)) {
-        out[out.length - 1].description += '\n' + ln;
+        out[out.length - 1].description += '\n' + cleanOcrItemDesc(ln);
       }
       continue;
     }
@@ -11215,25 +11258,54 @@ function extractLinesFromDocText(text) {
       const rest = m ? cols.slice(/^\d+[.)]?$/.test(cols[0]) ? 1 : 0) : cols;
       desc = rest[0] || desc;
       const tail = rest.slice(1);
-      const nums = tail.map((t) => ({ raw: t, num: parseFloat(t.replace(/[^\d.\-]/g, '')) }));
-      const expectCols = hdrCols.length ? hdrCols.length - (/s\.?\s*no|sl\.?\s*no/i.test(hdrCols[0] || '') ? 1 : 0) : 0;
-      const hsnIdx = nums.findIndex((x, idx) => idx === 0 && /^\d{4,8}$/.test(x.raw) && (hdrHasHsn || nums.length >= 4 || x.raw.length >= 6 || (expectCols >= 5 && rest.length >= 5)));
-      if (hsnIdx >= 0) hsn = nums.splice(hsnIdx, 1)[0].raw;
-      if (nums.length >= 3) {
-        if (!/\d/.test(nums[0].raw)) { qty = 0; qtyMissing = true; }
-        else { const q = parseDocQtyAndUnit(nums[0].raw); qty = q.qty; unit = q.unit; }
-        if (!/\d/.test(nums[1].raw)) rateMissing = true;
-        else { const rp = parseDocRateCell(nums[1].raw, qty || 1); rate = rp.unitPrice; }
-        amt = isFinite(nums[nums.length - 1].num) ? nums[nums.length - 1].num : 0;
-      } else if (nums.length === 2) {
-        if (!/\d/.test(nums[0].raw)) { qty = 0; qtyMissing = true; }
-        else { const q = parseDocQtyAndUnit(nums[0].raw); qty = q.qty; unit = q.unit; }
-        amt = isFinite(nums[1].num) ? nums[1].num : 0;
-        if (qty > 0 && amt > 0) rate = Math.round((amt / qty) * 100) / 100;
-        else if (!(amt > 0)) rateMissing = true;
-      } else if (nums.length === 1 && isFinite(nums[0].num)) {
-        amt = nums[0].num; rate = amt; qtyMissing = expectCols >= 4;
-      } else if (!nums.length) {
+      // Separate brand/MAKE tokens & standalone UNIT tokens from actual numeric Qty/Rate/Amt cells
+      const numCells = [];
+      for (let ti = 0; ti < tail.length; ti++) {
+        let tok = tail[ti].replace(/^[\|\[\]=]+|[\|\[\]=]+$/g, '').trim();
+        if (!tok) continue;
+        if (DOC_UNIT_TOKEN_RE.test(tok)) {
+          if (!unit) unit = tok.replace(/^kgs?$/i, 'KGS').replace(/^nos?$/i, 'Nos');
+          continue;
+        }
+        // Check concatenated unit + number e.g. "5040 KGS" inside one cell
+        const qu = tok.match(/^(\d+(?:,\d+)*(?:\.\d+)?)\s*(nos?|kgs?|kg|mtrs?|mtr|mt|pcs?|sets?|ltrs?|ltr|rmt|sqm|lot|box|bags?|tons?)\.?$/i);
+        if (qu) {
+          numCells.push({ raw: qu[1], val: parseFloat(qu[1].replace(/,/g, '')), hasDec: /\.\d/.test(qu[1]), unit: qu[2] });
+          continue;
+        }
+        if (!/\d/.test(tok)) {
+          // Pure non-numeric cell (e.g., MAKE: SAIL, SAIL/VSP, NEZONE/MPL, ROLLING) — skip cleanly
+          continue;
+        }
+        const rp = parseDocRateCell(tok, 1);
+        numCells.push({ raw: tok.replace(/,/g, ''), val: rp.unitPrice, hasDec: /\.\d/.test(tok), unit: '' });
+      }
+
+      const hsnIdx = numCells.findIndex((x, idx) => idx === 0 && /^\d{4,8}$/.test(x.raw) && !x.hasDec && (hdrHasHsn || numCells.length >= 4 || x.raw.length >= 6));
+      if (hsnIdx >= 0) hsn = numCells.splice(hsnIdx, 1)[0].raw;
+
+      const expectNumericCols = hdrCols.filter((c) => /qty|q[rt]y|rate|price|amount|total/i.test(c)).length;
+      if (numCells.length >= 3) {
+        qty = numCells[0].val;
+        if (!unit && numCells[0].unit) unit = numCells[0].unit;
+        if (!(qty > 0)) qtyMissing = true;
+        rate = numCells[1].val;
+        amt = isFinite(numCells[numCells.length - 1].val) ? numCells[numCells.length - 1].val : 0;
+        const rep = repairOcrRateAndTotals(qty, rate, amt);
+        qty = rep.qty; rate = rep.rate; amt = rep.amt;
+      } else if (numCells.length === 2) {
+        qty = numCells[0].val;
+        if (!unit && numCells[0].unit) unit = numCells[0].unit;
+        if (!(qty > 0)) qtyMissing = true;
+        amt = numCells[1].val;
+        const rep = repairOcrRateAndTotals(qty, 0, amt);
+        rate = rep.rate;
+        if (!(rate > 0) && !(amt > 0)) rateMissing = true;
+      } else if (numCells.length === 1) {
+        amt = numCells[0].val;
+        rate = amt;
+        qtyMissing = expectNumericCols >= 2;
+      } else {
         qty = 0; qtyMissing = true; rateMissing = true;
       }
     } else if (m) {
@@ -11242,6 +11314,8 @@ function extractLinesFromDocText(text) {
         desc = trailing[1]; hsn = trailing[2] || ''; qty = parseFloat(trailing[3]) || 1;
         unit = trailing[4] || ''; rate = parseFloat(trailing[5].replace(/,/g, '')) || 0;
         amt = parseFloat(trailing[6].replace(/,/g, '')) || 0;
+        const rep = repairOcrRateAndTotals(qty, rate, amt);
+        qty = rep.qty; rate = rep.rate; amt = rep.amt;
       } else {
         const ams = amountsIn(m[2]);
         if (ams.length >= 2) { rate = ams[ams.length - 2]; amt = ams[ams.length - 1]; }
@@ -11250,12 +11324,12 @@ function extractLinesFromDocText(text) {
         desc = m[2].replace(/\s+\d[\d.,]*(?:\s+\d[\d.,]*)*\s*$/, '').trim();
       }
     }
-    if (!rate && amt > 0 && qty > 0 && !rateMissing) rate = Math.round((amt / qty) * 100) / 100;
-    desc = desc.replace(/^0?\d{1,2}[.)]?\s+/, '').trim();
-    if (desc) {
+    if (!rate && amt > 0 && qty > 0 && !rateMissing) rate = round2(amt / qty);
+    desc = cleanOcrItemDesc(desc.replace(/^0?\d{1,2}[.)]?\s+/, ''));
+    if (desc && !isChargeOrTaxDescription(desc)) {
       const lineObj = blankLine({ description: desc, hsn: hsn, qty: qty, unit: unit, unitPrice: rate });
-      if (qtyMissing) lineObj._qtyMissing = true;
-      if (rateMissing) lineObj._rateMissing = true;
+      if (qtyMissing && !(qty > 0)) lineObj._qtyMissing = true;
+      if (rateMissing && !(rate > 0)) lineObj._rateMissing = true;
       if (amt > 0) lineObj._printedAmt = amt;
       out.push(lineObj);
     }
@@ -11292,7 +11366,8 @@ function parseUploadedDocument(parsed) {
   });
 
   const metaAll = metaCellTexts.join('\n') + '\n' + text.split('\n').slice(0, 30).join('\n');
-  const numM = metaAll.match(/\b(?:qtn|pi|dc|cn|invoice|inv|bill)\s*(?:no\.?|num|#)?\s*[:\-]?\s*([A-Z]{2,5}\/\d+[A-Z0-9\/\-]*|[A-Z0-9][A-Z0-9\/\-]{2,24})/i);
+  const numM = metaAll.match(/\b(?:qtn|pi|dc|cn|invoice|inv|bill)[\s\-]*(?:no\.?|num|#)?[\s\-]*[:\-]\s*([A-Z]{2,5}\/\d+[A-Z0-9\/\-]*|[A-Z0-9][A-Z0-9\/\-]{2,24})/i) ||
+               metaAll.match(/\b(?:qtn|pi|dc|cn|invoice|inv|bill)\s+(?:no\.?|num|#)\s+([A-Z]{2,5}\/\d+[A-Z0-9\/\-]*|[A-Z0-9][A-Z0-9\/\-]{2,24})/i);
   if (numM && /\d/.test(numM[1]) && !/^(?:SER\/033\/25-26)$/.test(numM[1])) doc.number = numM[1].trim();
   else {
     const fnNum = fileName.match(/\b(QTN|SER|PI|DC|CN)[-_ ](\d+)[-_ ](\d{2})[-_ ](\d{2})/i);
@@ -11362,6 +11437,9 @@ function parseUploadedDocument(parsed) {
     const pair = guards.gst.slice(0, 2) === doc.customer.gstin.slice(0, 2) ? TAX_STD.cgst_sgst : TAX_STD.igst;
     doc.tax1 = Object.assign({}, pair[0]);
     doc.tax2 = Object.assign({}, pair[1]);
+  }
+  if (doc.customer && isOwnFirmName(doc.customer.name, guards)) {
+    doc.customer = blankParty();
   }
   if (doc.customer) doc.customer = cleanPartyObject(doc.customer);
   if (doc.shipping && !doc.shipSame) doc.shipping = cleanPartyObject(doc.shipping);
@@ -14958,6 +15036,19 @@ function parseAssistLineTokens(rest) {
   });
 }
 
+function extractAssistPartyPhrase(text) {
+  const s = String(text || '').trim();
+  if (!s) return '';
+  const m = s.match(/(?:quotation|quote|estimate|qtn|proforma(?:\s*invoice)?|pi|delivery\s*challan|challan|dc|tax\s*invoice|invoice|bill)\s+(?:for|to)\s+([^\n]+?)(?:\s+from\s+(?:this|attached|file|image|pdf|doc)\b|\s+(?:with\s+\d|with\s+rs\.?|with\s+₹|with\s+gst|in\s+our\s+style|in\s+ssv\s+style)\b|$)/i) ||
+            s.match(/\bfor\s+(?!this\b|attached\b|me\b|us\b)([^\n]+?)(?:\s+from\s+(?:this|attached|file|image|pdf|doc)\b|\s+(?:with\s+\d|with\s+rs\.?|with\s+₹|with\s+gst|in\s+our\s+style|in\s+ssv\s+style)\b|$)/i);
+  if (!m) return '';
+  let cand = m[1].replace(/\s+(?:in\s+(?:our|ssv)\s+style|only)\s*$/i, '').trim();
+  if (!cand) return '';
+  if (/^(?:this|attached|it|me|us|the|our|my|same|all|each|every|any|another|rate|price|qty|quantity|item|items|\d+(?:\.\d+)?\s*(?:rs|%|inr|rupees?)\b)/i.test(cand)) return '';
+  if (/\b(?:every\s+quantity|every\s+item|our\s+style|ssv\s+style|per\s+kg|rs\.?\s*rise)\b/i.test(cand)) return '';
+  return cand;
+}
+
 function assistParse(text) {
   const t = String(text || '').trim();
   const att = ASSIST.attached && ASSIST.attached.status === 'ready' && ASSIST.attached.doc ? ASSIST.attached : null;
@@ -14966,30 +15057,41 @@ function assistParse(text) {
   for (const [re, k] of ASSIST_WORDS) { if (re.test(t.split(/[:\n]/)[0])) { docType = k; break; } }
   if (docType === 'credit_note') return { action: 'none', reply: 'Open the invoice and press "Make credit note" — a credit note has to point at its invoice.' };
 
-  // A. Attached file present (with empty text OR conversion/company override prompt)
+  const rateAdj = parseAssistRateAdjust(t);
+
+  // A. Attached file present (with empty text OR conversion/company override/rate-adjustment prompt)
   if (att && (!t || (docType && /^\s*(?:please\s+)?(?:convert|make|create|prepare|turn|use|generate|export|build)\b/i.test(t)) || /^\s*(?:convert|make\s+(?:this|it))/i.test(t))) {
     const src = att.doc;
     const pickedType = docType || template(src).key || 'quotation';
     if (pickedType === 'credit_note') return { action: 'none', reply: 'Open the invoice and press "Make credit note" — a credit note has to point at its invoice.' };
-    let partySeg = '';
     const colonAfterItems = t.match(/:\s*(?=\d+\s*x?\b|(?:description|item)\b|[^:\n]{3,}(?:@|rs\.?\s*\d|₹\s*\d))([\s\S]*)$/i);
     const partySearchStr = colonAfterItems ? t.slice(0, colonAfterItems.index) : t;
-    const forM = partySearchStr.match(/(?:quotation|quote|estimate|qtn|proforma(?:\s*invoice)?|pi|delivery\s*challan|challan|dc|tax\s*invoice|invoice|bill)\s+(?:for|to)\s+([^\n]+?)(?:\s+from\s+(?:this|attached|file|image|pdf|doc)\b|\s+with\b|$)/i) ||
-                 partySearchStr.match(/\bfor\s+(?!this\b|attached\b|me\b|us\b)([^\n]+?)(?:\s+from\s+(?:this|attached|file|image|pdf|doc)\b|\s+with\b|$)/i);
-    if (forM && !/^(?:this|attached|it|me|us|the)\b/i.test(forM[1].trim())) partySeg = forM[1].trim();
+    const partySeg = extractAssistPartyPhrase(partySearchStr);
     const partyParsed = parseAssistPartySegment(partySeg);
     const cMatch = partyParsed.customerName ? assistMatch(DB.customers, partyParsed.customerName, 'name', 2) : [];
     const exact = cMatch.filter((x) => acNorm(x.name).indexOf(acNorm(partyParsed.customerName)) >= 0);
-    const cust = src.customer || blankParty();
+    const rawCust = src.customer || blankParty();
+    const cust = isOwnFirmName(rawCust.name) ? blankParty() : rawCust;
     const afterColon = colonAfterItems ? colonAfterItems[1].trim() : '';
     const customLines = afterColon ? parseAssistLineTokens(afterColon) : null;
-    const srcLines = (src.lines || []).filter((l) => l.sectionHeading || String(l.description || '').trim()).map((l) => ({
-      productId: l.productId || '', description: l.description, hsn: l.hsn || '',
-      qty: num(l.qty) > 0 ? num(l.qty) : 1, unit: l.unit || '', rate: num(l.unitPrice)
-    }));
+    const srcLines = (src.lines || []).filter((l) => (l.sectionHeading || String(l.description || '').trim()) && !isChargeOrTaxDescription(l.description)).map((l) => {
+      let r = num(l.unitPrice);
+      if (rateAdj && !l.sectionHeading && r > 0) {
+        r = Math.max(0, round2(rateAdj.pct ? r * (1 + rateAdj.pct / 100) : r + rateAdj.delta));
+      }
+      return {
+        productId: l.productId || '', description: l.description, hsn: l.hsn || '',
+        qty: num(l.qty) > 0 ? num(l.qty) : 1, unit: l.unit || '', rate: r
+      };
+    });
+    if (customLines && rateAdj) {
+      customLines.forEach((l) => {
+        if (l.rate > 0) l.rate = Math.max(0, round2(rateAdj.pct ? l.rate * (1 + rateAdj.pct / 100) : l.rate + rateAdj.delta));
+      });
+    }
     const useMatchedExisting = partySeg && (exact[0] || (cMatch.length === 1 ? cMatch[0] : null));
     return {
-      action: 'new', docType: pickedType, replaceLines: true, fromAttachment: true,
+      action: 'new', docType: pickedType, replaceLines: true, fromAttachment: true, rateAdjusted: !!rateAdj,
       customerId: useMatchedExisting ? useMatchedExisting.id : '',
       customerName: useMatchedExisting ? '' : (partyParsed.customerName || cust.name || ''),
       customerAddress: useMatchedExisting ? partyParsed.customerAddress : (partyParsed.customerAddress || cust.address || ''),
@@ -15004,14 +15106,36 @@ function assistParse(text) {
       terms: src.terms || '',
       uncertainFields: (src._extractMeta && src._extractMeta.uncertainFields) ? src._extractMeta.uncertainFields.map((u) => u.label) : [],
       lines: customLines && customLines.length ? customLines : srcLines,
-      reply: 'Converted ' + att.name + ' to ' + (TYPE_LABEL[pickedType] || pickedType) + '.'
+      reply: 'Converted ' + att.name + ' to ' + (TYPE_LABEL[pickedType] || pickedType) + (rateAdj ? ' (rates ' + rateAdj.label + ')' : '') + '.'
     };
   }
 
   // B. Open unsaved document quick edits ("convert to invoice", "change address to ...", "change rate of X to Y")
   if (!att && Q && !Q.committed) {
+    const hasOpenItems = (Q.lines || []).some((l) => String(l.description || '').trim());
     if (docType && /^\s*(?:convert|switch|change|make\s+this|turn\s+this)\b/i.test(t) && !/:/.test(t)) {
-      return { action: 'update', docType: docType, convertOpen: true, replaceLines: false, lines: [], reply: 'Converted to ' + (TYPE_LABEL[docType] || docType) + '.' };
+      const extraParty = extractAssistPartyPhrase(t);
+      const outConv = { action: 'update', docType: docType, convertOpen: true, replaceLines: false, lines: [], reply: 'Converted to ' + (TYPE_LABEL[docType] || docType) + '.' };
+      if (extraParty) {
+        const ep = parseAssistPartySegment(extraParty);
+        const ecm = ep.customerName ? assistMatch(DB.customers, ep.customerName, 'name', 2) : [];
+        const eex = ecm.filter((x) => acNorm(x.name).indexOf(acNorm(ep.customerName)) >= 0);
+        Object.assign(outConv, ep, { customerId: (eex[0] || (ecm.length === 1 ? ecm[0] : null) || {}).id || '' });
+      }
+      return outConv;
+    }
+    // "Quotation for SAHASRA RICE INDUSTRIES" on an already populated open unsaved draft updates customer without wiping or duplicating items
+    if (hasOpenItems && !/:/.test(t) && !/\badd\b/i.test(t) && !/\d+\s*(?:nos|kgs?|pcs?|mtrs?|sets?|@)\b/i.test(t) && !/\bbill\s+cheyyi\b/i.test(t)) {
+      const custFollow = extractAssistPartyPhrase(t);
+      if (custFollow && (docType || /^\s*(?:for|change|update|set|assign|customer|client|party)\b/i.test(t))) {
+        const p = parseAssistPartySegment(custFollow);
+        const cm = p.customerName ? assistMatch(DB.customers, p.customerName, 'name', 2) : [];
+        const exact = cm.filter((x) => acNorm(x.name).indexOf(acNorm(p.customerName)) >= 0);
+        const targetType = docType && docType !== template(Q).key ? docType : '';
+        return Object.assign({ action: 'update', docType: targetType, replaceLines: false, lines: [], reply: '' }, p, {
+          customerId: (exact[0] || (cm.length === 1 ? cm[0] : null) || {}).id || ''
+        });
+      }
     }
     const addrUp = t.match(/^\s*(?:change|update|set)\s+(?:customer\s+)?address\s*(?:to)?\s*[:\-]?\s*(.+)$/i);
     if (addrUp) {
@@ -15065,6 +15189,17 @@ function assistParse(text) {
         return { action: 'update', targetTotal: targetVal, targetKind: kLbl, replaceLines: false, lines: [], reply: 'Adjusted items to match target ' + kLbl.replace('_', ' ') + ' total.' };
       }
     }
+    if (hasOpenItems && rateAdj && !/\b(?:add\s+\d+\s+[a-z]{3,})\b/i.test(t)) {
+      const curLines = (Q.lines || []).filter((l) => l.sectionHeading || String(l.description || '').trim());
+      return {
+        action: 'update', replaceLines: true, rateAdjusted: true, reply: 'Adjusted item rates (' + rateAdj.label + ').',
+        lines: curLines.map((l) => {
+          const base = num(l.unitPrice);
+          const nr = !l.sectionHeading && base > 0 ? Math.max(0, round2(rateAdj.pct ? base * (1 + rateAdj.pct / 100) : base + rateAdj.delta)) : base;
+          return { productId: l.productId || '', description: l.description, hsn: l.hsn || '', qty: num(l.qty) || 1, unit: l.unit || '', rate: nr, discountPct: num(l.discountPct) };
+        })
+      };
+    }
   }
 
   // C. Standard creation ("Quotation for X[, Address: ...]: 5 item @ 100") or "add ..."
@@ -15099,7 +15234,7 @@ function assistParse(text) {
     ? (exact[0] || (c.length === 1 ? c[0] : null))
     : (exact.length === 1 && !parsedParty.customerAddress ? exact[0] : null);
   return {
-    action: add ? 'update' : 'new', docType: docType, replaceLines: !add,
+    action: add ? 'update' : 'new', docType: docType, replaceLines: !add, appendLines: add,
     customerId: (matchedCust || {}).id || '',
     customerName: parsedParty.customerName,
     customerAddress: parsedParty.customerAddress,
@@ -15160,11 +15295,25 @@ function assistApply(r) {
   PARTY_FIELDS.forEach((f) => { Q.customer[f] = cleanedParty[f] || ''; });
 
   /* Items */
-  const lines = Array.isArray(r.lines) ? r.lines.filter((l) => l && String(l.description || '').trim()) : [];
+  const lines = Array.isArray(r.lines)
+    ? r.lines.filter((l) => l && String(l.description || '').trim() && !isChargeOrTaxDescription(l.description))
+    : [];
   if (lines.length) {
+    const isIncrementalUpdate = r.action === 'update' && r.replaceLines !== true && !r.appendLines;
     if (r.action === 'new' || r.replaceLines === true) Q.lines = [];
-    else Q.lines = Q.lines.filter((l) => String(l.description || '').trim());
+    else Q.lines = Q.lines.filter((l) => String(l.description || '').trim() && !isChargeOrTaxDescription(l.description));
     lines.forEach((l) => {
+      const existing = isIncrementalUpdate
+        ? Q.lines.find((ex) => acNorm(ex.description) === acNorm(l.description))
+        : null;
+      if (existing) {
+        if (num(l.qty) > 0) existing.qty = num(l.qty);
+        if (String(l.unit || '').trim()) existing.unit = String(l.unit).trim();
+        if (num(l.rate) > 0) existing.unitPrice = num(l.rate);
+        if (String(l.hsn || '').trim()) existing.hsn = String(l.hsn).trim();
+        if (num(l.discountPct) > 0) existing.discountPct = num(l.discountPct);
+        return;
+      }
       const line = blankLine();
       const p = (l.productId && DB.items.find((x) => x.id === l.productId)) ||
                 DB.items.find((x) => acNorm(x.description) === acNorm(l.description));
@@ -15252,8 +15401,8 @@ async function assistSend(text) {
   const online = typeof navigator === 'undefined' || navigator.onLine !== false;
   /* plain deterministic commands run offline immediately without spending AI quota */
   const plainLines = local && !local.fromAttachment && local.lines.length && local.lines.every((l) => !l.loose && (l.rate > 0 || l.productId));
-  const plainEdit = local && local.action === 'update' && (local.convertOpen || local.targetTotal > 0 || local.customerAddress || local.customerName || plainLines);
-  const hasFreeformEdit = /\b(?:change|edit|modify|update|remove|delete|double|halve|discount|gst|igst|cgst|note|spec|only|except)\b/i.test(text);
+  const plainEdit = local && local.action === 'update' && (local.convertOpen || local.targetTotal > 0 || local.rateAdjusted || local.customerAddress || local.customerName || local.customerId || plainLines);
+  const hasFreeformEdit = /\b(?:change|edit|modify|update|remove|delete|double|halve|discount|gst|igst|cgst|note|spec|only|except|combine|merge|split|translate)\b/i.test(text);
   const plainAttach = local && local.fromAttachment && (!text || (/^\s*(?:please\s+)?(?:convert|make|create|prepare|turn)\b/i.test(text) && !hasFreeformEdit));
   const plain = plainLines || plainEdit || plainAttach;
   if (plain || !online || !(cloudReady() || assistLocalDev())) {

@@ -224,6 +224,61 @@ try {
   await js(`document.getElementById('assistInput').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`); await sleep(200);
   ok('Escape closes the chat', await js(`document.getElementById('assistPanel').hidden`));
 
+  /* 7d. Supplier PI-style MAKE/QTY/UNIT/RATE/AMOUNT attachment + 1 rs rise + follow-up customer switch */
+  await js(`document.getElementById('assistOpen').click()`); await sleep(200);
+  await js(`SSVStore.loadAll().then(async d => {
+    d.customers.push({ id:'c_sahasra', name:'SAHASRA RICE INDUSTRIES', gstin:'36AFPFS1361G1ZS', phone:'8247032775', email:'ssvengworks111@gmail.c', state:'Telangana', pin:'507160', address:'Bodulabanda', aliases:[], sources:[] });
+    await SSVStore.write({ customers: d.customers });
+  })`);
+  await sleep(200);
+  const piTxtPath = path.join(out, 'supplier-pi.txt');
+  fs.writeFileSync(piTxtPath, [
+    'PROFORMA INVOICE',
+    'SRI BALAJI STEELS',
+    'M/s. SSV ENGINEERING   PI-NO : 3361',
+    'S.No.   PARTICULARS   MAKE   QrY   NIT   RATE   AMOUNT',
+    '1   [SHEET 3 MM X 4F X 15 F - 36 NOS   SAIL   5040   KGS | 63.00   317520.00',
+    '7   |SQ BOX 50 X 50 X 3 - 20 NOS   NEZONE/MPL   560   KGS | 6850   38360.00',
+    '10  [FLAT 40 X 5 - 5 NOS   ROLLING   50   KGS = 5200   2600.00',
+    'HAMALI CHARGES   10000.00',
+    'FREIGHT CHARGES EXTRA   1841185.00',
+    'GST 18% EXTRA   331413.30',
+    'TOTAL   28680   KGS   21,72,598.00'
+  ].join('\n'), 'utf8');
+  const ci3 = await send('DOM.querySelector', { nodeId: (await send('DOM.getDocument', {})).result.root.nodeId, selector: '#assistFile' });
+  await send('DOM.setFileInputFiles', { nodeId: ci3.result.nodeId, files: [piTxtPath] }); await sleep(700);
+  await say('create quotation with 1 rs rise for every quantity in our style', 700);
+  const piLines = await js(`[...document.querySelectorAll('#linesBody tr')].map(tr=>({d:tr.querySelector('[data-f="description"]')?.value,q:tr.querySelector('[data-f="qty"]')?.value,u:tr.querySelector('[data-f="unit"]')?.value,p:tr.querySelector('[data-f="unitPrice"]')?.value}))`);
+  ok('parses supplier MAKE/QTY/UNIT/RATE/AMOUNT accurately, repairs 6850->68.5, adds +1 rs rise, skips GST/Hamali items & ignores bogus customer phrase',
+    piLines.length === 3 &&
+    piLines[0].q === '5040' && piLines[0].u === 'KGS' && piLines[0].p === '64' && !/^\[/.test(piLines[0].d) &&
+    piLines[1].q === '560' && piLines[1].p === '69.5' &&
+    piLines[2].q === '50' && piLines[2].p === '53' &&
+    (await js(`document.getElementById('c_name').value`)) === '',
+    JSON.stringify({ c: await js(`document.getElementById('c_name').value`), piLines }));
+  await say('Quotation for SAHASRA RICE INDUSTRIES', 700);
+  ok('follow-up Quotation for SAHASRA updates customer cleanly without duplicating items or leaking own phone/email',
+    (await js(`document.getElementById('c_name').value`)) === 'SAHASRA RICE INDUSTRIES' &&
+    (await js(`document.getElementById('c_phone').value`)) === '' &&
+    (await js(`document.getElementById('c_email').value`)) === '' &&
+    (await js(`document.querySelectorAll('#linesBody tr').length`)) === 3,
+    JSON.stringify({ c: await js(`document.getElementById('c_name').value`), ph: await js(`document.getElementById('c_phone').value`), em: await js(`document.getElementById('c_email').value`), cnt: await js(`document.querySelectorAll('#linesBody tr').length`) }));
+
+  // Even when AI responds to a customer change with redundant zero-rate lines and replaceLines:false, assistApply must NOT duplicate rows or zero rates
+  await js(`document.querySelector('#tabs .tab[data-view="customers"]').click()`); await sleep(150);
+  await js(`document.querySelector('#tabs .tab[data-view="editor"]').click()`); await sleep(150);
+  aiReply = [200, { result: {
+    reply: 'Updated customer to ARMTEC ENGINEERINGS.', action: 'update', docType: 'quotation',
+    customerId: 'c1', replaceLines: false,
+    lines: [{ description: 'SHEET 3 MM X 4F X 15 F - 36 NOS', qty: 5040, unit: 'KGS', rate: 0 }]
+  } }];
+  await say('please switch party only to armtec engineerings', 900);
+  ok('AI update response never duplicates existing line items or overwrites rate with 0',
+    (await js(`document.getElementById('c_name').value`)) === 'ARMTEC ENGINEERINGS' &&
+    (await js(`document.querySelectorAll('#linesBody tr').length`)) === 3 &&
+    (await js(`document.querySelector('#linesBody [data-f="unitPrice"]')?.value`)) === '64');
+  await js(`document.getElementById('assistClose').click()`); await sleep(150);
+
   /* 8. phone */
   await send('Emulation.setDeviceMetricsOverride', { width: 380, height: 800, deviceScaleFactor: 2, mobile: true }); await sleep(500);
   const ph = await js(`(()=>{const f=document.getElementById('assistFab').getBoundingClientRect();return {fab:f.width>0, side:document.getElementById('assistOpen').getBoundingClientRect().width, w:document.documentElement.scrollWidth}})()`);

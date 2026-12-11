@@ -50,6 +50,7 @@ Answer ONLY with one JSON object:
   rate: only a price the person or ATTACHED DOCUMENT actually gave; 0 when none — the app then uses the last rate.
   NEVER invent a price or fabricate a quantity when missing/illegible.
 - replaceLines: true when converting an attached document, replacing all lines, or editing specific items inside the full revised list; false when only appending items or updating metadata/customer fields.
+- NEVER return tax/summary/charge footer lines ("GST 18% EXTRA", "HAMALI CHARGES", "FREIGHT CHARGES", "Round Off", "TOTAL") as entries in lines[]; put freight/hamali charges into otherCharges and GST into tax.
 - projectTitle, reference, notes, terms, validUntil: fill when given or extracted; else "".
 - otherCharges: extra freight/packing/forwarding charge number if present (default 0).
 - discountMode: "none" | "pct" | "amount" | "" ; discountValue: number if discount given.
@@ -57,8 +58,8 @@ Answer ONLY with one JSON object:
 - confidence: "high" | "medium" | "low"; uncertainFields: list any illegible, ambiguous, or unverified field labels (e.g. ["Customer GSTIN", "Row 2 Rate"]).
 
 CONVERSIONS & EDITS:
-- When ATTACHED DOCUMENT is present in context, extract its customer, address, items, quantities, units, HSNs, other charges, terms, and rates, apply any requested edits (new customer, changed qty/rate/description, requested format), and return action "new" (or "update" if updating an open draft).
-- When modifying/correcting existing lines on an OPEN IN THE EDITOR (unsaved) document, return the full corrected lines array with replaceLines: true. If only changing customer, address, title, notes, tax, or docType without adding/changing items, leave lines: [] and replaceLines: false.
+- When ATTACHED DOCUMENT is present in context, extract its genuine item lines (ignoring Make/Brand columns when computing qty & rate), quantities, units, HSNs, other charges, terms, and rates; apply any requested edits (such as "+1 rs rise" / "+X margin" added to each item's rate, new customer, changed qty/rate/description, requested format), and return action "new" (or "update" if updating an open draft). Never treat our own firm ("SSV Engineering") on an incoming supplier bill as customerName, and never treat phrases like "every quantity in our style" as a customerName.
+- When modifying/correcting existing lines on an OPEN IN THE EDITOR (unsaved) document, return the full corrected lines array with replaceLines: true. If only changing customer, address, title, notes, tax, or docType without adding/changing items (e.g. "Quotation for <Company>"), ALWAYS leave lines: [] and replaceLines: false — NEVER echo or duplicate existing lines with rate 0.
 
 ASK, DO NOT GUESS: if a typed name is ambiguous across two CUSTOMERS entries, an item fits multiple PRODUCTS with no rate/spec distinction, or an attached scan has critical unreadable values (UNCERTAIN FIELDS), set action "question", leave doubtful lines empty or flagged in uncertainFields, and ask the user to confirm.
 Use action "update" only when OPEN IN THE EDITOR shows an unsaved document (and NOT starting/converting a brand-new external attachment); otherwise "new".`;

@@ -214,22 +214,59 @@
     return out.join('\n');
   }
 
+  let OWN_FIRM = { gstin: '', phones: [], emails: [], names: [] };
+  function setOwnFirmGuards(g) {
+    g = g || {};
+    OWN_FIRM = {
+      gstin: String(g.gstin || g.gst || '').replace(/\s+/g, '').toUpperCase(),
+      phones: [...(g.phones || [])].map((x) => String(x).replace(/\D/g, '').slice(-10)).filter((x) => x.length >= 8),
+      emails: [...(g.emails || [])].map((x) => String(x).trim().toLowerCase()).filter(Boolean),
+      names: [...(g.names || [])].map((x) => acNorm(x)).filter(Boolean)
+    };
+  }
+
+  function isOwnFirmEmail(email, ownEmails) {
+    const low = String(email || '').trim().toLowerCase();
+    if (!low) return false;
+    return (ownEmails || []).some((o) => {
+      if (!o) return false;
+      if (low === o) return true;
+      // Catch scraped/truncated own-company emails like ssvengworks111@gmail.c
+      return low.length >= 8 && (o.startsWith(low) || low.startsWith(o.replace(/\.com?$/, '')));
+    });
+  }
+
   function cleanPartyObject(src, opts) {
+    opts = opts || {};
     const p = Object.assign({}, src || {});
     const rawName = String(p.name || '').trim();
+    const ownGstin = String(opts.ownGstin || OWN_FIRM.gstin || '').replace(/\s+/g, '').toUpperCase();
+    const ownPhones = new Set([...(OWN_FIRM.phones || []), ...(opts.ownPhones || [])].map((x) => String(x).replace(/\D/g, '').slice(-10)).filter((x) => x.length >= 8));
+    const ownEmails = [...new Set([...(OWN_FIRM.emails || []), ...(opts.ownEmails || [])].map((x) => String(x).trim().toLowerCase()).filter(Boolean))];
+
     p.name = tidyName(p.name);
     p.gstin = String(p.gstin || '').replace(/\s+/g, '').toUpperCase();
+    if (ownGstin && p.gstin === ownGstin) p.gstin = '';
     const pinDigits = String(p.pin || '').replace(/\D/g, '');
     p.pin = pinDigits.length === 6 ? pinDigits : String(p.pin || '').trim();
     p.state = String(p.state || '').trim();
     p.phone = dedupePhoneList(p.phone);
+    if (ownPhones.size && p.phone) {
+      p.phone = p.phone.split(',').map((x) => x.trim()).filter((x) => {
+        const d = x.replace(/\D/g, '').slice(-10);
+        return d && !ownPhones.has(d);
+      }).join(', ');
+    }
     p.email = dedupeEmailList(p.email);
+    if (ownEmails.length && p.email) {
+      p.email = p.email.split(',').map((x) => x.trim()).filter((x) => !isOwnFirmEmail(x, ownEmails)).join(', ');
+    }
     p.contact = String(p.contact || '').replace(/\s+/g, ' ').trim();
 
     const rawAddr = String(p.address || '');
     if (!p.gstin) {
       const gm = rawAddr.toUpperCase().match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]\b/);
-      if (gm) p.gstin = gm[0];
+      if (gm && gm[0] !== ownGstin) p.gstin = gm[0];
     }
     if (!p.pin) {
       const pm = rawAddr.match(/\bpin(?:\s*code)?\W*(\d{3})\s?(\d{3})\b/i);
@@ -239,7 +276,7 @@
       const phm = rawAddr.match(/(?:cell|ph|mobile|mob)\s*[:.]?\s*((?:\+?91[\s-]*)?\d[\d\s\-]{8,16})/i);
       if (phm) {
         const d = phm[1].replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
-        if (d.length >= 10) p.phone = d.slice(-10);
+        if (d.length >= 10 && !ownPhones.has(d.slice(-10))) p.phone = d.slice(-10);
       }
     }
     if (!p.state) {
@@ -249,8 +286,10 @@
     if (!p.state && p.gstin) p.state = stateFromGstin(p.gstin) || '';
 
     p.address = cleanAddressText(rawAddr, {
-      name: p.name, altName: rawName, gstin: p.gstin, pin: p.pin, phone: p.phone, email: p.email, state: p.state,
-      stripInline: true, dropJunk: true, stopOnDoc: !!(opts && opts.stopOnDoc)
+      name: p.name, altName: rawName, gstin: p.gstin, pin: p.pin,
+      phone: [p.phone, ...ownPhones].filter(Boolean).join(','),
+      email: p.email, state: p.state,
+      stripInline: true, dropJunk: true, stopOnDoc: !!opts.stopOnDoc
     });
     if (!p.pin && p.address) {
       const ap = p.address.replace(/\n/g, ' ').match(/\b(\d{3})\s?(\d{3})\b/);
@@ -337,6 +376,54 @@
     out.customerName = out.customerName.replace(/\s+/g, ' ').replace(/^[,\s-]+|[,\s-]+$/g, '').trim();
     if (!out.customerState && out.customerGstin) out.customerState = stateFromGstin(out.customerGstin) || '';
     return out;
+  }
+
+  /** Parse rate/margin adjustment commands like "1 rs rise", "add 2 rs per kg", "5% markup", "less 10 rs". */
+  function parseAssistRateAdjust(text) {
+    const t = String(text || '').trim();
+    if (!t) return null;
+    // Ignore item rate expressions like "10 flange @750" or "change rate of valve to 500"
+    if (/@\s*\d/.test(t) || /\brate\s+of\s+.+?\s+to\s+\d/i.test(t)) return null;
+    const negRe = /\b(?:less|reduce|decrease|drop|discount|minus)\s+(?:rate\s+)?(?:by\s+)?(?:rs\.?|₹|inr)?\s*(\d+(?:\.\d+)?)\s*(%|percent|rs\.?|₹|rupees?)?/i;
+    const posRe = /(?:(?:with|add|plus|\+|increase|raise|hike|give|mark\s*up)\s+(?:rate\s+)?(?:by\s+)?)?(?:rs\.?|₹|inr)?\s*(\d+(?:\.\d+)?)\s*(?:rs\.?|₹|rupees?|%|percent)?\s*(?:rise|extra|more|margin|profit|markup|hike|up)\b|\b(?:increase|raise|hike|add)\s+(?:every\s+)?(?:rate|price|amount)\s+(?:by\s+)?(?:rs\.?|₹|inr)?\s*(\d+(?:\.\d+)?)\s*(%|percent|rs\.?|₹|rupees?)?/i;
+    const nm = t.match(negRe);
+    if (nm) {
+      const v = parseFloat(nm[1]);
+      if (isFinite(v) && v > 0) {
+        const isPct = /%|percent/i.test(nm[2] || '');
+        return isPct ? { delta: 0, pct: -v, label: '-' + v + '%' } : { delta: -v, pct: 0, label: '-Rs ' + v };
+      }
+    }
+    const pm = t.match(posRe);
+    if (pm) {
+      const rawN = pm[1] || pm[2];
+      const v = parseFloat(rawN);
+      if (isFinite(v) && v > 0) {
+        const isPct = /%|percent/i.test((pm[0] || '') + (pm[3] || ''));
+        return isPct ? { delta: 0, pct: v, label: '+' + v + '%' } : { delta: v, pct: 0, label: '+Rs ' + v };
+      }
+    }
+    return null;
+  }
+
+  /** Repair missing OCR decimal dot in rate (e.g. 6850 -> 68.50 when 560 * 68.50 == 38360). */
+  function repairOcrRateAndTotals(qty, rate, amt) {
+    let q = Number(qty) || 0, r = Number(rate) || 0, a = Number(amt) || 0;
+    if (q > 0 && a > 0 && r > 0) {
+      const diff = Math.abs(q * r - a);
+      if (diff > Math.max(2, a * 0.03)) {
+        const r100 = round2(r / 100);
+        if (Math.abs(q * r100 - a) <= Math.max(2, a * 0.02)) {
+          r = r100;
+        } else {
+          const r10 = round2(r / 10);
+          if (Math.abs(q * r10 - a) <= Math.max(2, a * 0.02)) r = r10;
+        }
+      }
+    } else if (!r && q > 0 && a > 0) {
+      r = round2(a / q);
+    }
+    return { qty: q, rate: round2(r), amt: round2(a) };
   }
 
   let CRC32_TABLE = null;
@@ -556,7 +643,7 @@
   /** Reconstruct aligned rows and columns from positioned words/items ([{text, x0, y0, x1, y1}]).
       Shared by both PDF.js and Tesseract OCR so table columns and left/right party blocks stay separated. */
   function reconstructTextFromWords(words) {
-    const clean = (Array.isArray(words) ? words : [])
+    const rawClean = (Array.isArray(words) ? words : [])
       .map((w) => ({
         text: String(w && w.text != null ? w.text : '').trim(),
         x0: Number(w && w.x0) || 0,
@@ -565,10 +652,13 @@
         y1: Number(w && w.y1) || ((Number(w && w.y0) || 0) + 10)
       }))
       .filter((w) => w.text !== '');
-    if (!clean.length) return '';
+    if (!rawClean.length) return '';
 
-    const heights = clean.map((w) => Math.max(4, w.y1 - w.y0)).sort((a, b) => a - b);
+    const heights = rawClean.map((w) => Math.max(4, w.y1 - w.y0)).sort((a, b) => a - b);
     const medH = Math.max(6, heights[Math.floor(heights.length / 2)] || 12);
+    // Drop standalone vertical table-grid border strokes misread by OCR as '|', '[', ']'
+    const clean = rawClean.filter((w) => !(/^[\|\[\]]+$/.test(w.text) && ((w.x1 - w.x0) <= Math.max(8, medH * 0.6) || (w.y1 - w.y0) > medH * 1.45)));
+    if (!clean.length) return '';
     const yTol = Math.max(3.5, medH * 0.52);
 
     // Estimate gentle camera/scan skew slope (dy/dx) from horizontally adjacent words
@@ -1208,11 +1298,11 @@
       if (nv) doc.validUntil = nv;
     }
 
-    // Other charges (freight, packing, forwarding, etc.)
+    // Other charges (hamali, loading, freight, packing, forwarding, etc.)
     let otherCharges = num(doc && doc.otherCharges);
     if (!otherCharges) {
       for (const ln of lines) {
-        if (/(?:freight|packing|forwarding|loading|unloading|courier|other\s*charges?)/i.test(ln) && !/total\s*incl/i.test(ln)) {
+        if (/(?:hamali|freight|packing|forwarding|loading|unloading|courier|other\s*charges?)/i.test(ln) && !/total\s*incl|sub\s*-?\s*total/i.test(ln)) {
           const m = ln.match(/([\d,]+(?:\.\d{1,2})?)\s*$/);
           if (m) {
             const v = parseFloat(m[1].replace(/,/g, ''));
@@ -1393,6 +1483,9 @@
     parseDocQtyAndUnit: parseDocQtyAndUnit,
     parseDocRateCell: parseDocRateCell,
     parseAssistPartySegment: parseAssistPartySegment,
+    parseAssistRateAdjust: parseAssistRateAdjust,
+    repairOcrRateAndTotals: repairOcrRateAndTotals,
+    setOwnFirmGuards: setOwnFirmGuards,
     crc32Bytes: crc32Bytes,
     buildZipStore: buildZipStore,
     docSanityWarnings: docSanityWarnings,

@@ -88,13 +88,20 @@ try {
     ok('file is named after the document', /^Quotation QTN-\d+-\d\d-\d\d /.test(pdf), pdf);
     const imgObjs = (lat.match(/\/Subtype\s*\/Image/g) || []).length;
     const bigJpg = (lat.match(/\/Width\s+(\d+)/g) || []).some((m) => parseInt(m.replace(/\D+/g, ''), 10) >= 800);
-    let streamText = '';
-    const stRe = /stream\r?\n([\s\S]*?)\r?\n?endstream/g; let sm;
-    while ((sm = stRe.exec(lat))) {
-      const hdrLen = sm[0].startsWith('stream\r\n') ? 8 : 7;
-      const chunk = b.subarray(sm.index + hdrLen, sm.index + hdrLen + sm[1].length);
-      try { streamText += zlib.inflateSync(chunk).toString('latin1') + '\n'; } catch { streamText += sm[1] + '\n'; }
-    }
+    const readPdfStreams = (buf) => {
+      const txt = buf.toString('latin1'), out = [];
+      const re = /(\d+)\s+0\s+obj\s*<<([\s\S]*?)>>\s*stream\r?\n/g; let m;
+      while ((m = re.exec(txt))) {
+        const lm = m[2].match(/\/Length\s+(\d+)/);
+        if (!lm) continue;
+        const st = m.index + m[0].length, len = parseInt(lm[1], 10);
+        const chunk = buf.subarray(st, st + len);
+        try { out.push(zlib.inflateSync(chunk).toString('latin1')); } catch {}
+        re.lastIndex = st + len;
+      }
+      return out;
+    };
+    const streamText = readPdfStreams(b).join('\n');
     ok('PDF is true editable vector text & tables (not a JPEG screenshot)',
       streamText.includes('ARMTEC ENGINEERINGS') && streamText.includes('TEST ITEM NUMBER 1') &&
       !/\b3\s+Tr\b/.test(streamText) && !bigJpg && imgObjs <= 4,
@@ -497,15 +504,17 @@ try {
   let lastPageHasContentBeforeSign = true;
   if (orphanPdf) {
     const ob = fs.readFileSync(path.join(dl, orphanPdf));
-    const olat = ob.toString('latin1');
-    const stMatches = [...olat.matchAll(/stream\r?\n([\s\S]*?)\r?\n?endstream/g)];
-    const textPages = [];
-    for (const m of stMatches) {
-      const hdrLen = m[0].startsWith('stream\r\n') ? 8 : 7;
+    const olat = ob.toString('latin1'), textPages = [];
+    const obRe = /(\d+)\s+0\s+obj\s*<<([\s\S]*?)>>\s*stream\r?\n/g; let om;
+    while ((om = obRe.exec(olat))) {
+      const lm = om[2].match(/\/Length\s+(\d+)/);
+      if (!lm) continue;
+      const st = om.index + om[0].length, len = parseInt(lm[1], 10);
       try {
-        const s = zlib.inflateSync(ob.subarray(m.index + hdrLen, m.index + hdrLen + m[1].length)).toString('latin1');
+        const s = zlib.inflateSync(ob.subarray(st, st + len)).toString('latin1');
         if (/\)\s*Tj/.test(s)) textPages.push(s);
       } catch {}
+      obRe.lastIndex = st + len;
     }
     if (textPages.length >= 2) {
       const lastTxt = textPages[textPages.length - 1];

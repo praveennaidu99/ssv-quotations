@@ -90,7 +90,7 @@ try {
     })
   ];
   base.bills = [{ id: 'b1', kind: 'cashin', party: 'Owner capital', gstin: '', billNo: '', date: iso(-3), taxable: 50000, cgst: 0, sgst: 0, igst: 0, total: 50000, mode: 'cash', cat: 'other', note: '', source: 'Cash book' }];
-  await js(`SSVStore.replaceAll(${JSON.stringify(base)});window.__oldPage=true`);
+  await js(`(async()=>{await SSVStore.replaceAll(${JSON.stringify(base)});window.__oldPage=true;})()`);
   await send('Page.reload');
   for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.SSVStore !== 'undefined' && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
   await sleep(250);
