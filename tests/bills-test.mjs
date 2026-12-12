@@ -20,16 +20,18 @@ const FILES = [
   ['supplier-bill.pdf', 'application/pdf', { kind: 'purchase', gstin: '36AABFS4321K1Z9', billNo: 'SBS/1047', date: '2026-11-05', taxable: 50000, cgst: 4500, sgst: 4500, total: 59000, mode: 'bank', partyHas: 'BALAJI' }],
   ['supplier-bill-photo.png', 'image/png', { kind: 'purchase', gstin: '36AABFS4321K1Z9', billNo: 'SBS/1047', date: '2026-11-05', taxable: 50000, cgst: 4500, sgst: 4500, total: 59000, mode: 'bank', partyHas: 'BALAJI' }],
   ['cash-receipt-photo.png', 'image/png', { kind: 'purchase', billNo: '245', date: '2026-11-12', total: 1850, mode: 'cash', partyHas: 'LAKSHMI' }],
-  ['ssv-invoice.pdf', 'application/pdf', { kind: 'sale', billNo: 'SER/040/26-27', total: 65844, partyHas: 'MAHADEV' }]
+  ['ssv-invoice.pdf', 'application/pdf', { kind: 'sale', billNo: 'SER/050/26-27', total: 16520, partyHas: 'MAHADEV' }]
 ];
 
 try {
-  for (let i = 0; i < 50 && !ws; i++) { try { const l = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); const p = l.find((t) => t.type === 'page'); if (p) ws = new WebSocket(p.webSocketDebuggerUrl); } catch {} await sleep(200); }
+  for (let i = 0; i < 50 && !ws; i++) { try { const l = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); const p = l.find((t) => t.type === 'page'); if (p) ws = new WebSocket(p.webSocketDebuggerUrl); } catch { } await sleep(200); }
   if (ws.readyState !== 1) await new Promise((r) => ws.addEventListener('open', r));
   let dialogs = []; globalThis.__dialogs = dialogs;
-  ws.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (m.id && P.has(m.id)) { P.get(m.id)(m); P.delete(m.id); return; }
+  ws.addEventListener('message', (e) => {
+    const m = JSON.parse(e.data); if (m.id && P.has(m.id)) { P.get(m.id)(m); P.delete(m.id); return; }
     if (m.method === 'Page.javascriptDialogOpening') { dialogs.push(m.params.message); send('Page.handleJavaScriptDialog', { accept: !/counted twice/.test(m.params.message) }); }
-    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text); });
+    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+  });
   await send('Page.enable'); await send('Runtime.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url });
@@ -95,7 +97,7 @@ try {
   check('ledger lists the saved bills (the duplicate refused)', rows === 3, rows + ' rows');
   const kpis = await js(`[...document.querySelectorAll('#billKpis .kw')].map(k=>k.querySelector('.kw-k').textContent+' '+k.querySelector('.kw-v').textContent+' | '+k.querySelector('.kw-s').textContent)`);
   console.log('\n   KPIs: ' + kpis.join('\n         '));
-  check('saving the same supplier bill twice (PDF + photo) asks first, and No keeps it out', globalThis.__dialogs.some((d) => /already saved/.test(d)) && rows === 3, globalThis.__dialogs.filter((d)=>/counted twice/.test(d)).length + ' duplicate question(s)');
+  check('saving the same supplier bill twice (PDF + photo) asks first, and No keeps it out', globalThis.__dialogs.some((d) => /already saved/.test(d)) && rows === 3, globalThis.__dialogs.filter((d) => /counted twice/.test(d)).length + ' duplicate question(s)');
   await shot('b-ledger');
 
   // persistence across a reload

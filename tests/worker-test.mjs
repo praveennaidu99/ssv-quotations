@@ -6,8 +6,22 @@ let pass = 0, fail = 0; const ok = (n, c, x = '') => { if (c) { pass++; console.
 
 const realFetch = globalThis.fetch;
 let allowedAnswer = true, supaCalls = 0;
+let gemCalls = [], gemMode = 'ok';
 globalThis.fetch = async (u, opt) => {
   if (String(u).includes('/rest/v1/rpc/is_allowed')) { supaCalls++; return new Response(JSON.stringify(opt.headers.Authorization === 'Bearer good' && allowedAnswer), { status: 200 }); }
+  if (String(u).includes('generativelanguage.googleapis.com')) {
+    gemCalls.push({ url: String(u), headers: opt.headers, body: JSON.parse(opt.body) });
+    if (gemMode === '429') return new Response(JSON.stringify({ error: { message: 'Resource exhausted / quota limit' } }), { status: 429 });
+    if (gemMode === '503') return new Response(JSON.stringify({ error: { message: 'Gemini service unavailable' } }), { status: 503 });
+    return new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ text: JSON.stringify({
+        reply: 'Read from Gemini Vision.', action: 'new', docType: 'quotation',
+        docNumber: 'QTN/777/26-27', docDate: '2026-12-12', customerName: 'GAMMA MILLS',
+        lines: [{ description: 'STEAM HEADER', hsn: '7304', qty: 2, unit: 'Nos', rate: 15000 }]
+      }) }] } }],
+      usageMetadata: { totalTokenCount: 320 }
+    }), { status: 200 });
+  }
   return realFetch(u, opt);
 };
 const { default: worker } = await import(pathToFileURL(path.join(ROOT, 'worker', 'index.js')).href);
@@ -57,6 +71,65 @@ try {
   ok('/api/signature without token → 401', r.status === 401);
   r = await worker.fetch(new Request('https://x.workers.dev/api/signature', { headers: { Authorization: 'Bearer good' } }), env);
   ok('/api/signature with token → 404 when not bundled in source', r.status === 404);
+
+  /* Dual-engine Gemini Vision + Workers AI reliability fallback */
+  gemCalls = []; gemMode = 'ok';
+  const envGem = Object.assign({}, env, { GEMINI_API_KEY: 'gem-secret-test' });
+  const aiCountBefore = aiCalls.length;
+  r = await worker.fetch(new Request('https://x.workers.dev/api/assist', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer good' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'convert attached photo' }],
+      context: 'ATTACHED DOCUMENT',
+      images: [{ mimeType: 'image/jpeg', data: 'QUJD' }, { mimeType: 'image/gif', data: 'SU5WQUxJRA==' }]
+    })
+  }), envGem);
+  const gb = await r.json();
+  const gc = gemCalls[0];
+  const gemParts = gc && gc.body.contents[gc.body.contents.length - 1].parts;
+  ok('Gemini primary runs when GEMINI_API_KEY set, uses x-goog-api-key + responseJsonSchema + filters valid images',
+    r.status === 200 && gb.provider === 'gemini' && gb.fallbackFrom === null &&
+    gb.result.docNumber === 'QTN/777/26-27' && aiCalls.length === aiCountBefore &&
+    gc.headers['x-goog-api-key'] === 'gem-secret-test' &&
+    gc.body.generationConfig.responseMimeType === 'application/json' &&
+    !!gc.body.generationConfig.responseJsonSchema.properties.docNumber &&
+    gemParts.filter((p) => p.inlineData).length === 1 && gemParts.some((p) => p.inlineData && p.inlineData.data === 'QUJD'),
+    JSON.stringify({ status: r.status, provider: gb.provider, docNumber: gb.result?.docNumber }));
+
+  /* Gemini transient failure -> automatic fallback to Cloudflare Workers AI */
+  gemMode = '503'; aiMode = 'ok';
+  r = await worker.fetch(new Request('https://x.workers.dev/api/assist', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer good' },
+    body: JSON.stringify(msg)
+  }), envGem);
+  const fb = await r.json();
+  ok('Gemini error automatically falls back to Cloudflare Workers AI with HTTP 200',
+    r.status === 200 && fb.provider === 'cloudflare' && fb.fallbackFrom === 'gemini' && fb.result.action === 'new',
+    JSON.stringify({ status: r.status, provider: fb.provider, fallbackFrom: fb.fallbackFrom }));
+
+  /* Gemini-only environment (no Cloudflare AI binding) */
+  gemMode = 'ok';
+  r = await worker.fetch(new Request('https://x.workers.dev/api/assist', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer good' },
+    body: JSON.stringify(msg)
+  }), { ASSETS: env.ASSETS, GEMINI_API_KEY: 'gem-secret-test' });
+  const go = await r.json();
+  ok('Gemini-only env works cleanly without Cloudflare AI binding',
+    r.status === 200 && go.provider === 'gemini', JSON.stringify(go.provider));
+
+  /* Both Gemini AND Workers AI exhausted -> 429 resets message */
+  gemMode = '429'; aiMode = 'limit';
+  r = await worker.fetch(new Request('https://x.workers.dev/api/assist', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer good' },
+    body: JSON.stringify(msg)
+  }), envGem);
+  const bothErr = await r.json();
+  ok('both Gemini & Workers AI quota exhausted -> 429 with friendly reset message',
+    r.status === 429 && /resets/.test(bothErr.error), bothErr.error);
 } catch (err) { fail++; console.log('FAIL crashed', err.stack); }
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

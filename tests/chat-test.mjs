@@ -279,6 +279,69 @@ try {
     (await js(`document.querySelector('#linesBody [data-f="unitPrice"]')?.value`)) === '64');
   await js(`document.getElementById('assistClose').click()`); await sleep(150);
 
+  /* 7e. Photo attachment sends multimodal vision image to /api/assist, falls back cleanly on AI error, and powers Upload Modal AI Re-read */
+  const photoPngData = await js(`(()=>{
+    const c=document.createElement('canvas'); c.width=1100; c.height=1500;
+    const x=c.getContext('2d'); x.fillStyle='#ffffff'; x.fillRect(0,0,1100,1500);
+    x.fillStyle='#111111'; x.font='bold 34px Arial, sans-serif';
+    ['QUOTATION','TO: GAMMA BOILER WORKS','DATE: 12/12/2026',
+     'SL NO   DESCRIPTION   QTY   RATE   AMOUNT',
+     '01   STEAM VALVE   10 Nos   2500   25000'
+    ].forEach((ln,i)=>x.fillText(ln, 70, 120 + i*72));
+    return c.toDataURL('image/png').split(',')[1];
+  })()`);
+  const photoPngPath = path.join(out, 'assist-photo.png');
+  fs.writeFileSync(photoPngPath, Buffer.from(photoPngData, 'base64'));
+  await js(`document.getElementById('assistOpen').click()`); await sleep(200);
+  const ci4 = await send('DOM.querySelector', { nodeId: (await send('DOM.getDocument', {})).result.root.nodeId, selector: '#assistFile' });
+  await send('DOM.setFileInputFiles', { nodeId: ci4.result.nodeId, files: [photoPngPath] });
+  for (let w = 0; w < 60 && !(await js(`(document.getElementById('assistAttachBar')?.textContent||'').includes('1 item')`)); w++) await sleep(350);
+  aiReply = [200, { provider: 'gemini', fallbackFrom: null, result: {
+    reply: 'Read from photo via Gemini Vision.', action: 'new', docType: 'quotation',
+    docNumber: 'QTN/888/26-27', docDate: '2026-12-10', customerName: 'GAMMA BOILER WORKS', replaceLines: true,
+    lines: [{ description: 'VISION STEAM VALVE', hsn: '8481', qty: 10, unit: 'Nos', rate: 2500 }]
+  } }];
+  await say('convert this photo', 1000);
+  const photoReq = aiRequests.at(-1);
+  ok('photo attachment sends compressed JPEG image + structured extraction to /api/assist via Gemini Vision',
+    !!photoReq && Array.isArray(photoReq.body.images) && photoReq.body.images.length === 1 &&
+    photoReq.body.images[0].mimeType === 'image/jpeg' && photoReq.body.images[0].data.length > 1000 &&
+    (await js(`document.getElementById('q_number').value`)) === 'QTN/888/26-27' &&
+    (await js(`document.getElementById('c_name').value`)) === 'GAMMA BOILER WORKS' &&
+    (await lines()).some((x) => /10\|VISION STEAM VALVE\|2500/.test(x)),
+    JSON.stringify({ imgs: photoReq?.body?.images?.length, num: await js(`document.getElementById('q_number').value`), cust: await js(`document.getElementById('c_name').value`) }));
+
+  // If /api/assist is temporarily unavailable on a photo, client cleanly falls back to local OCR parse
+  const ci5 = await send('DOM.querySelector', { nodeId: (await send('DOM.getDocument', {})).result.root.nodeId, selector: '#assistFile' });
+  await send('DOM.setFileInputFiles', { nodeId: ci5.result.nodeId, files: [photoPngPath] });
+  for (let w = 0; w < 60 && !(await js(`(document.getElementById('assistAttachBar')?.textContent||'').includes('1 item')`)); w++) await sleep(350);
+  aiReply = [502, { error: 'Temporary outage' }];
+  await say('convert this photo', 1000);
+  ok('photo conversion falls back to local OCR gracefully if AI endpoint fails',
+    /GAMMA BOILER WORKS/i.test(await js(`document.getElementById('c_name').value`)) &&
+    (await lines()).some((x) => /STEAM VALVE.*2500/i.test(x)),
+    await js(`document.getElementById('c_name').value`));
+  await js(`document.getElementById('assistClose').click()`); await sleep(150);
+
+  // Upload dialog "Re-read photo with AI" button works cleanly when signed in
+  await js(`document.querySelector('#tabs .tab[data-view="history"]').click()`); await sleep(200);
+  const uci = await send('DOM.querySelector', { nodeId: (await send('DOM.getDocument', {})).result.root.nodeId, selector: '#docUploadFile' });
+  await send('DOM.setFileInputFiles', { nodeId: uci.result.nodeId, files: [photoPngPath] });
+  for (let w = 0; w < 60 && !(await js(`!document.getElementById('docUpBody').hidden`)); w++) await sleep(350);
+  const aiBtnVis = await js(`!document.getElementById('docUpAiRead').hidden`);
+  aiReply = [200, { provider: 'gemini', fallbackFrom: null, result: {
+    reply: 'Extracted photo.', action: 'new', docType: 'quotation',
+    docNumber: 'QTN/909/26-27', customerName: 'GAMMA AI REVIEWED',
+    lines: [{ description: 'AI REVIEWED VALVE', hsn: '8481', qty: 12, unit: 'Nos', rate: 2750 }]
+  } }];
+  await js(`document.getElementById('docUpAiRead').click()`); await sleep(700);
+  const aiRev = await js(`({ num: document.getElementById('docUp_number').value, cust: document.getElementById('docUp_custName').value, sub: document.getElementById('docUpSub').textContent, desc: document.querySelector('#docUpLinesBody [data-upf="description"]')?.value, rate: document.querySelector('#docUpLinesBody [data-upf="unitPrice"]')?.value })`);
+  ok('Upload review modal "Re-read photo with AI" sends image and updates fields for review before saving',
+    aiBtnVis && aiRev.num === 'QTN/909/26-27' && aiRev.cust === 'GAMMA AI REVIEWED' &&
+    /Gemini Vision AI/i.test(aiRev.sub) && /AI REVIEWED VALVE/.test(aiRev.desc) && aiRev.rate === '2750',
+    JSON.stringify({ aiBtnVis, aiRev }));
+  await js(`document.getElementById('docUpClose').click()`); await sleep(150);
+
   /* 8. phone */
   await send('Emulation.setDeviceMetricsOverride', { width: 380, height: 800, deviceScaleFactor: 2, mobile: true }); await sleep(500);
   const ph = await js(`(()=>{const f=document.getElementById('assistFab').getBoundingClientRect();return {fab:f.width>0, side:document.getElementById('assistOpen').getBoundingClientRect().width, w:document.documentElement.scrollWidth}})()`);

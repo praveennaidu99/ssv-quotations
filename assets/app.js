@@ -536,7 +536,43 @@ function normaliseDB() {
     if (/^assets\//.test(have) && /^data:/.test(own)) DB.settings[k] = own;
   });
   if (typeof ownFirmGuards === 'function' && typeof setOwnFirmGuards === 'function') {
-    setOwnFirmGuards(ownFirmGuards());
+    const gds = ownFirmGuards();
+    setOwnFirmGuards(gds);
+    const ownPh = new Set(gds.phones || []);
+    const ownEm = gds.emails || new Set();
+    const isOwnEm = (em) => {
+      const low = String(em || '').trim().toLowerCase();
+      if (!low) return true;
+      if (ownEm.has(low)) return true;
+      for (const o of ownEm) {
+        if (low.length >= 8 && (o.startsWith(low) || low.startsWith(o.replace(/\.com?$/, '')))) return true;
+      }
+      return false;
+    };
+    if (Array.isArray(DB.customers)) {
+      DB.customers.forEach((c) => {
+        if (!c || typeof c !== 'object') return;
+        if (c.phone) {
+          c.phone = dedupePhoneList(c.phone).split(',').map((x) => x.trim()).filter((x) => {
+            const d = x.replace(/\D/g, '').slice(-10);
+            return d && !ownPh.has(d);
+          }).join(', ');
+        }
+        if (c.email) {
+          c.email = dedupeEmailList(c.email).split(',').map((x) => x.trim()).filter((x) => !isOwnEm(x)).join(', ');
+        }
+        if (c.address) {
+          c.address = cleanAddressText(c.address, {
+            gstin: c.gstin, pin: c.pin, phone: [c.phone, ...ownPh].filter(Boolean).join(','),
+            email: c.email, state: c.state, stripInline: true, dropJunk: false
+          });
+        }
+      });
+    }
+  }
+  if (DB.working && !DB.working.committed && DB.working.customer && typeof cleanPartyObject === 'function') {
+    DB.working.customer = cleanPartyObject(DB.working.customer);
+    if (DB.working.shipping && !DB.working.shipSame) DB.working.shipping = cleanPartyObject(DB.working.shipping);
   }
 }
 
@@ -2916,6 +2952,25 @@ function bindEditor() {
       saveRevisionSnapshot(Q, 'Saved revision snapshot');
     });
   }
+  const setQuoteLifeStatus = (st, msg) => {
+    if (!Q) return;
+    Q.status = st;
+    if ($('q_status')) $('q_status').value = st;
+    const idx = DB.quotes.findIndex((x) => x.id === Q.id);
+    if (idx >= 0) {
+      DB.quotes[idx].status = st;
+      DB.quotes[idx].updatedAt = new Date().toISOString();
+      touchDoc(Q.id);
+      save();
+    }
+    renderQuoteRevisions();
+    refresh();
+    if (msg) toast(msg);
+  };
+  if ($('btnQuoteAccept')) $('btnQuoteAccept').addEventListener('click', () => setQuoteLifeStatus('accepted', 'Quotation marked Accepted'));
+  if ($('btnQuoteRevise')) $('btnQuoteRevise').addEventListener('click', () => Q && saveRevisionSnapshot(Q, 'Saved revision snapshot'));
+  if ($('btnQuoteReject')) $('btnQuoteReject').addEventListener('click', () => setQuoteLifeStatus('rejected', 'Quotation marked Rejected'));
+  if ($('btnQuoteConvertTop')) $('btnQuoteConvertTop').addEventListener('click', () => Q && openConvertQuoteDialog(Q.id));
 
   $('btnResetTerms').addEventListener('click', () => {
     Q.terms = DB.settings.terms || '';
@@ -3256,6 +3311,11 @@ function refresh(skipLineAmounts) {
   renderNumberNote();
   renderEditorHead();
   updateEditorExtras();
+  if ($('quoteLifeBar') && !$('quoteLifeBar').hidden) {
+    if ($('btnQuoteAccept')) $('btnQuoteAccept').classList.toggle('is-on', st === 'accepted' || st === 'partially_invoiced' || st === 'invoiced');
+    if ($('btnQuoteRevise')) $('btnQuoteRevise').classList.toggle('is-on', st === 'revised');
+    if ($('btnQuoteReject')) $('btnQuoteReject').classList.toggle('is-on', st === 'rejected');
+  }
 
   if (!skipLineAmounts) {
     $$('#linesBody tr').forEach((tr) => {
@@ -3441,7 +3501,7 @@ function renderGridForm(H, opt) {
   H.push('<div class="d-title">' + esc(pageTitle) + '</div>');
 
   /* ---- billing / shipping / meta ---- */
-  H.push('<table class="d-grid"><colgroup>' +
+  H.push('<table class="d-grid has-joined-items"><colgroup>' +
          '<col style="width:6mm"><col style="width:32%"><col style="width:32%"><col>' +
          '</colgroup><tbody>');
 
@@ -5011,8 +5071,9 @@ function renderCustomers() {
 
   const page = list.slice(0, SHOWN.customers);
   grid.innerHTML = page.map((c) => {
-    const lines = [c.address, c.pin && 'Pin : ' + c.pin, c.state && 'State : ' + c.state,
-                   c.phone && 'Cell : ' + c.phone, c.gstin && 'GSTIN:' + c.gstin].filter(Boolean).join('\n');
+    const cc = typeof cleanPartyObject === 'function' ? cleanPartyObject(c) : c;
+    const lines = [cc.address, cc.pin && 'Pin : ' + cc.pin, cc.state && 'State : ' + cc.state,
+                   cc.phone && 'Cell : ' + cc.phone, cc.gstin && 'GSTIN:' + cc.gstin].filter(Boolean).join('\n');
     const count = DB.quotes.filter((q) => !q.deleted && (q.customerId === c.id || (c.gstin && String(q.customer?.gstin || '').toUpperCase().replace(/\s+/g, '') === String(c.gstin).toUpperCase().replace(/\s+/g, '')) || acNorm(q.customer?.name) === acNorm(c.name))).length;
     return '<div class="cust-card" data-id="' + c.id + '">' +
       '<h3 class="cust-card-open" data-viewc="' + c.id + '" title="Open projects & ledger">' + esc(c.name || '(no name)') + '</h3>' +
@@ -7017,6 +7078,11 @@ function prepareMerge(text) {
   try { incoming = JSON.parse(text); }
   catch (e) { toast('That file is damaged and was not read', true); return; }
 
+  if (incoming && incoming._ssvPatch === 'replace_series_batch') {
+    applySeriesReplacementPatch(incoming);
+    return;
+  }
+
   const check = M.validate(incoming);
   if (!check.ok) { toast(check.reason, true); return; }
 
@@ -7845,7 +7911,12 @@ function quoteFromArchive(ad, customerId) {
   q.docType = ad.title || TEMPLATES[ad.layout].title;
   q.number = ad.number || '';
   q.date = ad.date || '';
-  q.validUntil = '';                       // never invent a validity a letter did not state
+  q.validUntil = ad.validUntil || '';      // never invent a validity a letter did not state
+  if (ad.category) q.category = ad.category;
+  if (ad.vehicle) q.vehicle = ad.vehicle;
+  if (ad.reference) q.reference = ad.reference;
+  if (ad.sideNote) q.sideNote = ad.sideNote;
+  if (ad.qtyTotalText) q.qtyTotalText = ad.qtyTotalText;
   /* An invoice or a delivery challan in the archive was definitely issued — it is in the
      sales register and the customer has it. A quotation's outcome is not knowable from
      the file, and a proforma may never have become an invoice, so those stay drafts.
@@ -7857,21 +7928,27 @@ function quoteFromArchive(ad, customerId) {
 
   q.customerId = customerId || '';
   if (ad.customer) {
-    q.customer.name = ad.customer.name || '';
-    q.customer.gstin = ad.customer.gstin || '';
-    q.customer.address = ad.customer.address || '';
-    q.customer.pin = ad.customer.pin || '';
-    q.customer.state = ad.customer.state || '';
-    q.customer.phone = ad.customer.phone || '';
-    q.customer.email = ad.customer.email || '';
+    const cc = typeof cleanPartyObject === 'function' ? cleanPartyObject(ad.customer) : ad.customer;
+    q.customer.name = cc.name || '';
+    q.customer.gstin = cc.gstin || '';
+    q.customer.address = cc.address || '';
+    q.customer.pin = cc.pin || '';
+    q.customer.state = cc.state || '';
+    q.customer.phone = cc.phone || '';
+    q.customer.email = cc.email || '';
   }
-  q.shipSame = true;
+  if (ad.shipping && ad.shipSame === false) {
+    q.shipSame = false;
+    q.shipping = typeof cleanPartyObject === 'function' ? cleanPartyObject(ad.shipping) : Object.assign(blankParty(), ad.shipping);
+  } else {
+    q.shipSame = true;
+  }
 
   q.lines = (ad.items || []).map((it) => blankLine({
     description: it.description || '',
     hsn: it.hsn || '',
     qty: it.qty == null ? 0 : it.qty,
-    unit: '',
+    unit: it.unit || '',
     unitPrice: it.rate == null ? 0 : it.rate,
     /* the working as written on the page — "01 x 1,800 x 40" — never flattened to
        its answer */
@@ -9100,28 +9177,121 @@ async function cleanImage(source) {
   return c;
 }
 
-async function ocrCanvas(canvas, onStep) {
+function rotateCanvas(src, deg) {
+  const a = ((deg % 360) + 360) % 360;
+  if (!a) return src;
+  const swap = a === 90 || a === 270;
+  const c = document.createElement('canvas');
+  c.width = swap ? src.height : src.width;
+  c.height = swap ? src.width : src.height;
+  const ctx = c.getContext('2d');
+  ctx.translate(c.width / 2, c.height / 2);
+  ctx.rotate((a * Math.PI) / 180);
+  ctx.drawImage(src, -src.width / 2, -src.height / 2);
+  return c;
+}
+
+/** Adaptive local contrast enhancement fallback for faint/low-contrast or uneven scans. */
+function enhanceScanCanvas(src) {
+  const c = document.createElement('canvas');
+  c.width = src.width; c.height = src.height;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(src, 0, 0);
+  const d = ctx.getImageData(0, 0, c.width, c.height), px = d.data;
+  let sum = 0;
+  for (let i = 0; i < px.length; i += 4) sum += px[i];
+  const mean = sum / Math.max(1, px.length / 4);
+  const thresh = Math.max(70, Math.min(200, mean * 0.86));
+  for (let i = 0; i < px.length; i += 4) {
+    const g = px[i];
+    const v = g < thresh ? Math.max(0, Math.round(g * 0.55)) : Math.min(255, Math.round(215 + (g - thresh) * 0.45));
+    px[i] = px[i + 1] = px[i + 2] = v;
+  }
+  ctx.putImageData(d, 0, 0);
+  return c;
+}
+
+async function ocrCanvasDetailed(canvas, onStep) {
   const w = await ocrWorker();
   ocrProgress = (status, p) => onStep && onStep(status === 'recognizing text' ? 'Reading the text' : 'Getting ready', p);
-  try {
-    const r = await w.recognize(canvas);
+  const runPass = async (cvs) => {
+    const r = await w.recognize(cvs);
     const d = r && r.data;
-    if (!d) return '';
+    if (!d) return { text: '', wordCount: 0, meanConf: 0, lowWords: [], cvs: cvs };
     let wordList = Array.isArray(d.words) && d.words.length ? d.words : [];
     if (!wordList.length && Array.isArray(d.blocks)) {
       d.blocks.forEach((b) => (b.paragraphs || []).forEach((pg) => (pg.lines || []).forEach((ln) => {
         (ln.words || []).forEach((wd) => wordList.push(wd));
       })));
     }
+    let text = d.text || '';
     if (wordList.length) {
       const positioned = wordList
         .filter((wd) => wd && wd.bbox && String(wd.text || '').trim())
         .map((wd) => ({ text: wd.text, x0: wd.bbox.x0, y0: wd.bbox.y0, x1: wd.bbox.x1, y1: wd.bbox.y1 }));
       const structured = reconstructTextFromWords(positioned);
-      if (structured) return structured;
+      if (structured) text = structured;
     }
-    return d.text || '';
+    const cleanWordRe = /^(?:[A-Z]{2,}|[A-Z][a-z]{1,}|[a-z]{2,}|(?:Rs\.?)?\d[\d,./:%-]*|\d{2}[A-Z]{5}\d{4}[A-Z]\d[A-Z\d]{2})$/i;
+    const caseValidRe = /^(?:[A-Z]{2,}|[A-Z][a-z]{1,}|[a-z]{2,}|Nos|Kgs|Pcs|Mtrs|Sets)$/;
+    const docVocabRe = /^(?:quotation|estimate|invoice|challan|proforma|receipt|bill|tax|date|dated|valid|gstin|gst|pan|hsn|sac|cgst|sgst|igst|total|grand|net|sub|subtotal|amount|rate|price|qty|quantity|unit|units|nos|kgs|pcs|sets|mtrs|description|particulars|from|to|road|street|nagar|hyderabad|telangana|secunderabad|andhra|india|pin|cell|phone|mob|mobile|email|gmail|bank|ifsc|account|authorised|authorized|proprietor|signature|boilers?|mills?|industries|steels?|works?|engineering|traders?|enterprises?)$/i;
+    let cleanCount = 0, docHits = 0, gibberishCount = 0;
+    const meaningful = [];
+    for (let wi = 0; wi < wordList.length; wi++) {
+      const wd = wordList[wi];
+      if (!wd) continue;
+      const raw = String(wd.text || '').trim();
+      if (!raw) continue;
+      const stripped = raw.replace(/^[\[(("'₹]+|[,.:;\])"']+$/g, '');
+      const isGstin = /^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/i.test(stripped);
+      const isDateTok = /^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$/.test(stripped);
+      const isCleanAlpha = /^[A-Za-z]{2,}$/.test(stripped) && caseValidRe.test(stripped) &&
+        (stripped.length < 4 || /[aeiouy]/i.test(stripped) || /^(?:gstin|cgst|sgst|igst|qty|kgs|nos|pcs|hsn|sac|pvt|ltd|mfg|engg|hyd)$/i.test(stripped));
+      const isCleanNum = /^\d[\d,./:%-]*$/.test(stripped);
+      const hasNoiseSym = /[©£§«»<>={}[\]~^\\|`_]/.test(raw);
+      const hasMixedGib = !isGstin && (/^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])/.test(stripped) || (/[a-z][A-Z]/.test(stripped) && !/^(?:Nos|Kgs|Rs)$/.test(stripped)));
+      if (hasNoiseSym || hasMixedGib || (!isCleanAlpha && !isCleanNum && !isGstin && !isDateTok && stripped.length >= 2 && /[A-Za-z0-9]/.test(stripped))) {
+        gibberishCount++;
+      } else if ((isCleanAlpha || isCleanNum || isGstin || isDateTok) && cleanWordRe.test(stripped)) {
+        cleanCount++;
+        meaningful.push(wd);
+        if (docVocabRe.test(stripped) || isGstin || isDateTok) docHits++;
+      }
+    }
+    const confs = meaningful.map((wd) => Number(wd.confidence)).filter((c) => isFinite(c) && c > 0);
+    const meanConf = confs.length ? (confs.reduce((a, b) => a + b, 0) / confs.length) : 0;
+    const gibberishRatio = wordList.length ? (gibberishCount / wordList.length) : 0;
+    const lowWords = wordList
+      .filter((wd) => wd && isFinite(Number(wd.confidence)) && wd.confidence > 0 && wd.confidence < 58 && /[A-Za-z0-9]/.test(String(wd.text || '')))
+      .slice(0, 20)
+      .map((wd) => ({ text: String(wd.text || '').trim(), confidence: Math.round(wd.confidence) }));
+    return { text: text, wordCount: meaningful.length, cleanCount: cleanCount, docHits: docHits, gibberishCount: gibberishCount, gibberishRatio: gibberishRatio, meanConf: meanConf, lowWords: lowWords, cvs: cvs };
+  };
+  const passScore = (p) => (p.cleanCount * 4) + (p.docHits * 15) + (p.cleanCount >= 4 ? p.meanConf : 0) - (p.gibberishCount * 10);
+  try {
+    let best = await runPass(canvas);
+    let rotationApplied = 0;
+    if (best.cleanCount < 6 || best.docHits === 0 || best.meanConf < 68 || best.gibberishRatio > 0.22) {
+      for (const deg of [90, 270, 180]) {
+        if (onStep) onStep('Checking orientation (' + deg + '°)', 0.4);
+        const cand = await runPass(rotateCanvas(canvas, deg));
+        if (passScore(cand) > passScore(best) + 12) {
+          best = cand;
+          rotationApplied = deg;
+        }
+      }
+    }
+    if (best.meanConf > 0 && best.meanConf < 52 && best.cleanCount < 35) {
+      if (onStep) onStep('Enhancing scan clarity', 0.75);
+      const enh = await runPass(enhanceScanCanvas(best.cvs));
+      if (passScore(enh) > passScore(best) + 6) best = enh;
+    }
+    return { text: best.text, meanConf: best.meanConf, lowWords: best.lowWords, rotationApplied: rotationApplied };
   } finally { ocrProgress = null; }
+}
+
+async function ocrCanvas(canvas, onStep) {
+  return (await ocrCanvasDetailed(canvas, onStep)).text;
 }
 
 /** Text of a PDF page reconstructed cleanly into aligned columns using shared coordinate clustering. */
@@ -9146,7 +9316,25 @@ async function thumbOf(canvas) {
   return t.toDataURL('image/jpeg', 0.7);
 }
 
-/** { text, method, thumb } for one uploaded file. */
+/** Medium-res JPEG payload for multimodal Gemini Vision without sending huge bitmaps. */
+function aiImageOf(canvas) {
+  if (!canvas || !canvas.width || !canvas.height) return null;
+  const maxDim = Math.max(canvas.width, canvas.height);
+  const scale = maxDim > 1500 ? (1500 / maxDim) : 1;
+  let src = canvas;
+  if (scale < 1) {
+    const t = document.createElement('canvas');
+    t.width = Math.max(1, Math.round(canvas.width * scale));
+    t.height = Math.max(1, Math.round(canvas.height * scale));
+    t.getContext('2d').drawImage(canvas, 0, 0, t.width, t.height);
+    src = t;
+  }
+  const url = src.toDataURL('image/jpeg', 0.82);
+  const comma = url.indexOf(',');
+  return comma > 0 ? { mimeType: 'image/jpeg', data: url.slice(comma + 1) } : null;
+}
+
+/** { text, method, thumb, aiImages } for one uploaded file. */
 async function readBillFile(file, onStep) {
   const isPdf = /pdf$/i.test(file.type) || /\.pdf$/i.test(file.name);
   if (isPdf) {
@@ -9165,22 +9353,45 @@ async function readBillFile(file, onStep) {
         thumb = await thumbOf(c);
       }
     }
-    if (text.replace(/\s+/g, '').length >= 40) return { text: text, method: 'PDF text', thumb: thumb };
+    if (text.replace(/\s+/g, '').length >= 40) return { text: text, method: 'PDF text', thumb: thumb, aiImages: [] };
     /* a scanned PDF: no text inside, so draw each page and read it like a photo */
-    let ocr = '';
+    let ocr = '', totalConf = 0, confN = 0, lowWords = [], rot = 0;
+    const aiImages = [];
     for (let i = 1; i <= n; i++) {
       const page = await doc.getPage(i), vp = page.getViewport({ scale: 2.5 }), c = document.createElement('canvas');
       c.width = vp.width; c.height = vp.height;
       await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
-      ocr += (i > 1 ? '\n' : '') + await ocrCanvas(await cleanImage(c), (s, p) => onStep(s + ' (page ' + i + ' of ' + n + ')', p));
+      const cleanScan = await cleanImage(c);
+      const res = await ocrCanvasDetailed(cleanScan, (s, p) => onStep(s + ' (page ' + i + ' of ' + n + ')', p));
+      ocr += (i > 1 ? '\n' : '') + res.text;
+      if (res.meanConf > 0) { totalConf += res.meanConf; confN++; }
+      if (res.lowWords && res.lowWords.length) lowWords = lowWords.concat(res.lowWords);
+      if (res.rotationApplied && !rot) rot = res.rotationApplied;
+      if (aiImages.length < 2) {
+        const upright = res.rotationApplied ? rotateCanvas(cleanScan, res.rotationApplied) : cleanScan;
+        const imgObj = aiImageOf(upright);
+        if (imgObj) aiImages.push(imgObj);
+      }
     }
-    return { text: ocr, method: 'Scanned PDF, text recognition', thumb: thumb };
+    return {
+      text: ocr, method: 'Scanned PDF, text recognition' + (rot ? ' (' + rot + '° auto-rotated)' : ''), thumb: thumb,
+      ocrMeta: { meanConf: confN ? (totalConf / confN) : 0, lowWords: lowWords.slice(0, 20), rotationApplied: rot },
+      aiImages: aiImages
+    };
   }
   onStep('Preparing the photo', 0.05);
   const clean = await cleanImage(file);
   const thumb = await thumbOf(clean);
-  const text = await ocrCanvas(clean, onStep);
-  return { text: text, method: 'Photo, text recognition', thumb: thumb };
+  const res = await ocrCanvasDetailed(clean, onStep);
+  const upright = res.rotationApplied ? rotateCanvas(clean, res.rotationApplied) : clean;
+  const aiImg = aiImageOf(upright);
+  return {
+    text: res.text,
+    method: 'Photo, text recognition' + (res.rotationApplied ? ' (' + res.rotationApplied + '° auto-rotated)' : ''),
+    thumb: thumb,
+    ocrMeta: { meanConf: res.meanConf, lowWords: res.lowWords, rotationApplied: res.rotationApplied },
+    aiImages: aiImg ? [aiImg] : []
+  };
 }
 
 /* ---------- understanding the text ---------- */
@@ -11221,7 +11432,7 @@ function cleanOcrItemDesc(s) {
 function extractLinesFromDocText(text) {
   const lines = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
   const HDR_RE = /(?:s\.?\s*no|sl\.?\s*no|description|particulars|item)/i;
-  const HDR_TAIL_RE = /(?:amount|rate|price|qty|q[rt]y|hsn|sac|unit|nit|make)/i;
+  const HDR_TAIL_RE = /(?:amount|rate|price|qty|q[rt]y|quantity|hsn|sac|unit|nit|make)/i;
   const start = lines.findIndex((l) => HDR_RE.test(l) && HDR_TAIL_RE.test(l));
   const slice = start >= 0 ? lines.slice(start + 1) : lines;
   const hdrCols = start >= 0
@@ -11284,7 +11495,7 @@ function extractLinesFromDocText(text) {
       const hsnIdx = numCells.findIndex((x, idx) => idx === 0 && /^\d{4,8}$/.test(x.raw) && !x.hasDec && (hdrHasHsn || numCells.length >= 4 || x.raw.length >= 6));
       if (hsnIdx >= 0) hsn = numCells.splice(hsnIdx, 1)[0].raw;
 
-      const expectNumericCols = hdrCols.filter((c) => /qty|q[rt]y|rate|price|amount|total/i.test(c)).length;
+      const expectNumericCols = hdrCols.filter((c) => /qty|q[rt]y|quantity|rate|price|amount|total/i.test(c)).length;
       if (numCells.length >= 3) {
         qty = numCells[0].val;
         if (!unit && numCells[0].unit) unit = numCells[0].unit;
@@ -11294,17 +11505,30 @@ function extractLinesFromDocText(text) {
         const rep = repairOcrRateAndTotals(qty, rate, amt);
         qty = rep.qty; rate = rep.rate; amt = rep.amt;
       } else if (numCells.length === 2) {
-        qty = numCells[0].val;
-        if (!unit && numCells[0].unit) unit = numCells[0].unit;
-        if (!(qty > 0)) qtyMissing = true;
-        amt = numCells[1].val;
-        const rep = repairOcrRateAndTotals(qty, 0, amt);
-        rate = rep.rate;
-        if (!(rate > 0) && !(amt > 0)) rateMissing = true;
+        const c0 = numCells[0], c1 = numCells[1];
+        const ratio = c0.val > 0 ? (c1.val / c0.val) : 0;
+        const looksLikeRateAndAmt = expectNumericCols >= 3 && !c0.unit && !c1.unit &&
+          c0.val >= 50 && c1.val >= c0.val &&
+          ratio >= 1 && ratio <= 25 && Math.abs(ratio - Math.round(ratio)) <= 0.02;
+        if (looksLikeRateAndAmt) {
+          rate = round2(c0.val);
+          amt = round2(c1.val);
+          qty = Math.max(1, Math.round(ratio));
+          qtyMissing = true;
+        } else {
+          qty = c0.val;
+          if (!unit && c0.unit) unit = c0.unit;
+          if (!(qty > 0)) qtyMissing = true;
+          amt = c1.val;
+          const rep = repairOcrRateAndTotals(qty, 0, amt);
+          rate = rep.rate;
+          if (!(rate > 0) && !(amt > 0)) rateMissing = true;
+        }
       } else if (numCells.length === 1) {
         amt = numCells[0].val;
         rate = amt;
         qtyMissing = expectNumericCols >= 2;
+        rateMissing = expectNumericCols >= 3;
       } else {
         qty = 0; qtyMissing = true; rateMissing = true;
       }
@@ -11443,7 +11667,7 @@ function parseUploadedDocument(parsed) {
   }
   if (doc.customer) doc.customer = cleanPartyObject(doc.customer);
   if (doc.shipping && !doc.shipSame) doc.shipping = cleanPartyObject(doc.shipping);
-  const norm = normalizeExtractedDoc(doc, { text: text, tables: tables, method: (parsed && parsed.method) || '' });
+  const norm = normalizeExtractedDoc(doc, { text: text, tables: tables, method: (parsed && parsed.method) || '', ocrMeta: parsed && parsed.ocrMeta });
   doc._extractMeta = norm;
   if (norm.otherCharges > 0) doc.otherCharges = norm.otherCharges;
   if (norm.paymentTerms && !doc.terms) doc.terms = norm.paymentTerms;
@@ -11589,6 +11813,13 @@ function renderDocUploadModal() {
   $('docUpSave').disabled = false;
   $('docUpEditor').disabled = false;
   if ($('docUpMakeInv')) $('docUpMakeInv').disabled = !canIssueLayout('A');
+  const aiBtn = $('docUpAiRead');
+  if (aiBtn) {
+    const canAi = !!(item.aiImages && item.aiImages.length && (typeof navigator === 'undefined' || navigator.onLine !== false) && (cloudReady() || assistLocalDev()));
+    aiBtn.hidden = !canAi;
+    aiBtn.disabled = false;
+    aiBtn.textContent = '✨ Re-read photo with AI';
+  }
   const doc = item.doc;
   $('docUp_layout').value = TEMPLATES[doc.layout] ? doc.layout : 'C';
   $('docUp_number').value = doc.number || '';
@@ -11731,8 +11962,148 @@ async function extractDocumentFromFile(f, onProgress) {
   else if (isXlsx) extracted = await readXlsxStructured(f);
   else if (isTxt) extracted = { text: await f.text(), tables: [], method: 'Text file' };
   else extracted = await readBillFile(f, onProgress);
-  const doc = parseUploadedDocument({ text: extracted.text, tables: extracted.tables || [], fileName: f.name, method: extracted.method || '' });
-  return { text: extracted.text || '', tables: extracted.tables || [], method: extracted.method || '', doc: doc };
+  const doc = parseUploadedDocument({ text: extracted.text, tables: extracted.tables || [], fileName: f.name, method: extracted.method || '', ocrMeta: extracted.ocrMeta || null });
+  return { text: extracted.text || '', tables: extracted.tables || [], method: extracted.method || '', doc: doc, aiImages: extracted.aiImages || [] };
+}
+
+async function applySeriesReplacementPatch(patch) {
+  if (!patch || !Array.isArray(patch.documents)) return;
+  const replaceSet = new Set((patch.replaceNumbers || []).map((n) => String(n || '').trim().toUpperCase()).filter(Boolean));
+  const rmCustNames = new Set((patch.removeCustomerNames || []).map((n) => acNorm(n)).filter(Boolean));
+  const mergeMap = patch.mergeGstinsTo && typeof patch.mergeGstinsTo === 'object' ? patch.mergeGstinsTo : {};
+  const oldQuotes = (DB.quotes || []).filter((q) => q && !q.deleted && replaceSet.has(String(q.number || '').trim().toUpperCase()));
+  const ask = 'Apply verified D:\\SSV DOC update batch?\n\n' +
+    '• Replaces ' + oldQuotes.length + ' existing invoice(s) in SER/041–050\n' +
+    '• Loads ' + patch.documents.length + ' verified document(s) (SER/041–SER/050 + Sunrise Rice Quotation)\n' +
+    '• Cleans test/duplicate customers and updates Arunachala Shiva, JAR, and Sri Vijaya Ganapathi work-order ledgers.\n\n' +
+    'Everything else on this device stays untouched, and an automatic backup file will download first.';
+  if (!confirm(ask)) return;
+
+  const stampName = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  exportBackup('ssv-PRE-SERIES-UPDATE-' + stampName + '.json');
+  const nowIso = new Date().toISOString();
+
+  // Remove stale docs cleanly with tombstones so cloud/merge never brings back the wrong 041–050
+  const removedIds = new Set();
+  DB.quotes = (DB.quotes || []).filter((q) => {
+    if (!q) return false;
+    const nUp = String(q.number || '').trim().toUpperCase();
+    const shouldDrop = (nUp && replaceSet.has(nUp)) ||
+      (patch.replaceSourceFiles && q.sourceFile && patch.replaceSourceFiles.includes(q.sourceFile));
+    if (shouldDrop) {
+      removedIds.add(q.id);
+      removeRec('quotes', q.id);
+      if (!DB.deletions.some((d) => d.store === 'documents' && d.id === q.id)) {
+        DB.deletions.push({ store: 'documents', id: q.id, at: nowIso });
+      }
+      return false;
+    }
+    return true;
+  });
+  if (removedIds.size) touchMeta('deletions');
+
+  // Re-map or remove junk/duplicate test customers
+  const custByGstin = new Map();
+  const custByName = new Map();
+  const upsertPatchCust = (pc) => {
+    const clean = typeof cleanPartyObject === 'function' ? cleanPartyObject(pc) : pc;
+    const g = String(clean.gstin || '').toUpperCase().trim();
+    const nm = acNorm(clean.name);
+    let c = (g && DB.customers.find((x) => !x.deleted && String(x.gstin || '').toUpperCase().trim() === g)) ||
+            (nm && DB.customers.find((x) => !x.deleted && acNorm(x.name) === nm));
+    if (c) {
+      ['address', 'pin', 'state', 'phone', 'email', 'gstin'].forEach((f) => {
+        if ((!c[f] || (f === 'pin' && String(clean.pin || '') && c.name === 'VSM RICE INDUSTRIES')) && clean[f]) c[f] = clean[f];
+      });
+      if (clean.address && (!c.address || clean.address.length > 0 && /QUOTATION|INVOICE NO|Shipping Address/i.test(c.address))) {
+        c.address = clean.address;
+      }
+      c.updatedAt = nowIso;
+    } else {
+      c = blankCustomer();
+      ['name', 'address', 'pin', 'state', 'phone', 'gstin', 'email'].forEach((f) => { c[f] = clean[f] || ''; });
+      c.aliases = Array.isArray(pc.aliases) ? pc.aliases.slice() : [];
+      c.imported = true;
+      c.importStatus = 'verified';
+      DB.customers.push(c);
+    }
+    if (c.gstin) custByGstin.set(String(c.gstin).toUpperCase().trim(), c);
+    if (c.name) custByName.set(acNorm(c.name), c);
+    return c;
+  };
+  (patch.customers || []).forEach(upsertPatchCust);
+
+  // Merge dummy/polluted customers and drop junk test cards
+  const repointMap = new Map();
+  DB.customers = (DB.customers || []).filter((c) => {
+    if (!c) return false;
+    const g = String(c.gstin || '').toUpperCase().trim();
+    const nNorm = acNorm(c.name);
+    if (rmCustNames.has(nNorm)) {
+      removeRec('customers', c.id);
+      if (!DB.deletions.some((d) => d.store === 'customers' && d.id === c.id)) {
+        DB.deletions.push({ store: 'customers', id: c.id, at: nowIso });
+      }
+      return false;
+    }
+    if (g && mergeMap[g]) {
+      const target = custByGstin.get(String(mergeMap[g]).toUpperCase().trim());
+      if (target && target.id !== c.id) {
+        repointMap.set(c.id, target.id);
+        removeRec('customers', c.id);
+        if (!DB.deletions.some((d) => d.store === 'customers' && d.id === c.id)) {
+          DB.deletions.push({ store: 'customers', id: c.id, at: nowIso });
+        }
+        return false;
+      }
+    }
+    return true;
+  });
+  if (repointMap.size) {
+    (DB.quotes || []).forEach((q) => {
+      if (q && repointMap.has(q.customerId)) q.customerId = repointMap.get(q.customerId);
+    });
+  }
+
+  // Insert verified documents
+  patch.documents.forEach((ad) => {
+    const g = String((ad.customer && ad.customer.gstin) || '').toUpperCase().trim();
+    const n = acNorm((ad.customer && ad.customer.name) || '');
+    const c = (g && custByGstin.get(g)) || (n && custByName.get(n)) || null;
+    const q = quoteFromArchive(ad, c ? c.id : '');
+    DB.quotes.push(q);
+  });
+
+  // Update / merge verified Work Order Party Ledgers
+  if (Array.isArray(patch.partyLedgers) && patch.partyLedgers.length) {
+    if (!DB.archiveMeta || typeof DB.archiveMeta !== 'object') DB.archiveMeta = { generatedAt: todayISO(), partyLedgers: [], auditFindings: [] };
+    const existing = Array.isArray(DB.archiveMeta.partyLedgers) ? DB.archiveMeta.partyLedgers.slice() : [];
+    patch.partyLedgers.forEach((nl) => {
+      const idx = existing.findIndex((x) => acNorm(x.party) === acNorm(nl.party) || (nl.matchPrefix && String(x.party || '').toUpperCase().startsWith(nl.matchPrefix)));
+      const cleanEntry = Object.assign({}, nl);
+      delete cleanEntry.matchPrefix;
+      if (idx >= 0) existing[idx] = cleanEntry;
+      else existing.push(cleanEntry);
+    });
+    DB.archiveMeta.partyLedgers = existing;
+    DB.archiveMeta.generatedAt = patch.generatedAt || todayISO();
+    touchMeta('archiveMeta');
+  }
+
+  normaliseDB();
+  reseedSeries();
+  if (Q && !Q.committed && numberTaken(Q.number, Q.id)) {
+    Q.number = nextNumber(Q.date, seriesKeyOf(Q));
+    if ($('q_number')) $('q_number').value = Q.number;
+  }
+  acInvalidate();
+  saveAll();
+  refreshPickers();
+  renderHistory();
+  renderCustomers();
+  renderHomeSummary();
+  showView('history');
+  toast('Loaded ' + patch.documents.length + ' verified documents (SER/041–SER/050 + Sunrise Quotation) and cleaned customers');
 }
 
 async function startDocUploadFiles(files) {
@@ -11744,6 +12115,10 @@ async function startDocUploadFiles(files) {
       try {
         const txt = await readBackupFile(f);
         const obj = JSON.parse(txt);
+        if (obj && obj._ssvPatch === 'replace_series_batch') {
+          await applySeriesReplacementPatch(obj);
+          continue;
+        }
         if (obj && (Array.isArray(obj.quotes) || Array.isArray(obj.documents) || Array.isArray(obj.customers))) {
           prepareMerge(txt);
           continue;
@@ -11776,6 +12151,8 @@ async function startDocUploadFiles(files) {
       });
       it.method = res.method;
       it.doc = res.doc;
+      it.aiImages = res.aiImages || [];
+      it.rawText = res.text || '';
       it.status = 'ready';
     } catch (e) {
       it.status = 'ready';
@@ -11817,6 +12194,33 @@ function bindDocUpload() {
     item.doc.lines.push(blankLine());
     renderDocUpLines(item.doc);
   });
+  if ($('docUpAiRead')) {
+    $('docUpAiRead').addEventListener('click', async () => {
+      const item = DOCQ[0];
+      if (!item || !item.doc || !item.aiImages || !item.aiImages.length) return;
+      const btn = $('docUpAiRead');
+      btn.disabled = true;
+      btn.textContent = 'Reading with AI…';
+      try {
+        const prompt = 'Extract every document field from this image cleanly into structured JSON without fabricating missing values: docType, docNumber, docDate, validUntil, projectTitle, customer details (never SSV Engineering), line items (exact description, hsn, qty, unit, rate), otherCharges, discountMode/Value, tax, terms, and bankDetails. List blurry/unreadable cells in uncertainFields.';
+        const ctx = [
+          'MODE: STRUCTURED_DOCUMENT_EXTRACTION',
+          'FILE: ' + item.name,
+          item.rawText ? 'OCR TEXT REFERENCE:\n' + String(item.rawText).slice(0, 5000) : ''
+        ].filter(Boolean).join('\n\n');
+        const res = await callAssistApi([{ role: 'user', content: prompt }], ctx, item.aiImages);
+        const r = res && res.result;
+        if (!r || typeof r !== 'object') throw new Error('No structured extraction returned');
+        docUpApplyAiResult(item, r, res.provider, res.fallbackFrom);
+        if (DOCQ[0] === item) renderDocUploadModal();
+        toast('Updated via ' + (res.provider === 'gemini' ? 'Gemini Vision AI' : 'Cloudflare Workers AI fallback'));
+      } catch (e) {
+        toast((e && e.message) || 'AI read failed — check connection', true);
+      } finally {
+        if ($('docUpAiRead')) { $('docUpAiRead').disabled = false; $('docUpAiRead').textContent = '✨ Re-read photo with AI'; }
+      }
+    });
+  }
   dlg.addEventListener('input', (e) => {
     const item = DOCQ[0]; if (!item || !item.doc) return;
     if (e.target.classList) e.target.classList.remove('is-uncertain');
@@ -12728,10 +13132,21 @@ function renderQuoteRevisions() {
       badge.hidden = true;
     }
   }
+  const saved = !!(Q.committed && DB.quotes.some((x) => x.id === Q.id && x.committed));
+  const lifeBar = $('quoteLifeBar');
+  if (lifeBar) {
+    lifeBar.hidden = !isQuote;
+    if (isQuote) {
+      const st = Q.status || 'draft';
+      if ($('btnQuoteAccept')) $('btnQuoteAccept').classList.toggle('is-on', st === 'accepted' || st === 'partially_invoiced' || st === 'invoiced');
+      if ($('btnQuoteRevise')) $('btnQuoteRevise').classList.toggle('is-on', st === 'revised');
+      if ($('btnQuoteReject')) $('btnQuoteReject').classList.toggle('is-on', st === 'rejected');
+      if ($('btnQuoteConvertTop')) $('btnQuoteConvertTop').hidden = !saved;
+    }
+  }
   if (!bar) return;
   bar.hidden = !isQuote;
   if (!isQuote) return;
-  const saved = !!(Q.committed && DB.quotes.some((x) => x.id === Q.id && x.committed));
   const convInfo = billedQtyMapForQuote(Q);
   if (sum) {
     const parts = [];
@@ -12761,6 +13176,7 @@ function updateEditorExtras() {
   }
   const key = template(Q).key;
   mk.hidden = !(saved && (key === 'quotation' || key === 'proforma_invoice' || key === 'delivery_challan'));
+  if ($('btnQuoteConvertTop')) $('btnQuoteConvertTop').hidden = !(saved && (key === 'quotation' || key === 'proforma_invoice'));
   renderQuickItems();
   py.hidden = !(saved && key === 'invoice');
   const cn = $('btnCreditNote');
@@ -13767,7 +14183,7 @@ function buildSheetDocxXml(sheet, mediaMap) {
   }
 
   // Helper to convert any .d-items / .d-citems / .d-c2items / .d-hsn table using exact fixed mm columns summing to 10546 dxa
-  const pushDocTable = (tbl, colsDxa, opts) => {
+  const buildTableRows = (tbl, colsDxa, opts, mapColFn) => {
     opts = opts || {};
     const nCols = colsDxa.length;
     const sumCols = (from, span) => {
@@ -13775,14 +14191,16 @@ function buildSheetDocxXml(sheet, mediaMap) {
       for (let k = from; k < from + span && k < nCols; k++) sum += colsDxa[k];
       return sum;
     };
+    const mapCell = mapColFn || ((from, span) => ({ gridSpan: span, w: sumCols(from, span) }));
     const rowsXml = [];
     const thead = tbl.querySelector('thead');
     const tbodies = [...tbl.querySelectorAll('tbody')];
     const parseSectionRows = (trs, isHead, isFinalTbody) => {
-      // Track active vMerge rowspan counts per column across trs
+      // Track active vMerge rowspan counts per original column across trs
       const spanLeft = new Array(nCols).fill(0);
       const spanW = new Array(nCols).fill(0);
-      const spanG = new Array(nCols).fill(1);
+      const spanMappedG = new Array(nCols).fill(1);
+      const spanOrigG = new Array(nCols).fill(1);
       trs.forEach((tr, ri) => {
         const isSection = tr.classList.contains('d-section');
         const isC2Sum = tr.classList.contains('d-c2sum');
@@ -13793,24 +14211,27 @@ function buildSheetDocxXml(sheet, mediaMap) {
         const cells = [];
         while (col < nCols) {
           if (spanLeft[col] > 0) {
-            cells.push(wCell(wP(''), { w: spanW[col], gridSpan: spanG[col], vMerge: 'cont', borders: borderHair, mar: marStd, vAlign: 'center' }));
+            cells.push(wCell(wP(''), { w: spanW[col], gridSpan: spanMappedG[col], vMerge: 'cont', borders: borderHair, mar: marStd, vAlign: 'center' }));
             spanLeft[col]--;
-            col += spanG[col];
+            col += spanOrigG[col];
             continue;
           }
           const td = tds[tdIdx++];
           if (!td) {
-            cells.push(wCell(wP(''), { w: colsDxa[col], borders: borderHair, mar: marStd }));
+            const mp = mapCell(col, 1);
+            cells.push(wCell(wP(''), { w: mp.w, gridSpan: mp.gridSpan, borders: borderHair, mar: marStd }));
             col++;
             continue;
           }
           const gSpan = Math.max(1, parseInt(td.getAttribute('colspan') || '1', 10));
           const rSpan = Math.max(1, parseInt(td.getAttribute('rowspan') || '1', 10));
-          const wDxa = sumCols(col, gSpan);
+          const mapped = mapCell(col, gSpan);
+          const wDxa = mapped.w;
           if (rSpan > 1) {
             spanLeft[col] = rSpan - 1;
             spanW[col] = wDxa;
-            spanG[col] = gSpan;
+            spanMappedG[col] = mapped.gridSpan;
+            spanOrigG[col] = gSpan;
           }
           const paras = [];
           const netEl = td.classList.contains('d-net') ? td.querySelector('.wrap') : null;
@@ -13866,7 +14287,7 @@ function buildSheetDocxXml(sheet, mediaMap) {
           const cellMar = netEl ? marZero : (col === 0 && !isSection && gSpan === 1 ? { top: 68, bottom: 68, left: 42, right: 42 } : marStd);
           cells.push(wCell(paras.join(''), {
             w: wDxa,
-            gridSpan: gSpan,
+            gridSpan: mapped.gridSpan,
             vMerge: rSpan > 1 ? 'restart' : '',
             borders: borderHair,
             shd: shd,
@@ -13883,7 +14304,10 @@ function buildSheetDocxXml(sheet, mediaMap) {
     };
     if (thead) parseSectionRows([...thead.querySelectorAll('tr')], true, false);
     tbodies.forEach((tb, bi) => parseSectionRows([...tb.querySelectorAll(':scope > tr')], false, bi === tbodies.length - 1));
-    body.push(wTbl(colsDxa, rowsXml.join(''), { borderSz: borderHair }));
+    return rowsXml;
+  };
+  const pushDocTable = (tbl, colsDxa, opts) => {
+    body.push(wTbl(colsDxa, buildTableRows(tbl, colsDxa, opts).join(''), { borderSz: borderHair }));
   };
 
   // Walk direct top-level document blocks inside #sheet
@@ -13893,10 +14317,53 @@ function buildSheetDocxXml(sheet, mediaMap) {
       { align: 'center', before: 95, after: 115, line: 240, keepNext: true }));
   }
 
-  // 2a. Grid Billing / Shipping / Meta / FROM / Contact (.d-grid)
+  const colWidthMm = (colEl, noHsn) => {
+    const c = colEl.classList;
+    if (c.contains('w-sl')) return 12.5;
+    if (c.contains('w-hsn')) return 20;
+    if (c.contains('w-qty')) return 24;
+    if (c.contains('w-price')) return 24;
+    if (c.contains('w-disc')) return 14;
+    if (c.contains('w-amt')) return noHsn ? 30 : 28;
+    if (c.contains('w-csl')) return 10;
+    if (c.contains('w-chsn')) return 24;
+    if (c.contains('w-cqty')) return 24;
+    if (c.contains('w-crate')) return 26;
+    if (c.contains('w-camt')) return 28;
+    const sw = String(colEl.style && colEl.style.width || '').match(/^([\d.]+)mm$/);
+    return sw ? parseFloat(sw[1]) : 0;
+  };
+  const buildItemColWidths = (tbl) => {
+    const noHsn = tbl.classList.contains('no-hsn');
+    const colEls = [...tbl.querySelectorAll('colgroup col')];
+    const cols = colEls.map((el) => {
+      const w = colWidthMm(el, noHsn);
+      return w > 0 ? mmToDxa(w) : 0;
+    });
+    const flexIdx = cols.indexOf(0);
+    if (flexIdx >= 0) cols[flexIdx] = DOCX_BODY_W - cols.reduce((a, b) => a + b, 0);
+    else if (cols.length) cols[cols.length - 1] += DOCX_BODY_W - cols.reduce((a, b) => a + b, 0);
+    return cols;
+  };
+  const itemTables = [...sheet.querySelectorAll(':scope > table.d-items')];
+  const hasSign = !!sheet.querySelector('.d-sign .d-sign-box');
   const gridEl = sheet.querySelector(':scope > .d-grid');
+  const firstMainTbl = (gridEl && itemTables.length && !itemTables[0].classList.contains('d-hsn')) ? itemTables[0] : null;
+
+  // 2a. Grid Billing / Shipping / Meta / FROM / Contact (.d-grid) — seamlessly unified with first .d-items table in Word!
   if (gridEl) {
     const gCols = [mmToDxa(5), mmToDxa(62), mmToDxa(62), DOCX_BODY_W - mmToDxa(5) - mmToDxa(62) * 2]; // 283+3515+3515+3233 = 10546
+    const boundsOf = (arr) => { const b = [0]; let a = 0; arr.forEach((x) => { a += x; b.push(a); }); b[b.length - 1] = DOCX_BODY_W; return b; };
+    const firstCols = firstMainTbl ? buildItemColWidths(firstMainTbl) : null;
+    const bGrid = boundsOf(gCols);
+    const bItem = firstCols ? boundsOf(firstCols) : null;
+    const uBounds = firstCols ? [...new Set([...bGrid, ...bItem])].sort((a, b) => a - b) : bGrid;
+    const uCols = uBounds.slice(1).map((x, i) => x - uBounds[i]);
+    const mapRange = (bounds, c0, sp) => {
+      const x0 = bounds[c0], x1 = bounds[Math.min(bounds.length - 1, c0 + sp)];
+      return { w: x1 - x0, gridSpan: Math.max(1, uBounds.indexOf(x1) - uBounds.indexOf(x0)) };
+    };
+    const mg = (c0, sp) => mapRange(bGrid, c0, sp);
     const trs = [...gridEl.querySelectorAll(':scope > tbody > tr')];
     const gRows = [];
     if (trs[0]) {
@@ -13923,6 +14390,7 @@ function buildSheetDocxXml(sheet, mediaMap) {
       };
       const metaTrs = tds[3] ? [...tds[3].querySelectorAll('.d-meta tr')] : [];
       const metaRowsData = metaTrs.length ? metaTrs : [null];
+      const m0 = mg(0, 1), m1 = mg(1, 1), m2 = mg(2, 1), m3 = mg(3, 1);
       metaRowsData.forEach((mtr, i) => {
         const mTd = mtr ? mtr.querySelector('td') : null;
         let mXml = wP('');
@@ -13937,10 +14405,10 @@ function buildSheetDocxXml(sheet, mediaMap) {
           }
         }
         gRows.push(wRow(
-          wCell(wP(''), { w: gCols[0], vMerge: i === 0 ? 'restart' : 'cont', borders: borderHair, mar: marStd }) +
-          wCell(i === 0 ? renderParty(tds[1]) : wP(''), { w: gCols[1], vMerge: i === 0 ? 'restart' : 'cont', borders: borderHair, mar: marStd }) +
-          wCell(i === 0 ? renderParty(tds[2]) : wP(''), { w: gCols[2], vMerge: i === 0 ? 'restart' : 'cont', borders: borderHair, mar: marStd }) +
-          wCell(mXml, { w: gCols[3], borders: borderHair, mar: marStd, vAlign: 'center' }),
+          wCell(wP(''), { w: m0.w, gridSpan: m0.gridSpan, vMerge: i === 0 ? 'restart' : 'cont', borders: borderHair, mar: marStd }) +
+          wCell(i === 0 ? renderParty(tds[1]) : wP(''), { w: m1.w, gridSpan: m1.gridSpan, vMerge: i === 0 ? 'restart' : 'cont', borders: borderHair, mar: marStd }) +
+          wCell(i === 0 ? renderParty(tds[2]) : wP(''), { w: m2.w, gridSpan: m2.gridSpan, vMerge: i === 0 ? 'restart' : 'cont', borders: borderHair, mar: marStd }) +
+          wCell(mXml, { w: m3.w, gridSpan: m3.gridSpan, borders: borderHair, mar: marStd, vAlign: 'center' }),
           { cantSplit: true }));
       });
     }
@@ -13955,14 +14423,25 @@ function buildSheetDocxXml(sheet, mediaMap) {
       const cParas = cEl
         ? extractNodeLines(cEl).split('\n').map((ln) => wP(wRun(ln, { pt: fsPt * 0.9 }), { before: 12, line: 270 }))
         : [wP('')];
+      const f0 = mg(0, 1), f1 = mg(1, 1), f2 = mg(2, 2);
       gRows.push(wRow(
-        wCell(wP(''), { w: gCols[0], borders: borderHair, mar: marStd }) +
-        wCell(fParas.join(''), { w: gCols[1], borders: borderHair, mar: marStd }) +
-        wCell(cParas.join(''), { w: gCols[2] + gCols[3], gridSpan: 2, borders: borderHair, mar: marStd }),
+        wCell(wP(''), { w: f0.w, gridSpan: f0.gridSpan, borders: borderHair, mar: marStd }) +
+        wCell(fParas.join(''), { w: f1.w, gridSpan: f1.gridSpan, borders: borderHair, mar: marStd }) +
+        wCell(cParas.join(''), { w: f2.w, gridSpan: f2.gridSpan, borders: borderHair, mar: marStd }),
         { cantSplit: true }));
     }
-    body.push(wTbl(gCols, gRows.join(''), { borderSz: borderHair }));
-    body.push(wP('', { line: 20, lineRule: 'exact', tiny: true }));
+    if (firstMainTbl) {
+      const isC = firstMainTbl.classList.contains('d-citems') || firstMainTbl.classList.contains('d-rates');
+      const firstItemRows = buildTableRows(firstMainTbl, firstCols, {
+        isC: isC,
+        keepLast: hasSign && itemTables.length === 1,
+        inUnifiedGrid: true
+      }, (c0, sp) => mapRange(bItem, c0, sp));
+      body.push(wTbl(uCols, gRows.concat(firstItemRows).join(''), { borderSz: borderHair }));
+    } else {
+      body.push(wTbl(gCols, gRows.join(''), { borderSz: borderHair }));
+      body.push(wP('', { line: 20, lineRule: 'exact', tiny: true }));
+    }
   }
 
   // 2b. Letterhead TO / Meta (.d-cletter) + Project Title (.d-cproject)
@@ -13999,27 +14478,10 @@ function buildSheetDocxXml(sheet, mediaMap) {
     body.push(wP('', { before: 110, line: 20, lineRule: 'exact', tiny: true }));
   }
 
-  // 3. Data Tables (Item table, Totals tail table, C/C2 table, HSN summary table, Rate list table)
-  const itemTables = [...sheet.querySelectorAll(':scope > table.d-items')];
-  const colWidthMm = (colEl, noHsn) => {
-    const c = colEl.classList;
-    if (c.contains('w-sl')) return 12.5;
-    if (c.contains('w-hsn')) return 20;
-    if (c.contains('w-qty')) return 24;
-    if (c.contains('w-price')) return 24;
-    if (c.contains('w-disc')) return 14;
-    if (c.contains('w-amt')) return noHsn ? 30 : 28;
-    if (c.contains('w-csl')) return 10;
-    if (c.contains('w-chsn')) return 24;
-    if (c.contains('w-cqty')) return 24;
-    if (c.contains('w-crate')) return 26;
-    if (c.contains('w-camt')) return 28;
-    const sw = String(colEl.style && colEl.style.width || '').match(/^([\d.]+)mm$/);
-    return sw ? parseFloat(sw[1]) : 0;
-  };
-  const hasSign = !!sheet.querySelector('.d-sign .d-sign-box');
+  // 3. Data Tables (Item table if not already merged into .d-grid, HSN summary table, C/C2/Rate table)
   itemTables.forEach((tbl, idx) => {
-    if (idx > 0) body.push(wP('', { line: 20, lineRule: 'exact', tiny: true }));
+    if (firstMainTbl && idx === 0) return;
+    if (idx > 0 && !tbl.classList.contains('d-hsn')) body.push(wP('', { line: 20, lineRule: 'exact', tiny: true }));
     if (tbl.classList.contains('d-hsn')) {
       const ths = tbl.querySelectorAll('thead th').length || 4;
       const wEach = Math.floor(DOCX_BODY_W / ths);
@@ -14028,15 +14490,7 @@ function buildSheetDocxXml(sheet, mediaMap) {
       pushDocTable(tbl, hCols, { isHsn: true, keepLast: hasSign && idx === itemTables.length - 1 });
     } else {
       const isC = tbl.classList.contains('d-citems') || tbl.classList.contains('d-rates');
-      const noHsn = tbl.classList.contains('no-hsn');
-      const colEls = [...tbl.querySelectorAll('colgroup col')];
-      const cols = colEls.map((el) => {
-        const w = colWidthMm(el, noHsn);
-        return w > 0 ? mmToDxa(w) : 0;
-      });
-      const flexIdx = cols.indexOf(0);
-      if (flexIdx >= 0) cols[flexIdx] = DOCX_BODY_W - cols.reduce((a, b) => a + b, 0);
-      else if (cols.length) cols[cols.length - 1] += DOCX_BODY_W - cols.reduce((a, b) => a + b, 0);
+      const cols = buildItemColWidths(tbl);
       pushDocTable(tbl, cols, { isC: isC, keepLast: hasSign && idx === itemTables.length - 1 });
     }
   });
@@ -14897,8 +15351,8 @@ const ASSIST_WORDS = [
 ];
 
 /** Where the assistant lives: this site itself, or the website when running as the PC or phone app. */
-/* `wrangler dev` on this PC (port 8787): the assistant is on the same address and needs no sign-in */
-const assistLocalDev = () => typeof location !== 'undefined' && /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && location.port === '8787';
+/* `wrangler dev` (8787) / `wrangler pages dev` (8788) on this PC: the assistant is on the same address and needs no sign-in */
+const assistLocalDev = () => typeof location !== 'undefined' && /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && (location.port === '8787' || location.port === '8788');
 function assistUrl() {
   if (assistLocalDev()) return '/api/assist';
   const here = typeof location !== 'undefined' && /^https?:$/.test(location.protocol) && !/^(localhost|127\.|tauri\.localhost)/.test(location.hostname);
@@ -14944,7 +15398,7 @@ function clearAssistAttachment() {
 
 function attachAssistFile(file) {
   if (!file) return;
-  const att = { name: file.name, status: 'reading', step: 'Reading file', p: 0.1, text: '', doc: null, method: '', error: '' };
+  const att = { name: file.name, status: 'reading', step: 'Reading file', p: 0.1, text: '', doc: null, method: '', error: '', aiImages: [] };
   ASSIST.attached = att;
   renderAssistAttachBar();
   const p = extractDocumentFromFile(file, (step, pct) => {
@@ -14953,7 +15407,7 @@ function attachAssistFile(file) {
     renderAssistAttachBar();
   }).then((res) => {
     if (ASSIST.attached !== att) return att;
-    att.status = 'ready'; att.method = res.method; att.text = res.text; att.doc = res.doc;
+    att.status = 'ready'; att.method = res.method; att.text = res.text; att.doc = res.doc; att.aiImages = res.aiImages || [];
     renderAssistAttachBar();
     return att;
   }, (err) => {
@@ -15335,11 +15789,19 @@ function assistApply(r) {
     if (lines.some((l) => !l.productId)) Q._learnNewProducts = true;
   }
   if (!Q.lines.length) Q.lines.push(blankLine());
+  if (String(r.docNumber || '').trim() && (r.action === 'new' || r.customNumber)) {
+    Q.number = String(r.docNumber).trim();
+    Q.customNumber = true;
+  }
+  const isoDate = r.docDate ? normalizeDateString(r.docDate) : '';
+  if (isoDate) Q.date = isoDate;
   if (String(r.projectTitle || '').trim()) Q.projectTitle = String(r.projectTitle).trim();
   if (String(r.reference || '').trim()) Q.reference = String(r.reference).trim();
   if (String(r.notes || '').trim()) Q.notes = String(r.notes).trim();
   if (String(r.terms || '').trim()) Q.terms = String(r.terms).trim();
-  if (String(r.validUntil || '').trim()) Q.validUntil = String(r.validUntil).trim();
+  const validIso = r.validUntil ? normalizeDateString(r.validUntil) : '';
+  if (validIso) Q.validUntil = validIso;
+  else if (String(r.validUntil || '').trim()) Q.validUntil = String(r.validUntil).trim();
   if (r.otherCharges != null && num(r.otherCharges) > 0) Q.otherCharges = num(r.otherCharges);
   if (r.discountMode && ['none', 'pct', 'amount'].includes(r.discountMode)) {
     Q.discountMode = r.discountMode;
@@ -15389,13 +15851,97 @@ function assistSay(role, text, extra, actionsHtml) {
   log.scrollTop = log.scrollHeight;
 }
 
+async function callAssistApi(messages, context, images) {
+  const tok = cloudReady() ? await cloudToken() : '';
+  const payload = { messages: messages, context: context };
+  if (Array.isArray(images) && images.length) payload.images = images;
+  const res = await fetch(assistUrl(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok },
+    body: JSON.stringify(payload)
+  });
+  let b = null;
+  try { b = await res.json(); } catch (e) {}
+  if (!res.ok || !b || !b.result) {
+    throw new Error((b && b.error) || ('HTTP ' + res.status));
+  }
+  return b;
+}
+
+function docUpApplyAiResult(item, r, provider, fallbackFrom) {
+  const doc = item.doc || newQuote('C');
+  if (r.docType && ASSIST_LAYOUT[r.docType] && r.docType !== 'credit_note') {
+    doc.layout = ASSIST_LAYOUT[r.docType];
+    if (TEMPLATES[doc.layout]) doc.docType = TEMPLATES[doc.layout].title;
+  }
+  if (String(r.docNumber || '').trim()) { doc.number = String(r.docNumber).trim(); doc.customNumber = true; }
+  const isoDate = r.docDate ? normalizeDateString(r.docDate) : '';
+  if (isoDate) doc.date = isoDate;
+  const validIso = r.validUntil ? normalizeDateString(r.validUntil) : '';
+  if (validIso) doc.validUntil = validIso;
+  if (String(r.projectTitle || '').trim()) doc.projectTitle = String(r.projectTitle).trim();
+  if (String(r.terms || '').trim()) doc.terms = String(r.terms).trim();
+  if (String(r.notes || '').trim()) doc.notes = String(r.notes).trim();
+  if (r.otherCharges != null && num(r.otherCharges) > 0) doc.otherCharges = num(r.otherCharges);
+  if (r.discountMode && ['none', 'pct', 'amount'].includes(r.discountMode)) {
+    doc.discountMode = r.discountMode;
+    if (r.discountValue != null) doc.discountValue = num(r.discountValue);
+  }
+  if (r.tax && TAX_STD[r.tax]) { doc.tax1 = Object.assign({}, TAX_STD[r.tax][0]); doc.tax2 = Object.assign({}, TAX_STD[r.tax][1]); }
+  else if (r.tax === 'none') { doc.tax1 = Object.assign({}, doc.tax1, { on: false }); doc.tax2 = Object.assign({}, doc.tax2, { on: false }); }
+
+  const rawCust = Object.assign({}, doc.customer || blankParty(), {
+    name: String(r.customerName || (doc.customer && doc.customer.name) || '').trim(),
+    address: String(r.customerAddress || (doc.customer && doc.customer.address) || '').trim(),
+    gstin: String(r.customerGstin || (doc.customer && doc.customer.gstin) || '').trim(),
+    phone: String(r.customerPhone || (doc.customer && doc.customer.phone) || '').trim(),
+    pin: String(r.customerPin || (doc.customer && doc.customer.pin) || '').trim(),
+    state: String(r.customerState || (doc.customer && doc.customer.state) || '').trim(),
+    email: String(r.customerEmail || (doc.customer && doc.customer.email) || '').trim()
+  });
+  doc.customer = cleanPartyObject(rawCust);
+
+  const aiLines = Array.isArray(r.lines)
+    ? r.lines.filter((l) => l && String(l.description || '').trim() && !isChargeOrTaxDescription(l.description))
+    : [];
+  if (aiLines.length) {
+    doc.lines = aiLines.map((l) => {
+      const ln = blankLine();
+      ln.description = String(l.description || '').trim();
+      if (String(l.hsn || '').trim()) ln.hsn = String(l.hsn).trim();
+      ln.qty = l.qty != null && num(l.qty) > 0 ? num(l.qty) : 1;
+      if (l.qty == null || !(num(l.qty) > 0)) ln._qtyMissing = true;
+      if (String(l.unit || '').trim()) ln.unit = String(l.unit).trim();
+      if (l.rate != null && num(l.rate) > 0) ln.unitPrice = num(l.rate);
+      else ln._rateMissing = true;
+      if (l.discountPct != null && num(l.discountPct) > 0) ln.discountPct = num(l.discountPct);
+      return ln;
+    });
+  }
+  const conf = ['high', 'medium', 'low'].includes(r.confidence) ? r.confidence : 'high';
+  const score = conf === 'high' ? 92 : (conf === 'medium' ? 74 : 52);
+  const unc = Array.isArray(r.uncertainFields)
+    ? r.uncertainFields.filter(Boolean).map((u) => ({ field: 'ai', label: String(u), reason: 'Verify value against photo' }))
+    : [];
+  doc._extractMeta = Object.assign({}, doc._extractMeta || {}, {
+    confidence: conf,
+    score: score,
+    uncertainFields: unc
+  });
+  item.method = (provider === 'gemini' ? 'Gemini Vision AI' : 'Cloudflare Workers AI') +
+    (fallbackFrom ? ' (fallback from ' + fallbackFrom + ')' : '');
+  item.doc = doc;
+}
+
 async function assistSend(text) {
   text = String(text || '').trim();
   if (ASSIST.busy) return;
   if (ASSIST.readPromise) { try { await ASSIST.readPromise; } catch (e) {} }
-  const hasAtt = ASSIST.attached && ASSIST.attached.status === 'ready';
+  const att = ASSIST.attached && ASSIST.attached.status === 'ready' ? ASSIST.attached : null;
+  const hasAtt = !!att;
+  const hasAttImages = !!(att && Array.isArray(att.aiImages) && att.aiImages.length);
   if (!text && !hasAtt) return;
-  const userLabel = (hasAtt ? '[Attached: ' + ASSIST.attached.name + ']\n' : '') + (text || 'Convert this document.');
+  const userLabel = (hasAtt ? '[Attached: ' + att.name + ']\n' : '') + (text || 'Convert this document.');
   assistSay('user', userLabel);
   const local = assistParse(text);
   const online = typeof navigator === 'undefined' || navigator.onLine !== false;
@@ -15403,7 +15949,7 @@ async function assistSend(text) {
   const plainLines = local && !local.fromAttachment && local.lines.length && local.lines.every((l) => !l.loose && (l.rate > 0 || l.productId));
   const plainEdit = local && local.action === 'update' && (local.convertOpen || local.targetTotal > 0 || local.rateAdjusted || local.customerAddress || local.customerName || local.customerId || plainLines);
   const hasFreeformEdit = /\b(?:change|edit|modify|update|remove|delete|double|halve|discount|gst|igst|cgst|note|spec|only|except|combine|merge|split|translate)\b/i.test(text);
-  const plainAttach = local && local.fromAttachment && (!text || (/^\s*(?:please\s+)?(?:convert|make|create|prepare|turn)\b/i.test(text) && !hasFreeformEdit));
+  const plainAttach = local && local.fromAttachment && !hasAttImages && (!text || (/^\s*(?:please\s+)?(?:convert|make|create|prepare|turn)\b/i.test(text) && !hasFreeformEdit));
   const plain = plainLines || plainEdit || plainAttach;
   if (plain || !online || !(cloudReady() || assistLocalDev())) {
     if (!local) {
@@ -15417,16 +15963,12 @@ async function assistSend(text) {
     return;
   }
   ASSIST.busy = true;
-  const wait = document.createElement('div'); wait.className = 'as-msg as-assistant as-wait'; wait.textContent = 'Thinking…';
+  const wait = document.createElement('div'); wait.className = 'as-msg as-assistant as-wait'; wait.textContent = hasAttImages ? 'Reading photo with AI…' : 'Thinking…';
   $('assistLog').appendChild(wait); $('assistLog').scrollTop = $('assistLog').scrollHeight;
   const history = ASSIST.msgs.slice(-10).map((m) => ({ role: m.role, content: m.text }));
   const ctx = assistContext(text);
-  (cloudReady() ? cloudToken() : Promise.resolve('')).then((tok) => fetch(assistUrl(), {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok },
-    body: JSON.stringify({ messages: history, context: ctx })
-  })).then((res) => res.json().then((b) => ({ ok: res.ok, b: b }))).then(({ ok, b }) => {
+  callAssistApi(history, ctx, hasAttImages ? att.aiImages : null).then((b) => {
     wait.remove();
-    if (!ok || !b.result) throw new Error((b && b.error) || 'no answer');
     const r = b.result;
     const done = assistApply(r);
     if (hasAtt && (r.action === 'new' || r.action === 'update')) clearAssistAttachment();
@@ -15449,7 +15991,7 @@ function openAssist(on) {
   p.hidden = !on;
   ['assistOpen', 'assistFab'].forEach((id) => { const b = $(id); if (b) b.setAttribute('aria-expanded', String(!!on)); });
   if (on) {
-    $('assistMode').textContent = cloudReady() || assistLocalDev() ? 'AI · free daily allowance · files supported' : 'typed commands · attach file · sign in for AI';
+    $('assistMode').textContent = cloudReady() || assistLocalDev() ? 'AI (Gemini + Workers AI) · photos & files supported' : 'typed commands · attach file · sign in for AI';
     if (!ASSIST.msgs.length) assistSay('assistant', 'Tell me what to make — or attach an image, PDF, Word (.docx), or Excel (.xlsx) file to convert and edit. I fill the editor; you check and Save.');
     setTimeout(() => $('assistInput').focus(), 30);
   }

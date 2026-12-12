@@ -8,8 +8,10 @@ const edge = spawn('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let ws, id = 0; const P = new Map(); const errors = [];
 const send = (m, p = {}) => new Promise((r) => { const i = ++id; P.set(i, r); ws.send(JSON.stringify({ id: i, method: m, params: p })); });
-const js = async (e) => { const r = await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true });
-  if (r.result?.exceptionDetails) throw new Error(e.slice(0, 80) + ' -> ' + r.result.exceptionDetails.exception?.description); return r.result?.result?.value; };
+const js = async (e) => {
+  const r = await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true });
+  if (r.result?.exceptionDetails) throw new Error(e.slice(0, 80) + ' -> ' + r.result.exceptionDetails.exception?.description); return r.result?.result?.value;
+};
 let pass = 0, fail = 0; const ok = (n, c, x = '') => { if (c) { pass++; console.log('PASS', n, x); } else { fail++; console.log('FAIL', n, x); } };
 const type = (sel, v) => js(`(()=>{const i=${sel};i.focus();i.value=${JSON.stringify(v)};i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));})()`);
 const click = (sel) => js(`(()=>{const b=${sel};if(!b)throw new Error('no element: ${sel.replace(/'/g, '')}');b.click();})()`);
@@ -21,18 +23,20 @@ const waitFile = async (re, ms = 20000) => {
       try {
         const p = path.join(dl, f), s1 = fs.statSync(p).size;
         if (s1 > 0) { await sleep(150); if (fs.statSync(p).size === s1) return f; }
-      } catch {}
+      } catch { }
     }
     await sleep(200);
   }
   return null;
 };
 try {
-  for (let i = 0; i < 200 && !ws; i++) { try { const l = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); const p = l.find((t) => t.type === 'page'); if (p) ws = new WebSocket(p.webSocketDebuggerUrl); } catch {} await sleep(200); }
+  for (let i = 0; i < 200 && !ws; i++) { try { const l = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); const p = l.find((t) => t.type === 'page'); if (p) ws = new WebSocket(p.webSocketDebuggerUrl); } catch { } await sleep(200); }
   if (ws.readyState !== 1) await new Promise((r) => ws.addEventListener('open', r));
-  ws.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (m.id && P.has(m.id)) { P.get(m.id)(m); P.delete(m.id); }
+  ws.addEventListener('message', (e) => {
+    const m = JSON.parse(e.data); if (m.id && P.has(m.id)) { P.get(m.id)(m); P.delete(m.id); }
     if (m.method === 'Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog', { accept: true });
-    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails?.exception?.description || m.params.exceptionDetails?.text); });
+    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails?.exception?.description || m.params.exceptionDetails?.text);
+  });
   await send('Page.enable'); await send('Runtime.enable');
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dl });
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -96,7 +100,7 @@ try {
         if (!lm) continue;
         const st = m.index + m[0].length, len = parseInt(lm[1], 10);
         const chunk = buf.subarray(st, st + len);
-        try { out.push(zlib.inflateSync(chunk).toString('latin1')); } catch {}
+        try { out.push(zlib.inflateSync(chunk).toString('latin1')); } catch { }
         re.lastIndex = st + len;
       }
       return out;
@@ -169,9 +173,9 @@ try {
     const gridSums = [...xml.matchAll(/<w:tblGrid>(.*?)<\/w:tblGrid>/g)]
       .map((m) => [...m[1].matchAll(/w:w="(\d+)"/g)].reduce((s, x) => s + Number(x[1]), 0));
     const domTablesA = await js(`document.querySelectorAll('#sheet table.d-items:not(.d-hsn)').length`);
-    ok('Grid Invoice puts items + NET TOTAL + GST in ONE unified table & fits inside 10546 dxa',
-      domTablesA === 1 && gridSums.length === 5 && gridSums.every((w) => w <= 10546) &&
-      xml.includes('Billing Address:') && xml.includes('Shipping Address:') &&
+    ok('Grid Invoice puts Billing/FROM + items + NET TOTAL + GST in ONE unified table & fits inside 10546 dxa',
+      domTablesA === 1 && gridSums.length === 4 && gridSums.every((w) => w <= 10546) &&
+      xml.includes('Billing Address:') && xml.includes('Shipping Address:') && xml.includes('FROM:') &&
       !xml.includes('@gmail.comGSTIN:'),
       'domTables=' + domTablesA + ' grids=' + JSON.stringify(gridSums));
     const mediaCnt = [...entries.keys()].filter((k) => /^word\/media\//.test(k)).length;
@@ -374,10 +378,12 @@ try {
   const noHsnDiscDoc = await waitFile(/\.docx$/);
   const noHsnDiscXml = noHsnDiscDoc ? readZipEntries(fs.readFileSync(path.join(dl, noHsnDiscDoc))).get('word/document.xml')?.toString('utf8') || '' : '';
   const noHsnDiscGrids = [...noHsnDiscXml.matchAll(/<w:tblGrid>(.*?)<\/w:tblGrid>/g)].map((m) => [...m[1].matchAll(/w:w="(\d+)"/g)].map((x) => Number(x[1])));
-  const itemGridDisc = noHsnDiscGrids.find((g) => g.length === 6);
-  ok('Grid invoice with Disc ON & NO HSN exports valid 6-col Word table without Disc/HSN column mixup',
-    !!itemGridDisc && itemGridDisc.reduce((a, b) => a + b, 0) === 10546 && noHsnDiscXml.includes('Disc.') && !noHsnDiscXml.includes('HSN/SAC'),
-    JSON.stringify({ itemGridDisc, sum: itemGridDisc?.reduce((a, b) => a + b, 0) }));
+  const slRow = [...noHsnDiscXml.matchAll(/<w:tr\b[\s\S]*?<\/w:tr>/g)].map((m) => m[0]).find((r) => r.includes('Sl.No.'));
+  const slCells = slRow ? [...slRow.matchAll(/<w:tcW\s+w:w="(\d+)"/g)].map((x) => Number(x[1])) : [];
+  const mainGridSum = noHsnDiscGrids[1] ? noHsnDiscGrids[1].reduce((a, b) => a + b, 0) : 0;
+  ok('Grid invoice with Disc ON & NO HSN exports valid unified 6-col Word item header without Disc/HSN column mixup',
+    slCells.length === 6 && mainGridSum === 10546 && slCells.reduce((a, b) => a + b, 0) === 10546 && noHsnDiscXml.includes('Disc.') && !noHsnDiscXml.includes('HSN/SAC'),
+    JSON.stringify({ slCells, mainGridSum, grids: noHsnDiscGrids.length }));
 
   // Test Letterhead Quotation (C) & Proforma (C2) without HSN -> then enable HSN live
   await click(`document.getElementById('btnNewQuote')`); await sleep(400);
@@ -391,7 +397,7 @@ try {
     JSON.stringify(qCNoHsn));
   // Adding an HSN code dynamically restores the column immediately
   await type(`[...document.querySelectorAll('#linesBody [data-f="hsn"]')].at(-1)`, '998719');
-  await sleep(350);
+  for (let w = 0; w < 20 && (await js(`document.querySelectorAll('#sheet table.d-citems colgroup col').length`)) !== 6; w++) await sleep(100);
   ok('Typing an HSN code dynamically restores the HSN/SAC column',
     (await js(`document.querySelectorAll('#sheet table.d-citems colgroup col').length`)) === 6);
 
@@ -513,7 +519,7 @@ try {
       try {
         const s = zlib.inflateSync(ob.subarray(st, st + len)).toString('latin1');
         if (/\)\s*Tj/.test(s)) textPages.push(s);
-      } catch {}
+      } catch { }
       obRe.lastIndex = st + len;
     }
     if (textPages.length >= 2) {
@@ -523,6 +529,103 @@ try {
   }
   ok('Multi-page PDF pulls closing table rows before Signature so last page never shows orphan signature alone',
     !!orphanPdf && lastPageHasContentBeforeSign);
+
+  // Customer card action button containment check at 1440px desktop & 360px mobile
+  await click(`document.querySelector('#tabs .tab[data-view="customers"]')`); await sleep(400);
+  const custCardDesktopOverflow = await js(`(()=>{
+    const cards=[...document.querySelectorAll('#custGrid .cust-card')];
+    return cards.filter(c=>{
+      const cr=c.getBoundingClientRect();
+      return [...c.querySelectorAll('.cust-actions button')].some(b=>{
+        const br=b.getBoundingClientRect();
+        return br.right > cr.right + 1 || br.left < cr.left - 1 || br.bottom > cr.bottom + 1;
+      });
+    }).length;
+  })()`);
+  await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 2, mobile: true });
+  await sleep(250);
+  const custCardMobileOverflow = await js(`(()=>{
+    const cards=[...document.querySelectorAll('#custGrid .cust-card')];
+    return cards.filter(c=>{
+      const cr=c.getBoundingClientRect();
+      return [...c.querySelectorAll('.cust-actions button')].some(b=>{
+        const br=b.getBoundingClientRect();
+        return br.right > cr.right + 1 || br.left < cr.left - 1 || br.bottom > cr.bottom + 1;
+      });
+    }).length;
+  })()`);
+  await send('Emulation.clearDeviceMetricsOverride');
+  await sleep(200);
+  await js(`document.getElementById('toast').hidden=true`);
+  await shot('customers-cards-check.png');
+  ok('Customer card action buttons stay strictly inside every card on both 1440px desktop and 360px mobile',
+    custCardDesktopOverflow === 0 && custCardMobileOverflow === 0,
+    JSON.stringify({ custCardDesktopOverflow, custCardMobileOverflow }));
+
+  // OCR swapped Rate/Qty safeguard check (Sunrise quotation pattern where narrow Qty numeral dropped) via real Upload pipeline
+  const ocrSampleFile = path.join(out, 'sunrise-ocr-sample.txt');
+  fs.writeFileSync(ocrSampleFile,
+    'QUOTATION\nTO:\nSUNRISE RICE INDUSTRIES\nGSTIN: 36AFAFS3776C1Z0\n' +
+    'S.NO   DESCRIPTION OF WORK   HSN/SAC CODE   QUANTITY   UNIT RATE   TOTAL AMOUNT\n' +
+    '01   |MS PIPES -   73063090   400   2,400\n' +
+    '02   MS FITTINGS -   73079390   188   1,128\n' +
+    '08   S.S BENDS   73072300   4,800   9,600\n');
+  await click(`document.querySelector('#tabs .tab[data-view="history"]')`); await sleep(350);
+  const ocrDocNode = await send('DOM.getDocument', {});
+  const ocrInNode = await send('DOM.querySelector', { nodeId: ocrDocNode.result.root.nodeId, selector: '#docUploadFile' });
+  await send('DOM.setFileInputFiles', { nodeId: ocrInNode.result.nodeId, files: [ocrSampleFile] });
+  await sleep(600);
+  const ocrFix = await js(`[...document.querySelectorAll('#docUpLinesBody tr')].map(r=>({d:r.querySelector('[data-upf="description"]')?.value,q:r.querySelector('[data-upf="qty"]')?.value,p:r.querySelector('[data-upf="unitPrice"]')?.value}))`);
+  await click(`document.getElementById('docUpClose')`); await sleep(200);
+  ok('OCR table parser recovers Rate & Qty without flipping 400 -> Qty when narrow Qty column drops',
+    ocrFix.length === 3 && Number(ocrFix[0].q) === 6 && Number(ocrFix[0].p) === 400 &&
+    Number(ocrFix[1].q) === 6 && Number(ocrFix[1].p) === 188 &&
+    Number(ocrFix[2].q) === 2 && Number(ocrFix[2].p) === 4800,
+    JSON.stringify(ocrFix));
+
+  // Series 041-050 patch upload test against seeded dirty DB (wrong 041-050 drafts + BASEDON THIS ITEMS + kept SER/040)
+  const patchFile = path.resolve(process.cwd(), 'backups/SSV-sync-041-050-clean.json');
+  if (fs.existsSync(patchFile)) {
+    await js(`(async()=>{
+      await SSVStore.write({
+        customers:[
+          {id:'junk1',name:'BASEDON THIS ITEMS',address:'',pin:'500040',state:'Name',phone:'',gstin:'36AABFG9295L1ZS',contact:'',email:'',aliases:[],notes:''},
+          {id:'armbad1',name:'ARMTEC ENGINEERING',address:'',pin:'500040',state:'Telangana',phone:'8247032775',gstin:'36BJGPG0949E1ZE',contact:'',email:'',aliases:[],notes:''}
+        ],
+        quotes:[
+          {id:'keep040',layout:'A',docType:'INVOICE',number:'SER/040/26-27',date:'2026-11-17',status:'issued',committed:true,customer:{name:'MAHADEV AGRO RICE INDUSTRIES',gstin:'36ACEFM3492J1ZW'},lines:[{description:'KEPT',qty:1,unitPrice:55800}],tax1:{on:true,label:'CGST',rate:9},tax2:{on:true,label:'SGST',rate:9}},
+          {id:'bad041',layout:'A',docType:'INVOICE',number:'SER/041/26-27',date:'2026-12-01',status:'draft',committed:false,customer:{name:'ARMTEC ENGINEERINGS',gstin:''},lines:[{description:'WRONG',qty:1,unitPrice:1333}],tax1:{on:true,label:'CGST',rate:9},tax2:{on:true,label:'SGST',rate:9}},
+          {id:'bad047',layout:'A',docType:'INVOICE',number:'SER/047/26-27',date:'2026-12-04',status:'issued',committed:true,customer:{name:'INVOICE NO 47',gstin:''},lines:[{description:'WRONG47',qty:1,unitPrice:88660}],tax1:{on:true,label:'CGST',rate:9},tax2:{on:true,label:'SGST',rate:9}}
+        ]
+      });
+      window.__oldPage = true;
+      location.reload();
+    })()`);
+    await sleep(350);
+    for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+    await click(`document.querySelector('#tabs .tab[data-view="history"]')`); await sleep(350);
+    await js(`window.confirm=()=>true`);
+    const pDoc = await send('DOM.getDocument', {});
+    const pIn = await send('DOM.querySelector', { nodeId: pDoc.result.root.nodeId, selector: '#docUploadFile' });
+    await send('DOM.setFileInputFiles', { nodeId: pIn.result.nodeId, files: [patchFile] });
+    await sleep(800);
+    const patchCheck = await js(`SSVStore.loadAll().then(d=>({
+      hasKeep40: d.quotes.some(q=>q.number==='SER/040/26-27'),
+      hasBad41: d.quotes.some(q=>q.id==='bad041'),
+      hasBad47: d.quotes.some(q=>q.id==='bad047'),
+      inv41_50: d.quotes.filter(q=>/^SER\\/0(4[1-9]|50)\\/26-27$/.test(q.number)).map(q=>({n:q.number,c:q.customer?.name,g:q.frozenTotals?.grand})).sort((a,b)=>a.n.localeCompare(b.n)),
+      hasJunkCust: d.customers.some(c=>c.name==='BASEDON THIS ITEMS' || c.gstin==='36BJGPG0949E1ZE' || c.phone==='8247032775'),
+      ledgers: (d.archiveMeta?.partyLedgers||[]).map(l=>l.party)
+    }))`);
+    ok('Series patch upload cleanly replaces wrong 041-050, removes junk/leaked customers & preserves existing SER/040',
+      patchCheck.hasKeep40 && !patchCheck.hasBad41 && !patchCheck.hasBad47 &&
+      patchCheck.inv41_50.length === 10 &&
+      patchCheck.inv41_50[0].g === 517389 && patchCheck.inv41_50[6].g === 104312 && patchCheck.inv41_50[9].g === 16520 &&
+      !patchCheck.hasJunkCust &&
+      patchCheck.ledgers.some((p) => /ARUNACHALA SHIVA/i.test(p)) &&
+      patchCheck.ledgers.some((p) => /J A R/i.test(p)),
+      JSON.stringify(patchCheck));
+  }
 
   ok('no script errors', errors.length === 0, errors.slice(0, 3).join(' || '));
 } catch (e) { fail++; console.log('FAIL (crash)', e.message, errors.slice(0, 3)); }

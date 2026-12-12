@@ -39,7 +39,7 @@ try {
     (await js(`document.querySelectorAll('#finPnlBody tr').length >= 10 && document.querySelectorAll('#finYoyBody tr').length >= 3 && document.querySelectorAll('#gstReconcileBar .gst-pill').length === 4`)));
   ok('Top customers by revenue populated for selected FY', (await js(`document.querySelectorAll('#topCustFinBody tr:not(.empty-row)').length >= 1`)));
   ok('Work-order party ledgers and register audit notes populated from archiveMeta',
-    (await js(`!document.getElementById('finLedgersCard').hidden && document.querySelectorAll('#moneyLedgerBody tr').length === 8 && document.querySelectorAll('#moneyAuditBody tr').length >= 7`)));
+    (await js(`!document.getElementById('finLedgersCard').hidden && document.querySelectorAll('#moneyLedgerBody tr').length >= 10 && /ARUNACHALA/i.test(document.getElementById('moneyLedgerBody').textContent) && /J A R/i.test(document.getElementById('moneyLedgerBody').textContent) && document.querySelectorAll('#moneyAuditBody tr').length >= 7`)));
   const profitTxt = await js(`document.querySelectorAll('#moneyKpis .kw')[1].textContent`);
   ok('profit tile filled from archive sales', /Profit|Loss/.test(profitTxt), profitTxt.replace(/\s+/g, ' ').slice(0, 60));
 
@@ -146,7 +146,7 @@ try {
     await tab('money'); await sleep(600);
     ok('restoring the compressed backup brings the labour bill and payments back', (await js(`document.getElementById('expBars').textContent`)).includes('Labour'));
     ok('restored backup preserves party ledgers & audit notes even without SSV_ARCHIVE (web mode)',
-      (await js(`!document.getElementById('finLedgersCard').hidden && document.querySelectorAll('#moneyLedgerBody tr').length === 8`)));
+      (await js(`!document.getElementById('finLedgersCard').hidden && document.querySelectorAll('#moneyLedgerBody tr').length >= 10`)));
   }
   // 11. Annual Excel Registers hub link in Money navigates to Bills Excel Hub
   await click(`document.getElementById('btnOpenRegHub')`); await sleep(700);

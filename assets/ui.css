@@ -785,11 +785,14 @@ input[type=checkbox]{width:16px;height:16px;accent-color:var(--brand);margin:0}
 .stat .v{font-size:17px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:2px}
 
 /* ---------- customers ---------- */
-.cust-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
-.cust-card{border:1px solid var(--line);border-radius:9px;padding:12px 13px;background:#fafbfc;position:relative}
-.cust-card h3{margin:0 0 6px;font-size:13.5px;font-weight:650}
-.cust-card p{margin:0;font-size:12.5px;color:var(--ink-soft);line-height:1.5;white-space:pre-line}
-.cust-card .cust-actions{display:flex;gap:6px;margin-top:10px}
+.cust-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,290px),1fr));gap:12px}
+.cust-card{
+  border:1px solid var(--line);border-radius:9px;padding:12px 13px;background:#fafbfc;
+  position:relative;min-width:0;display:flex;flex-direction:column;overflow:hidden;
+}
+.cust-card h3{margin:0 0 6px;font-size:13.5px;font-weight:650;overflow-wrap:anywhere}
+.cust-card p{margin:0;font-size:12.5px;color:var(--ink-soft);line-height:1.5;white-space:pre-line;overflow-wrap:anywhere}
+.cust-card .cust-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:auto;padding-top:10px}
 
 /* ---------- settings ---------- */
 .settings-cols{columns:2;column-gap:16px;max-width:1500px}
@@ -3110,6 +3113,8 @@ body.side-mini .side-assist .tab-label{display:none}
 .doc-up-bank[hidden]{display:none}
 .is-uncertain{border-color:#EA580C !important;background:#FFFBEB !important}
 .rev-hist-bar{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.quote-life-bar{display:flex;flex-wrap:wrap;gap:6px;margin:-4px 0 12px;align-items:center}
+.quote-life-bar .btn.is-on{border-color:var(--brand);background:var(--brand-bg);color:var(--brand);font-weight:700}
 .rev-hist-list{margin-top:8px;display:flex;flex-direction:column;gap:5px}
 .rev-hist-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;padding:6px 9px;border-radius:8px;background:#F8FAFC;border:1px solid var(--line);font-size:12px}
 .pill.revised{background:#EEF2FF;color:#3730A3}

@@ -410,6 +410,12 @@
               <span class="pill" id="quoteRevBadge" hidden style="margin-left:auto;margin-right:6px">Rev 1</span>
               <span class="pill" id="quoteStatusPill">Draft</span>
             </div>
+            <div class="quote-life-bar" id="quoteLifeBar" hidden>
+              <button type="button" class="btn btn-tiny" id="btnQuoteAccept" title="Mark quotation accepted">✓ Accept</button>
+              <button type="button" class="btn btn-tiny" id="btnQuoteRevise" title="Save immutable revision snapshot">✎ Revise</button>
+              <button type="button" class="btn btn-tiny" id="btnQuoteReject" title="Mark quotation rejected">✕ Reject</button>
+              <button type="button" class="btn btn-tiny btn-primary" id="btnQuoteConvertTop" hidden title="Convert with negotiated prices or partial quantity">⇄ Negotiated / Partial Invoice…</button>
+            </div>
             <!-- Only for documents read out of the archive: where this one came from
                  and anything about it that did not add up. Hidden otherwise. -->
             <div class="doc-source" id="docSource" hidden></div>
@@ -2030,6 +2036,7 @@
         </div>
         <div class="doc-up-bar">
           <button type="button" class="btn btn-small" id="docUpAddLine">+ Add item</button>
+          <button type="button" class="btn btn-small" id="docUpAiRead" hidden>✨ Re-read photo with AI</button>
           <span class="doc-up-tot" id="docUpTotals"></span>
         </div>
       </div>

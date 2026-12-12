@@ -105,7 +105,17 @@ for (const r of readXlsxPurchaseRows(srcXlsx)) {
   xlsxAdded++;
 }
 
-let ledgerCount = 0, auditCount = 0;
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const U = require(path.join(HERE, 'assets', 'doc-utils.js'));
+U.setOwnFirmGuards({
+  gst: '36GKYPS9767L1ZG',
+  phones: ['8247032775', '7893647135'],
+  emails: ['ssvengworks111@gmail.com', 'ssvengworks111@gmail.c']
+});
+
+let ledgerCount = 0, auditCount = 0, archiveDocsSynced = 0;
 if (fs.existsSync(srcArchive)) {
   const sandbox = { window: {} };
   vm.runInNewContext(fs.readFileSync(srcArchive, 'utf8'), sandbox);
@@ -118,6 +128,113 @@ if (fs.existsSync(srcArchive)) {
     };
     ledgerCount = data.archiveMeta.partyLedgers.length;
     auditCount = data.archiveMeta.auditFindings.length;
+  }
+  if (A && Array.isArray(A.customers)) {
+    const dropG = new Set(['36BJGPG0949E1ZE', '36AABCB4181D1Z1', '36FGMPM4522G1ZB']);
+    const repoint = new Map();
+    const byG = new Map(), byN = new Map();
+    data.customers = (data.customers || []).filter((c) => c && !dropG.has(String(c.gstin || '').toUpperCase().trim())).map((c) => {
+      const cl = U.cleanPartyObject(c, { stopOnDoc: true });
+      ['name', 'gstin', 'phone', 'email', 'pin', 'state', 'address', 'contact'].forEach((f) => { c[f] = cl[f] || ''; });
+      if (c.gstin === '36FGMPM4522G1Z8') {
+        c.address = 'SY NO 399/A\nMASANPALLY(V)\nPitlam Kalher\nSangareddy';
+        c.pin = '502371';
+        c.phone = '99596 29239';
+      }
+      if (c.gstin) byG.set(c.gstin, c);
+      if (c.name) byN.set(U.acNorm(c.name), c);
+      return c;
+    });
+    A.customers.forEach((ac) => {
+      if (!ac || dropG.has(String(ac.gstin || '').toUpperCase().trim())) return;
+      const cl = U.cleanPartyObject(ac, { stopOnDoc: true });
+      const g = String(cl.gstin || '').toUpperCase().trim(), n = U.acNorm(cl.name);
+      let c = (g && byG.get(g)) || (n && byN.get(n));
+      if (!c) {
+        c = {
+          id: 'cust-' + (g || n).slice(0, 24) + '-' + data.customers.length,
+          name: cl.name || '', gstin: cl.gstin || '', phone: cl.phone || '', email: cl.email || '',
+          pin: cl.pin || '', state: cl.state || '', address: cl.address || '', contact: '',
+          aliases: Array.isArray(ac.aliases) ? ac.aliases.slice() : [],
+          imported: true, importStatus: 'verified'
+        };
+        data.customers.push(c);
+        if (g) byG.set(g, c);
+        if (n) byN.set(n, c);
+      } else {
+        ['address', 'pin', 'state', 'phone', 'email', 'gstin'].forEach((f) => { if (!c[f] && cl[f]) c[f] = cl[f]; });
+      }
+    });
+    (A.documents || []).filter((d) => String(d.path || '').startsWith('D:/SSV DOC/')).forEach((ad) => {
+      const numUp = String(ad.number || '').trim().toUpperCase();
+      data.quotes = (data.quotes || []).filter((q) => {
+        if (!q) return false;
+        if (numUp && String(q.number || '').trim().toUpperCase() === numUp) return false;
+        if (ad.file && q.sourceFile === ad.file) return false;
+        return true;
+      });
+      const g = String((ad.customer && ad.customer.gstin) || '').toUpperCase().trim();
+      const n = U.acNorm((ad.customer && ad.customer.name) || '');
+      const cust = (g && byG.get(g)) || (n && byN.get(n));
+      const labels = (ad.taxLabels || []).slice();
+      const tax = ad.totals && ad.totals.tax != null ? U.num(ad.totals.tax) : 0;
+      const rSum = labels.reduce((s, t) => s + U.num(t.rate), 0);
+      const qObj = {
+        id: 'imp-' + String(ad.file).replace(/[^A-Za-z0-9]/g, '').slice(-24) + '-' + archiveDocsSynced,
+        layout: ad.layout || 'A',
+        docType: ad.title || 'INVOICE',
+        number: ad.number || '',
+        date: ad.date || '',
+        validUntil: ad.validUntil || '',
+        category: ad.category || '',
+        vehicle: ad.vehicle || '',
+        sideNote: ad.sideNote || '',
+        qtyTotalText: ad.qtyTotalText || '',
+        status: (ad.key === 'invoice' || ad.key === 'delivery_challan') ? 'issued' : 'draft',
+        committed: true,
+        descHeading: 'DISCRIPTION OF WORK',
+        customerId: cust ? cust.id : '',
+        customer: U.cleanPartyObject(ad.customer || {}, { stopOnDoc: true }),
+        shipSame: ad.shipSame !== false,
+        shipping: ad.shipSame === false && ad.shipping ? U.cleanPartyObject(ad.shipping, { stopOnDoc: true }) : undefined,
+        lines: (ad.items || []).map((it) => ({
+          id: 'ln-' + Math.random().toString(36).slice(2, 9),
+          description: it.description || '',
+          hsn: it.hsn || '',
+          qty: it.qty == null ? 0 : it.qty,
+          unit: it.unit || '',
+          unitPrice: it.rate == null ? 0 : it.rate,
+          rateExpr: it.rateExpr || '',
+          discountPct: 0,
+          amountOverride: it.amountOverride
+        })),
+        tax1: { on: !!labels[0], label: labels[0] ? labels[0].label : 'CGST', rate: labels[0] ? labels[0].rate : 9 },
+        tax2: { on: !!labels[1], label: labels[1] ? labels[1].label : 'SGST', rate: labels[1] ? labels[1].rate : 9 },
+        roundGrandTotal: false,
+        frozenTotals: ad.totals ? {
+          netTotal: ad.totals.net,
+          grand: ad.totals.grand,
+          taxRows: labels.map((t) => ({ label: t.label, rate: U.num(t.rate), amount: rSum > 0 ? U.round2(tax * U.num(t.rate) / rSum) : 0 })),
+          source: ad.totals.source || ''
+        } : undefined,
+        imported: true,
+        sourceFile: ad.file,
+        sourcePath: ad.path || '',
+        sourceCluster: ad.cluster || '',
+        importedAt: '2026-12-11',
+        importStatus: ad.confidence || 'verified',
+        validationStatus: ad.validationStatus || 'ok',
+        validationIssues: (ad.issues || []).slice(),
+        register: ad.register || null,
+        createdAt: (ad.date || '2026-12-11') + 'T00:00:00.000Z',
+        updatedAt: (ad.date || '2026-12-11') + 'T00:00:00.000Z'
+      };
+      data.quotes.push(qObj);
+      archiveDocsSynced++;
+    });
+    if (data.settings.series && data.settings.series.invoice) {
+      data.settings.series.invoice.nextSeq = Math.max(Number(data.settings.series.invoice.nextSeq) || 1, 51);
+    }
   }
 }
 

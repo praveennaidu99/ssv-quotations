@@ -358,5 +358,28 @@ test('parseAssistRateAdjust & repairOcrRateAndTotals handle supplier quotes accu
   assert.equal(U.repairOcrRateAndTotals(50, 5200, 2600).rate, 52);
 });
 
+test('normalizeExtractedDoc flags low-confidence / handwritten OCR scans and records rotationApplied', () => {
+  const doc = {
+    number: 'QTN/101/26-27',
+    date: '2026-12-12',
+    tax1: { on: true, label: 'CGST', rate: 9 },
+    tax2: { on: true, label: 'SGST', rate: 9 },
+    customer: { name: 'SUNRISE RICE INDUSTRIES', gstin: '36AFAFS3776C1Z0' },
+    lines: [{ id: '1', description: 'MS PIPE', qty: 2, unitPrice: 1200 }]
+  };
+  const meta = U.normalizeExtractedDoc(doc, {
+    method: 'Photo, text recognition (90° auto-rotated)',
+    text: 'QUOTATION\nQTN/101/26-27\nSUNRISE RICE INDUSTRIES\n1 MS PIPE 2 1200 2400',
+    ocrMeta: {
+      meanConf: 48,
+      rotationApplied: 90,
+      lowWords: [{ text: '2', confidence: 39 }, { text: '1200', confidence: 44 }, { text: 'PIPE', confidence: 51 }]
+    }
+  });
+  assert.equal(meta.ocrMeta.rotationApplied, 90);
+  assert.equal(meta.ocrMeta.meanConf, 48);
+  assert.ok(meta.uncertainFields.some((u) => u.field === 'ocrConfidence' && /1200/.test(u.reason)));
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

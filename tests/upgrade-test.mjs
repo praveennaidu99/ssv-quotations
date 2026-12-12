@@ -116,8 +116,18 @@ try {
   ok('Criterion D/Rev: Immutable revision snapshot saved cleanly on quotation',
     rev1State.badge === 'Rev 1' && rev1State.revs === 1, JSON.stringify(rev1State));
 
+  // Verify direct Quotation lifecycle controls (#quoteLifeBar): Reject -> Accept -> Convert directly
+  const lifeCheck = await js(`({ barVis: !document.getElementById('quoteLifeBar').hidden, convVis: !document.getElementById('btnQuoteConvertTop').hidden })`);
+  await click(`document.getElementById('btnQuoteReject')`); await sleep(150);
+  const rejSt = await js(`document.getElementById('quoteStatusPill').textContent`);
+  await click(`document.getElementById('btnQuoteAccept')`); await sleep(150);
+  const accSt = await js(`document.getElementById('quoteStatusPill').textContent`);
+  ok('Quotation lifecycle bar offers direct Accept / Revise / Reject / Convert controls',
+    lifeCheck.barVis && lifeCheck.convVis && rejSt === 'Rejected' && accSt === 'Accepted',
+    JSON.stringify({ lifeCheck, rejSt, accSt }));
+
   // Partial negotiated conversion (5 of 10 BOILER HEADER @ ₹2200 + 5 GASKET @ ₹900) -> Save Inv 1
-  await click(`document.getElementById('btnOpenConvertDlg')`); await sleep(300);
+  await click(`document.getElementById('btnQuoteConvertTop')`); await sleep(300);
   await js(`(()=>{const rows=[...document.querySelectorAll('#cqLinesBody tr')]; const r0q=rows[0].querySelector('[data-cq-f="billQty"]'); r0q.value='5'; r0q.dispatchEvent(new Event('input',{bubbles:true})); const r0r=rows[0].querySelector('[data-cq-f="agreedRate"]'); r0r.value='2200'; r0r.dispatchEvent(new Event('input',{bubbles:true})); const r1r=rows[1].querySelector('[data-cq-f="agreedRate"]'); r1r.value='900'; r1r.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await click(`document.getElementById('cqConfirm')`); await sleep(500);
   await click(`document.getElementById('btnSaveQuote')`); await sleep(600);
@@ -224,6 +234,32 @@ try {
   ok('Criterion E/F: DOCX skips repeated multi-page table headers and flags invalid GSTIN checksum cleanly',
     upD.open && upD.rows === 2 && /is-uncertain/.test(upD.gstCls) && /GSTIN/i.test(upD.unc),
     JSON.stringify(upD));
+  await click(`document.getElementById('docUpClose')`); await sleep(200);
+
+  // Rotated 90-deg scanned PNG OCR auto-orientation recovery test
+  const rotPngData = await js(`(()=>{
+    const c=document.createElement('canvas'); c.width=1100; c.height=1500;
+    const x=c.getContext('2d'); x.fillStyle='#ffffff'; x.fillRect(0,0,1100,1500);
+    x.fillStyle='#111111'; x.font='bold 34px Arial, sans-serif';
+    ['QUOTATION','TO: APEX ROTATE MILLS','GSTIN: 36AABCA1234D1Z5','DATE: 12/12/2026',
+     'SL NO   DESCRIPTION   QTY   RATE   AMOUNT',
+     '01   BOILER FLANGE   4 Nos   2500   10000'
+    ].forEach((ln,i)=>x.fillText(ln, 70, 120 + i*72));
+    // Rotate 270 deg clockwise (90 deg counter-clockwise) so upright recovery requires 90 deg rotation
+    const r=document.createElement('canvas'); r.width=1500; r.height=1100;
+    const rx=r.getContext('2d'); rx.fillStyle='#ffffff'; rx.fillRect(0,0,1500,1100);
+    rx.translate(r.width/2, r.height/2); rx.rotate(-Math.PI/2);
+    rx.drawImage(c, -c.width/2, -c.height/2);
+    return r.toDataURL('image/png').split(',')[1];
+  })()`);
+  const rotPath = path.join(out, 'rotated-quote-90.png');
+  fs.writeFileSync(rotPath, Buffer.from(rotPngData, 'base64'));
+  await send('DOM.setFileInputFiles', { nodeId: upInputX.result.nodeId, files: [rotPath] });
+  for (let w = 0; w < 60 && !(await js(`!document.getElementById('docUpBody').hidden`)); w++) await sleep(400);
+  const rotRes = await js(`({ sub: document.getElementById('docUpSub').textContent, cust: document.getElementById('docUp_custName').value, rows: [...document.querySelectorAll('#docUpLinesBody tr')].map(r=>({ d: r.querySelector('[data-upf="description"]')?.value, p: r.querySelector('[data-upf="unitPrice"]')?.value })) })`);
+  ok('OCR auto-rotates 90° sideways scanned image and extracts items & customer cleanly',
+    /90° auto-rotated/i.test(rotRes.sub) && /APEX/i.test(rotRes.cust) && rotRes.rows.some((r) => /BOILER|FLANGE/i.test(r.d) && Number(r.p) === 2500),
+    JSON.stringify(rotRes));
   await click(`document.getElementById('docUpClose')`); await sleep(200);
 
   // 5. Criteria H, I, O: Multi-page Long Descriptions + Stamp + Dual Receiver Signature -> PDF & Word Verification

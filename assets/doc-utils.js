@@ -1394,6 +1394,20 @@
     if (/ocr|photo|scanned|recognition/i.test(String(ctx.method || '')) && text.replace(/\s+/g, '').length < 60) {
       uncertain.push({ field: 'ocr', label: 'Scan Quality', reason: 'Very little readable text detected — inspect photo lighting or verify manually' });
     }
+    const ocrMeta = ctx.ocrMeta && typeof ctx.ocrMeta === 'object' ? ctx.ocrMeta : null;
+    if (ocrMeta) {
+      const meanConf = Number(ocrMeta.meanConf) || 0;
+      const lowWords = Array.isArray(ocrMeta.lowWords) ? ocrMeta.lowWords : [];
+      if ((meanConf > 0 && meanConf < 60) || lowWords.length >= 3) {
+        const samples = lowWords.map((w) => String(w && w.text || '').trim()).filter(Boolean).slice(0, 4);
+        uncertain.push({
+          field: 'ocrConfidence',
+          label: 'Low-clarity / Handwritten text',
+          reason: 'OCR confidence ' + Math.round(meanConf || 0) + '%' +
+            (samples.length ? ' (verify: ' + samples.map((s) => '"' + s + '"').join(', ') + ')' : ' — verify numbers and spelling')
+        });
+      }
+    }
 
     const score = Math.max(0.15, Math.min(1, 1 - uncertain.length * 0.14));
     const overall = score >= 0.85 ? 'high' : (score >= 0.6 ? 'medium' : 'low');
@@ -1408,7 +1422,12 @@
       bankDetails: bankDetails,
       paymentTerms: paymentTerms,
       otherCharges: otherCharges,
-      hasSignature: hasSignature
+      hasSignature: hasSignature,
+      ocrMeta: ocrMeta ? {
+        meanConf: Math.round(Number(ocrMeta.meanConf) || 0),
+        rotationApplied: Number(ocrMeta.rotationApplied) || 0,
+        lowWordCount: Array.isArray(ocrMeta.lowWords) ? ocrMeta.lowWords.length : 0
+      } : null
     };
   }
 

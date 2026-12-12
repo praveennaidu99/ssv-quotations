@@ -119,8 +119,15 @@
 .d-from-body{white-space:pre-line;font-size:calc(var(--fs) * .95);line-height:1.35}
 .d-contact{font-size:calc(var(--fs) * .9);line-height:1.5;padding-top:2mm}
 
+/* Remove shared seam double-border when .d-grid directly precedes .d-items */
+.d-grid:has(+ .d-items),
+.d-grid.has-joined-items{margin-bottom:0}
+.d-grid:has(+ .d-items) > tbody > tr:last-child > td,
+.d-grid.has-joined-items > tbody > tr:last-child > td{border-bottom:0}
+
 /* ---------------- item table ---------------- */
-.d-items{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:-1px}
+.d-items{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:0}
+.d-grid + .d-items{margin-top:0}
 .d-items th{
   border:var(--bw) solid var(--rule);
   padding:1.6mm 1.4mm;font-weight:700;text-align:center;
