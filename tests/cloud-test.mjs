@@ -65,7 +65,7 @@ try {
     if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
   });
   await send('Page.enable'); await send('Runtime.enable');
-  await send('Fetch.enable', { patterns: [{ urlPattern: SB + '/*' }] });
+  await send('Fetch.enable', { patterns: [{ urlPattern: SB + '/*' }, { urlPattern: 'https://ssvquotations.pages.dev/api/*' }] });  /* the Drive check stays on this PC */
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url });
   for (let w = 0; w < 45 && !(await js(`typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
@@ -125,6 +125,8 @@ try {
   check('Show backups lists them, newest first', await waitFor(async () => (await js(`document.querySelectorAll('#cloudList tbody tr').length`)) === backups.length));
   const oldestId = 1;
   await js(`document.querySelector('[data-cloud-restore="${oldestId}"]').click()`);
+  for (let w = 0; w < 20 && await js(`document.getElementById('deleteConfirmDialog').hidden`); w++) await sleep(100);
+  await js(`(()=>{const i=document.getElementById('delConfirmInput');i.value='REPLACE';i.dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('delConfirmOk').click();})()`);
   check('restoring an older copy brings the old data back (after the REPLACE confirm)', await waitFor(async () => (await js(`document.getElementById('s_terms').value`)) === oldTerms), 'terms now: ' + (await js(`document.getElementById('s_terms').value`)).slice(0, 30));
   check('the restore itself is then backed up as a new copy', await waitFor(async () => backups.length === before + 3, 12000));
 
@@ -140,6 +142,26 @@ try {
   await js(`(()=>{const t=document.getElementById('s_terms'); t.value='AFTER SIGN OUT'; t.dispatchEvent(new Event('input',{bubbles:true}))})()`); await sleep(6000);
   check('signed out -> no uploads', backups.length === n);
   check('the app never tried to delete or change a backup', !calls.some((c) => /^(DELETE|PATCH)/.test(c)));
+
+  /* 2026-12-13: newer, plainly-safe work from another device comes in by itself at start-up */
+  const mine = unpack(backups.at(-1).data);
+  const theirs = JSON.parse(JSON.stringify(mine));
+  theirs._export = Object.assign({}, theirs._export, { at: new Date().toISOString(), device: { deviceId: 'other-device-1', deviceLabel: 'Office PC' } });
+  theirs.quotes = (theirs.quotes || []).concat([{
+    id: 'from-office-1', number: 'SER/901/26-27', docType: 'INVOICE', layout: 'A', committed: true, status: 'issued', date: new Date().toISOString().slice(0, 10),
+    customer: { name: 'OFFICE PC CUSTOMER', address: 'Hyderabad', pin: '', state: 'Telangana', phone: '', gstin: '', contact: '', email: '' },
+    lines: [{ id: 'l1', description: 'WORK DONE AT OFFICE', qty: 1, unit: 'Nos', unitPrice: 1000, hsn: '9987', discountPct: 0, taxable: true, rateExpr: '', sectionHeading: false, amountOverride: null }],
+    tax1: { on: true, label: 'CGST', rate: 9 }, tax2: { on: true, label: 'SGST', rate: 9 }, shipping: {}, shipSame: true, payments: [],
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), deviceId: 'other-device-1'
+  }]);
+  backups.push({ id: backups.length + 1, created_at: new Date(Date.now() + 60000).toISOString(), user_email: 'owner@ssv.test', device_id: 'other-device-1',
+    device_label: 'Office PC', doc_count: theirs.quotes.length, bytes: 1, data: theirs });
+  await js(`localStorage.setItem('ssv.cloud.session', JSON.stringify({access:'${issue('owner@ssv.test').access_token}',refresh:'x',expiresAt:Date.now()+3600e3,email:'owner@ssv.test'})); window.__oldPage=true`);
+  await send('Page.reload');
+  for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+  check('newer work from another device is brought in by itself', await waitFor(() => js(`SSVStore.loadAll().then(d=>d.quotes.some(q=>q.number==='SER/901/26-27'))`), 15000));
+  check('…and says so', await waitFor(async () => /Brought in the newer work from Office PC — 1 new document/.test(await toast()), 5000), await toast());
+  check('…with no pre-merge file download and no banner left to press', await js(`document.getElementById('homeCloud').hidden !== false`));
   check('no script errors', errors.length === 0, errors.join(' | '));
   // put the terms back the way they were for the person using this browser profile (throwaway profile anyway)
 } catch (e) { fail++; console.log('FAIL harness: ' + e.message); }

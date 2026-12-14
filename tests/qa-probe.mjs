@@ -60,9 +60,14 @@ try {
   /* 3. delete an invoice that has payments */
   dialogs.length = 0;
   await tab('history'); await sleep(500);
-  const row = await js(`(()=>{const r=[...document.querySelectorAll('#histBody tr.doc-row')].find(x=>x.textContent.includes('ACME'));if(!r)return false;r.querySelector('[data-menu]').click();r.querySelector('[data-delq]').click();return true})()`);
-  await sleep(500);
-  if (row) note(dialogs.some((d) => /payment|paid|received/i.test(d)) ? 'OK' : 'MEDIUM', 'Payments', 'Deleting an invoice that has payments recorded', 'confirm said: ' + (dialogs[0] || '(none)'));
+  const delInfo = await js(`(()=>{const r=[...document.querySelectorAll('#histBody tr.doc-row')].find(x=>x.textContent.includes('ACME'));if(!r)return null;r.querySelector('[data-menu]').click();r.querySelector('[data-delq]').click();const dlg=document.getElementById('deleteConfirmDialog');return { open: !!dlg && !dlg.hidden, expected: document.getElementById('delConfirmExpected')?.textContent||'', warn: document.getElementById('delConfirmWarnText')?.textContent||'', okDis: document.getElementById('delConfirmOk')?.disabled };})()`);
+  await sleep(300);
+  if (delInfo) {
+    await click(`document.getElementById('delConfirmCancel')`); await sleep(200);
+    note(delInfo.open && delInfo.okDis && /payment|paid|received/i.test(delInfo.warn) ? 'OK' : 'MEDIUM',
+      'Payments', 'Deleting an invoice that has payments recorded',
+      'panel asked to type "' + delInfo.expected + '" and warned: ' + delInfo.warn);
+  }
 
   /* 4. cash-in entry edited from the Bills screen */
   await tab('money'); await sleep(400);

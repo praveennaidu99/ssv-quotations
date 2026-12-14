@@ -141,7 +141,10 @@ try {
   ok('compressed backup downloaded', !!gz, gz ? (fs.statSync(path.join(dl, gz)).size / 1024 | 0) + ' KB' : '');
   if (gz) {
     const doc = await send('DOM.getDocument', {}); const n = await send('DOM.querySelector', { nodeId: doc.result.root.nodeId, selector: '#importFile' });
-    await send('DOM.setFileInputFiles', { nodeId: n.result.nodeId, files: [path.join(dl, gz)] }); await sleep(3500);
+    await send('DOM.setFileInputFiles', { nodeId: n.result.nodeId, files: [path.join(dl, gz)] });
+    for (let w = 0; w < 25 && await js(`document.getElementById('deleteConfirmDialog').hidden`); w++) await sleep(100);
+    await js(`(()=>{const i=document.getElementById('delConfirmInput');if(i&&!document.getElementById('deleteConfirmDialog').hidden){i.value='REPLACE';i.dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('delConfirmOk').click();}})()`);
+    await sleep(3000);
     await js(`window.SSV_ARCHIVE = null`);
     await tab('money'); await sleep(600);
     ok('restoring the compressed backup brings the labour bill and payments back', (await js(`document.getElementById('expBars').textContent`)).includes('Labour'));
@@ -158,7 +161,10 @@ try {
   if (fs.existsSync(masterGz)) {
     await tab('settings'); await sleep(400);
     const doc2 = await send('DOM.getDocument', {}); const n2 = await send('DOM.querySelector', { nodeId: doc2.result.root.nodeId, selector: '#importFile' });
-    await send('DOM.setFileInputFiles', { nodeId: n2.result.nodeId, files: [masterGz] }); await sleep(4000);
+    await send('DOM.setFileInputFiles', { nodeId: n2.result.nodeId, files: [masterGz] });
+    for (let w = 0; w < 25 && await js(`document.getElementById('deleteConfirmDialog').hidden`); w++) await sleep(100);
+    await js(`(()=>{const i=document.getElementById('delConfirmInput');if(i&&!document.getElementById('deleteConfirmDialog').hidden){i.value='REPLACE';i.dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('delConfirmOk').click();}})()`);
+    await sleep(3500);
     ok('master .json.gz embeds signature as base64 data URI', await js(`/^data:image\\/png;base64,/.test(document.querySelector('#signPreview img')?.getAttribute('src')||'')`));
     await tab('money'); await sleep(800);
     await js(`(()=>{const sel=document.getElementById('moneyFy');sel.value='all';sel.dispatchEvent(new Event('change',{bubbles:true}));})()`); await sleep(600);

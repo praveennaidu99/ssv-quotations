@@ -66,20 +66,20 @@
 .d-head-logo img{display:block;width:auto;max-width:62mm}
 .d-head-logo.is-boiler{left:0mm;top:0mm;height:22.5mm;align-items:flex-start}
 .d-head-logo.is-boiler img{display:block;height:22.5mm;width:auto;max-width:26mm;object-fit:contain}
-.d-head:has(.d-head-logo.is-boiler) .d-brand-1{font-size:34pt}
-.d-head:has(.d-head-logo.is-boiler) .d-brand-2{font-size:30pt}
-.d-head:has(.d-head-logo.is-boiler) .d-hline{font-size:10pt;line-height:1.22}
+.d-head:has(.d-head-logo.is-boiler) .d-brand-1{font-size:calc(34pt * var(--hs,1))}
+.d-head:has(.d-head-logo.is-boiler) .d-brand-2{font-size:calc(30pt * var(--hs,1))}
+.d-head:has(.d-head-logo.is-boiler) .d-hline{font-size:calc(10pt * var(--hs,1));line-height:1.22}
 .d-head-mid{text-align:center}
 
 /* Both name lines are the same size. Leading is tight because two lines of 35pt
    display type need less than single spacing, and it buys back page height. */
 .d-brand{color:var(--brand);font-weight:700;line-height:var(--brand-lh);margin-bottom:1.4mm}
-.d-brand-1{font-size:35pt;letter-spacing:.13em}
-.d-brand-2{font-size:35pt;letter-spacing:.01em}
-.d-brand-n{font-size:20pt;letter-spacing:.04em}   /* 3rd line onwards */
+.d-brand-1{font-size:calc(35pt * var(--hs,1));letter-spacing:.13em}
+.d-brand-2{font-size:calc(35pt * var(--hs,1));letter-spacing:.01em}
+.d-brand-n{font-size:calc(20pt * var(--hs,1));letter-spacing:.04em}   /* 3rd line onwards */
 
 /* Size 10pt for crisp print readability on company address/contact details. */
-.d-hline{color:var(--accent);font-weight:700;font-size:10pt;margin-top:.65mm;line-height:1.22}
+.d-hline{color:var(--accent);font-weight:700;font-size:calc(10pt * var(--hs,1));margin-top:.65mm;line-height:1.22}
 .d-hline.tight{margin-top:.4mm}
 
 .d-title{

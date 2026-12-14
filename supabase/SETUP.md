@@ -75,6 +75,46 @@ Supabase pauses a free project after 7 days with no use. Any signed-in device op
 use. If it does pause, the app says so: **supabase.com → your project → Restore project** (free, about two
 minutes), then sign in again.
 
+## 10. A second copy in Google Drive, automatically (one time, about 15 minutes, ₹0)
+Supabase is one place. This puts a copy of the backup in your own Google Drive as well, once a day,
+in a folder called **SSV Backups**. The app can see only the files it makes there, nothing else in
+your Drive.
+
+**a. Google Cloud (free; do NOT add a billing account)**
+1. Open **console.cloud.google.com** with the Google account whose Drive should hold the backups →
+   top bar → **Select a project → New project** → name it `SSV Backups` → **Create**.
+2. **APIs & Services → Library** → search **Google Drive API** → **Enable**.
+3. **Google Auth Platform** (or "OAuth consent screen") → **Get started**:
+   App name `SSV Quotations`, your email as support email, Audience **External**, your email as
+   contact → **Create**.
+4. **Audience → Publish app → Confirm** so the status says **In production**.
+   *Important:* while it says "Testing", Google cancels the permission every 7 days and the Drive copy
+   stops. The app asks only for the `drive.file` permission, which needs no Google review.
+5. **Clients → Create client** → type **Web application** → name `SSV website` →
+   **Authorized JavaScript origins → Add URI**: `https://ssvquotations.pages.dev`
+   (add your own domain too if you use one, and `http://localhost:8787` for trying it on the PC).
+   Leave "redirect URIs" empty → **Create**. Copy the **Client ID** and the **Client secret**.
+
+**b. Supabase:** **SQL Editor → New query** → paste all of `step3-drive.sql` → **Run**.
+
+**c. The website's server** (in the project folder, in a terminal):
+```
+npx wrangler pages secret put GOOGLE_CLIENT_ID       (paste the Client ID)
+npx wrangler pages secret put GOOGLE_CLIENT_SECRET   (paste the Client secret)
+```
+For trying on the PC, put the same two lines in `.dev.vars` as `GOOGLE_CLIENT_ID=…` and
+`GOOGLE_CLIENT_SECRET=…` (that file never goes to git or the website).
+
+**d. Connect, once:** open the **website on a PC** → **More → Cloud backup → Connect Google Drive** →
+pick the Google account → **Allow**. The first copy is made straight away.
+If Google shows *"Google hasn't verified this app"*, click **Advanced → Go to SSV Quotations**: it is
+your own app.
+
+After that every signed-in device — the phone too — makes the daily copy on its own. **Copy to Drive
+now** does it at once. The newest 30 copies are kept, then one per month. To restore, download a file
+from the Drive folder and use **More → Restore backup** (or **Merge**), as with any backup file.
+**Disconnect** stops the copies and gives Google's permission back; files already in Drive stay.
+
 ## Restoring
 **More → Cloud backup → Show backups** lists the copies, newest first, with the device and the person.
 - **Download** saves that copy as a normal backup file.

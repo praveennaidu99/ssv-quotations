@@ -65,7 +65,7 @@ try {
     if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails?.exception?.description || m.params.exceptionDetails?.text);
   });
   await send('Page.enable'); await send('Runtime.enable');
-  await send('Fetch.enable', { patterns: [{ urlPattern: SB + '/*' }] });
+  await send('Fetch.enable', { patterns: [{ urlPattern: SB + '/*' }, { urlPattern: 'https://ssvquotations.pages.dev/api/*' }] });  /* the Drive check stays on this PC */
   await send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url });
   for (let w = 0; w < 45 && !(await js(`typeof window.SSVStore !== 'undefined' && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
@@ -124,12 +124,24 @@ try {
   await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`); await sleep(200);
   ok('#14 Escape closes the payments pop-up', await js(`document.getElementById('payDialog').hidden`));
 
-  /* #9 delete an invoice with payments: needs DELETE typed */
-  promptAnswer = '';
+  /* #9 delete an invoice with payments: custom GitHub-style modal requires typing exact doc number & warns about payments/credit note */
+  dialogs.length = 0;
   await tab('history'); await sleep(500);
-  await click(`document.querySelector('[data-delq="inv1"]')`); await sleep(500);
+  await click(`document.querySelector('[data-delq="inv1"]')`); await sleep(300);
+  const delCheck1 = await js(`({ open: !document.getElementById('deleteConfirmDialog').hidden, exp: document.getElementById('delConfirmExpected').textContent, warn: document.getElementById('delConfirmWarnText').textContent, alt: !document.getElementById('delConfirmAltWrap').hidden, dis0: document.getElementById('delConfirmOk').disabled })`);
+  await type(`document.getElementById('delConfirmInput')`, 'DELETE'); await sleep(100);
+  const wrongDis = await js(`document.getElementById('delConfirmOk').disabled`);
+  await type(`document.getElementById('delConfirmInput')`, 'SER/101/26-27'); await sleep(100);
+  const matchEn = await js(`!document.getElementById('delConfirmOk').disabled`);
+  await click(`document.getElementById('delConfirmCancel')`); await sleep(200);
   d = await data();
-  ok('#9 deleting an invoice with payments asks for DELETE (cancelled → kept)', d.quotes.some((q) => q.id === 'inv1') && dialogs.some((x) => /STOP/.test(x) && /credit note/i.test(x)), dialogs.slice(-1)[0]?.slice(0, 80));
+  ok('#9 deleting an invoice with payments opens custom type-to-confirm panel requiring doc number (cancelled → kept)',
+    dialogs.length === 0 && delCheck1.open && delCheck1.exp === 'SER/101/26-27' &&
+    /STOP/.test(delCheck1.warn) && /Credit Note/i.test(delCheck1.warn) && delCheck1.alt &&
+    delCheck1.dis0 && wrongDis && matchEn &&
+    await js(`document.getElementById('deleteConfirmDialog').hidden`) &&
+    d.quotes.some((q) => q.id === 'inv1'),
+    JSON.stringify({ delCheck1, wrongDis, matchEn }));
 
   /* #9 credit note */
   await click(`document.querySelector('[data-mkcn="inv1"]')`); await sleep(900);
@@ -193,6 +205,31 @@ try {
   await click(`document.getElementById('btnSaveQuote')`); await sleep(900);
   d = await data();
   ok('#20 an invoice made from a quotation keeps its id', d.quotes.some((q) => q.fromId === 'q2'));
+
+  /* Type-to-confirm deletion works end-to-end for Documents & Customers with zero browser confirm() */
+  const q2Inv = d.quotes.find((q) => q.fromId === 'q2');
+  dialogs.length = 0;
+  await tab('history'); await sleep(400);
+  await click(`document.querySelector('[data-delq="${q2Inv.id}"]')`); await sleep(250);
+  const expDoc = await js(`document.getElementById('delConfirmExpected').textContent`);
+  await type(`document.getElementById('delConfirmInput')`, expDoc.toLowerCase()); await sleep(100);
+  await click(`document.getElementById('delConfirmOk')`); await sleep(450);
+  d = await data();
+  ok('GitHub-style delete panel deletes document only after typing exact name',
+    dialogs.length === 0 && expDoc === q2Inv.number && !d.quotes.some((q) => q.id === q2Inv.id),
+    JSON.stringify({ expDoc }));
+
+  await tab('customers'); await sleep(350);
+  await click(`document.querySelector('[data-delc="c3"]')`); await sleep(250);
+  const custDelExp = await js(`document.getElementById('delConfirmExpected').textContent`);
+  const custDisBefore = await js(`document.getElementById('delConfirmOk').disabled`);
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`); await sleep(200);
+  d = await data();
+  ok('Customer delete uses type-to-confirm modal requiring exact customer name & Escape cancels safely',
+    dialogs.length === 0 && custDelExp === 'Respected sir ACME WORKS' && custDisBefore &&
+    await js(`document.getElementById('deleteConfirmDialog').hidden`) &&
+    d.customers.some((c) => c.id === 'c3'),
+    JSON.stringify({ custDelExp, custDisBefore }));
 
   /* #7 / #6 merge: deletions stay deleted, payments from both devices are kept */
   const M = await js(`(()=>{

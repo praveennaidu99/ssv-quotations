@@ -91,6 +91,9 @@ try {
     const f = new File([JSON.stringify(b)], 'old.json', { type: 'application/json' });
     const inp = document.getElementById('importFile'); const dt = new DataTransfer(); dt.items.add(f); inp.files = dt.files;
     inp.dispatchEvent(new Event('change', { bubbles: true }));
+    for (let w = 0; w < 20 && document.getElementById('deleteConfirmDialog').hidden; w++) await new Promise(r => setTimeout(r, 80));
+    const di = document.getElementById('delConfirmInput');
+    if (di && !document.getElementById('deleteConfirmDialog').hidden) { di.value = 'REPLACE'; di.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('delConfirmOk').click(); }
     await new Promise(r=>setTimeout(r,1500));
     return 1;
   })()`);

@@ -125,7 +125,8 @@ function defaultDB() {
         contactEmail: 'ssvengworks111@gmail.com'
       },
       colors: { brand: '#9c1006', accent: '#1f4e9c', title: '#e8a33d' },
-      docFontPt: 10,              // body text size on the page; letterhead is fixed
+      docFontPt: 10,              // body text size on the page
+      headPct: 100,               // letterhead (company name + address lines) size, 80–130 % (2026-12-13)
       logoDataUrl: 'assets/ssv-logo.png',
       boilerLogoDataUrl: 'assets/boiler-logo.png',
       useBoilerOnQuotation: true,
@@ -1563,6 +1564,8 @@ function newQuote(layout) {
     validUntil: todayISO(num(s.validDays) || 15),
     category: '',
     reference: '',
+    poNo: '',                   // the customer's purchase order number and date (2026-12-13)
+    poDate: '',
     status: 'draft',
     /* Which installation issued this document. Filled in by commitQuote() when the
        number is actually taken, not now — a draft has not been issued by anybody. It is
@@ -1652,7 +1655,7 @@ function syncNavHistory(view, custKey, opts) {
 }
 
 function topOpenOverlay() {
-  const ids = ['mergeDialog', 'convertQuoteDialog', 'docUploadDialog', 'payDialog', 'stmtDialog', 'custDialog', 'prodDialog', 'newDocDialog'];
+  const ids = ['deleteConfirmDialog', 'mergeDialog', 'convertQuoteDialog', 'docUploadDialog', 'payDialog', 'stmtDialog', 'custDialog', 'prodDialog', 'newDocDialog'];
   for (let i = 0; i < ids.length; i++) {
     const el = $(ids[i]);
     if (el && !el.hidden) return el;
@@ -1687,7 +1690,7 @@ function bindNavHistory() {
   window.__ssvNavBack = navBack;
 
   if (typeof MutationObserver !== 'undefined') {
-    const watchIds = ['mergeDialog', 'convertQuoteDialog', 'docUploadDialog', 'payDialog', 'stmtDialog', 'custDialog', 'prodDialog', 'newDocDialog', 'assistPanel'];
+    const watchIds = ['deleteConfirmDialog', 'mergeDialog', 'convertQuoteDialog', 'docUploadDialog', 'payDialog', 'stmtDialog', 'custDialog', 'prodDialog', 'newDocDialog', 'assistPanel'];
     const obs = new MutationObserver((muts) => {
       muts.forEach((m) => {
         const el = m.target;
@@ -1720,7 +1723,8 @@ function bindNavHistory() {
       if (typeof acClose === 'function' && $('acPanel') && !$('acPanel').hidden) acClose();
       const openEl = topOpenOverlay();
       if (openEl) {
-        if (openEl.id === 'assistPanel' && typeof openAssist === 'function') openAssist(false);
+        if (openEl.id === 'deleteConfirmDialog' && typeof finishDeleteConfirm === 'function') finishDeleteConfirm(false);
+        else if (openEl.id === 'assistPanel' && typeof openAssist === 'function') openAssist(false);
         else if (openEl.id === 'mergeDialog' && typeof closeMergeDialog === 'function') closeMergeDialog();
         else openEl.hidden = true;
         return;
@@ -1741,6 +1745,141 @@ function bindNavHistory() {
   });
 }
 
+const DEL_CONFIRM = { resolver: null, expected: '', onAlt: null, bound: false, easy: true };
+
+function delConfirmNorm(s, allowNumeric) {
+  let out = String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (allowNumeric) out = out.replace(/[₹,\s]/g, '');
+  return out;
+}
+
+function shortDeleteToken(raw, maxLen) {
+  const s = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!s) return 'DELETE';
+  const limit = maxLen || 36;
+  if (s.length <= limit) return s;
+  const cut = s.slice(0, limit).trim();
+  const sp = cut.lastIndexOf(' ');
+  return (sp >= 12 ? cut.slice(0, sp) : cut).trim();
+}
+
+function finishDeleteConfirm(accepted) {
+  const dlg = $('deleteConfirmDialog');
+  if (dlg) dlg.hidden = true;
+  const r = DEL_CONFIRM.resolver;
+  DEL_CONFIRM.resolver = null;
+  DEL_CONFIRM.onAlt = null;
+  if (typeof r === 'function') r(!!accepted);
+}
+
+function bindDeleteConfirm() {
+  if (DEL_CONFIRM.bound) return;
+  const dlg = $('deleteConfirmDialog');
+  if (!dlg) return;
+  DEL_CONFIRM.bound = true;
+  const inp = $('delConfirmInput');
+  const okBtn = $('delConfirmOk');
+  const hint = $('delConfirmHint');
+  const syncMatch = () => {
+    const exp = DEL_CONFIRM.expected || '';
+    const numeric = /^\d+(?:\.\d+)?$/.test(exp);
+    const val = inp ? inp.value : '';
+    /* the exact name, or simply DELETE — a long customer name is hard to type on a phone (2026-12-13).
+       Not for the dangerous ones (anything with a warning: payments, erase all, restore): those
+       still need the exact name. */
+    const matched = !!exp && (delConfirmNorm(val, numeric) === delConfirmNorm(exp, numeric) || (DEL_CONFIRM.easy && delConfirmNorm(val) === 'delete'));
+    if (okBtn) okBtn.disabled = !matched;
+    if (inp) inp.classList.toggle('is-matched', matched);
+    if (hint) {
+      hint.classList.toggle('is-matched', matched);
+      hint.textContent = matched
+        ? 'Confirmed — press delete to remove it permanently'
+        : (val.trim() ? 'Keep typing: ' + exp + (DEL_CONFIRM.easy ? ' — or the word DELETE' : '') : (DEL_CONFIRM.easy ? 'Type the name above, or the word DELETE, to unlock delete' : 'Type the exact name above to unlock delete'));
+    }
+    return matched;
+  };
+  if (inp) {
+    inp.addEventListener('input', syncMatch);
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && syncMatch()) {
+        e.preventDefault();
+        finishDeleteConfirm(true);
+      }
+    });
+  }
+  if ($('delConfirmCancel')) $('delConfirmCancel').addEventListener('click', () => finishDeleteConfirm(false));
+  if ($('delConfirmClose')) $('delConfirmClose').addEventListener('click', () => finishDeleteConfirm(false));
+  if (okBtn) okBtn.addEventListener('click', () => { if (syncMatch()) finishDeleteConfirm(true); });
+  if ($('delConfirmAltBtn')) {
+    $('delConfirmAltBtn').addEventListener('click', () => {
+      const fn = DEL_CONFIRM.onAlt;
+      finishDeleteConfirm(false);
+      if (typeof fn === 'function') fn();
+    });
+  }
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) finishDeleteConfirm(false); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !dlg.hidden) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      finishDeleteConfirm(false);
+    }
+  }, true);
+}
+
+function confirmDangerDelete(opts) {
+  opts = opts || {};
+  bindDeleteConfirm();
+  const dlg = $('deleteConfirmDialog');
+  if (!dlg) return Promise.resolve(false);
+  if (typeof DEL_CONFIRM.resolver === 'function') {
+    const prev = DEL_CONFIRM.resolver;
+    DEL_CONFIRM.resolver = null;
+    prev(false);
+  }
+  const expected = String(opts.expected || '').trim() || 'DELETE';
+  DEL_CONFIRM.expected = expected;
+  /* DELETE also unlocks ordinary deletes; the dangerous ones (a DANGER / STOP warning, or a
+     fixed safety word like ERASE EVERYTHING) still need exactly what is shown */
+  DEL_CONFIRM.easy = !opts.strict && !/^\s*(DANGER|STOP)\b/i.test(String(opts.warn || '')) &&
+    ['DELETE', 'ERASE EVERYTHING', 'REPLACE', 'UNDO IMPORT', 'RESET'].indexOf(expected) < 0;
+  if ($('delConfirmEasy')) $('delConfirmEasy').hidden = !DEL_CONFIRM.easy;
+  DEL_CONFIRM.onAlt = typeof opts.onAlt === 'function' ? opts.onAlt : null;
+
+  if ($('delConfirmTitle')) $('delConfirmTitle').textContent = opts.title || ('Delete ' + expected + '?');
+  if ($('delConfirmSub')) {
+    $('delConfirmSub').textContent = opts.sub || '';
+    $('delConfirmSub').hidden = !opts.sub;
+  }
+  const warnBox = $('delConfirmWarn');
+  if (warnBox) {
+    warnBox.hidden = !opts.warn;
+    if ($('delConfirmWarnText')) $('delConfirmWarnText').textContent = opts.warn || '';
+    const altWrap = $('delConfirmAltWrap');
+    if (altWrap) {
+      altWrap.hidden = !DEL_CONFIRM.onAlt;
+      if ($('delConfirmAltBtn') && opts.altLabel) $('delConfirmAltBtn').textContent = opts.altLabel;
+    }
+  }
+  if ($('delConfirmExpected')) $('delConfirmExpected').textContent = expected;
+  const okBtn = $('delConfirmOk');
+  if (okBtn) {
+    okBtn.textContent = opts.btnLabel || 'Permanently delete';
+    okBtn.disabled = true;
+  }
+  const inp = $('delConfirmInput');
+  if (inp) {
+    inp.value = '';
+    inp.classList.remove('is-matched');
+  }
+  if ($('delConfirmHint')) {
+    $('delConfirmHint').classList.remove('is-matched');
+    $('delConfirmHint').textContent = DEL_CONFIRM.easy ? 'Type the name above, or the word DELETE, to unlock delete' : 'Type the exact name above to unlock delete';
+  }
+  dlg.hidden = false;
+  if (inp) setTimeout(() => { try { inp.focus(); } catch (e) {} }, 25);
+  return new Promise((resolve) => { DEL_CONFIRM.resolver = resolve; });
+}
 function showView(name, opts) {
   opts = opts || {};
   if (!VIEWS.includes(name)) name = 'home';
@@ -2468,7 +2607,7 @@ function moreRow(list, total, shown, colspan) {
    --------------------------------------------------------- */
 const FIELD_MAP = {
   q_docType: 'docType', q_number: 'number', q_date: 'date', q_validUntil: 'validUntil',
-  q_category: 'category', q_status: 'status', q_reference: 'reference',
+  q_category: 'category', q_status: 'status', q_reference: 'reference', q_poNo: 'poNo', q_poDate: 'poDate',
   q_sideNote: 'sideNote', q_vehicle: 'vehicle', q_qtyTotal: 'qtyTotalText',
   q_ewayNo: 'ewayNo', q_transporter: 'transporter', q_distance: 'distance',
   q_notes: 'notes', q_terms: 'terms',
@@ -3227,8 +3366,27 @@ function bindLines() {
       return;
     }
     if (!e.target.matches('[data-del]')) return;
-    const { tr } = lineFor(e.target);
-    Q.lines = Q.lines.filter((x) => x.id !== tr.dataset.id);
+    const { tr, line } = lineFor(e.target);
+    const lineId = tr && tr.dataset.id;
+    if (!lineId) return;
+    if (line && (printableLine(line) || line.sectionHeading)) {
+      const desc = String(line.description || '').trim();
+      const token = shortDeleteToken(desc || 'DELETE', 32);
+      confirmDangerDelete({
+        title: line.sectionHeading ? 'Remove section heading?' : 'Remove item row?',
+        sub: [desc || '(blank)', line.qty ? line.qty + ' ' + (line.unit || '') : '', num(line.unitPrice) ? money(lineAmount(line)) : ''].filter(Boolean).join(' · '),
+        warn: 'Removes this row and its entered price/description from the current document.',
+        expected: token,
+        btnLabel: 'Remove row'
+      }).then((yes) => {
+        if (!yes) return;
+        Q.lines = Q.lines.filter((x) => x.id !== lineId);
+        renderLines();
+        refresh();
+      });
+      return;
+    }
+    Q.lines = Q.lines.filter((x) => x.id !== lineId);
     renderLines();
     refresh();
   });
@@ -3296,6 +3454,7 @@ function refresh(skipLineAmounts) {
   if (t.otherCharges) rows.push(tpRow('Other charges', money(t.otherCharges)));
   t.taxRows.forEach((x) => rows.push(tpRow(x.label + ' @ ' + fmtNum(x.rate, 2) + '%', money(x.amount))));
   if (t.taxRows.length) rows.push(tpRow('Total incl. taxes', money(t.totalIncl)));
+  if (roundOffOf(t)) rows.push(tpRow('Round off', fmtRoundOff(roundOffOf(t))));
   $('totalsPreview').innerHTML = rows.join('') +
     '<div class="tp-row grand"><span>Grand total</span><span>' + esc(money(t.grand)) + '</span></div>';
 
@@ -3461,6 +3620,20 @@ function shownLines() {
 
 /* Renders the document for whichever template it uses, then paints the sheet. Each
    layout builds its own markup; nothing here inspects the document title. */
+/** The letterhead size as a factor (Settings → Logo & page, or the assistant: "header a little bigger"). */
+const HEAD_PCT_MIN = 80, HEAD_PCT_MAX = 130;
+function headScale() {
+  const p = num(DB.settings && DB.settings.headPct) || 100;
+  return Math.min(HEAD_PCT_MAX, Math.max(HEAD_PCT_MIN, p)) / 100;
+}
+
+/** What rounding the grand total to a whole rupee added (+) or took off (−); 0 when not rounded. */
+function roundOffOf(t) {
+  const d = round2(num(t.grand) - num(t.totalIncl));
+  return Math.abs(d) >= 0.005 ? d : 0;
+}
+const fmtRoundOff = (d) => (d > 0 ? '+' : '−') + Math.abs(d).toFixed(2);   /* paise always shown: −0.40, not −0.4 */
+
 function renderDocument() {
   const s = DB.settings;
   const H = [];
@@ -3471,6 +3644,7 @@ function renderDocument() {
   sheet.style.setProperty('--accent', s.colors.accent);
   sheet.style.setProperty('--title', s.colors.title);
   sheet.style.setProperty('--fs', (num(s.docFontPt) || 10) + 'pt');
+  sheet.style.setProperty('--hs', String(headScale()));
   /* the layout id is on the sheet so document.css can style per template */
   sheet.setAttribute('data-layout', template(Q).id);
   sheet.innerHTML = H.join('');
@@ -3523,6 +3697,11 @@ function renderGridForm(H, opt) {
   }
   if (Q.reference) {
     H.push('<tr><td><div class="v">REFERENCE</div><div class="v">' + esc(Q.reference) + '</div></td></tr>');
+  }
+  /* the customer's purchase order (2026-12-13) — most engineering customers need it on the invoice */
+  if (String(Q.poNo || '').trim()) {
+    H.push('<tr><td><div class="v">PO NO</div><div class="v">' + esc(String(Q.poNo).trim()) +
+           (Q.poDate ? ' dt ' + esc(fmtDate(Q.poDate)) : '') + '</div></td></tr>');
   }
   if (co.iec) {
     H.push('<tr><td><div class="k">IEC No.</div><div class="v">' + esc(co.iec) + '</div></td></tr>');
@@ -3623,6 +3802,10 @@ function renderGridForm(H, opt) {
   if (t.taxRows.length) {
     H.push('<tr><td colspan="2" class="d-taxrow">Total incl. Taxes</td>' +
            '<td colspan="' + RIGHT + '" class="d-taxamt">' + esc(fmtAmount(t.totalIncl)) + '</td></tr>');
+  }
+  if (roundOffOf(t)) {
+    H.push('<tr><td colspan="2" class="d-taxrow">Round off</td>' +
+           '<td colspan="' + RIGHT + '" class="d-taxamt">' + esc(fmtRoundOff(roundOffOf(t))) + '</td></tr>');
   }
 
   /* ---- words + grand total ---- */
@@ -3774,7 +3957,8 @@ function renderLayoutC(H) {
   if (t.discount) totRow('Less discount', '−' + fmtAmount(t.discount));
   if (t.otherCharges) totRow('Other charges', fmtAmount(t.otherCharges));
   t.taxRows.forEach((x) => totRow(x.label + ' @ ' + fmtNum(x.rate, 2) + '%', fmtAmount(x.amount)));
-  if (t.taxRows.length || t.discount || t.otherCharges) totRow('GRAND TOTAL', fmtAmount(t.grand), 'grand');
+  if (roundOffOf(t)) totRow('Round off', fmtRoundOff(roundOffOf(t)));
+  if (t.taxRows.length || t.discount || t.otherCharges || roundOffOf(t)) totRow('GRAND TOTAL', fmtAmount(t.grand), 'grand');
 
   if (s.showAmountWords) {
     H.push('<tr><td colspan="' + NCOLS + '">' +
@@ -4533,36 +4717,40 @@ function bindHistory() {
       if (b.id === 'btnHistEmptyNew') { closeRowMenus(); return $('btnNewQuote').click(); }
       if (b.dataset.delq) {
         closeRowMenus();
-        const q = DB.quotes.find((x) => x.id === b.dataset.delq);
+        const docId = b.dataset.delq;
+        const q = DB.quotes.find((x) => x.id === docId);
         if (!q) return;
-        const label = q.number || (q.sourceFile ? 'the document from ' + q.sourceFile
-                                                : 'this document');
-        /* An imported document is real business history. Nothing about what delete does has
-           changed — but a historical record should not go without being told what it is. */
-        const ask = q.imported
-          ? 'Delete ' + label + '?\n\nThis is a historical document read in from the old SSV ' +
-            'files. Removing it here does not touch the original file, but it cannot be ' +
-            'undone in the app.'
-          : 'Delete ' + label + '? This cannot be undone.';
-        /* an issued invoice with money against it: say what goes with it, and offer the
-           credit note, which is what GST expects instead of a deletion */
+        const label = q.number || (q.sourceFile ? 'the document from ' + q.sourceFile : 'this document');
+        const confirmName = String(q.number || '').trim() || String(q.sourceFile || '').trim() || String((q.customer && q.customer.name) || '').trim() || 'DELETE';
         const pays = paymentsOf(q), cns = creditNotesFor(q.id);
-        if (template(q).key === 'invoice' && q.committed && (pays.length || cns.length)) {
-          const msg = 'STOP — ' + label + ' has ' +
+        const hasMoney = template(q).key === 'invoice' && q.committed && (pays.length || cns.length);
+        const warn = hasMoney
+          ? 'STOP — ' + label + ' has ' +
             (pays.length ? pays.length + ' payment(s) of ' + money(paidOf(q)) + ' recorded' : '') +
             (pays.length && cns.length ? ' and ' : '') +
-            (cns.length ? cns.length + ' credit note(s) against it' : '') + '.\n\n' +
-            'Deleting it removes those payments from your books too.\n\n' +
-            'For GST, an issued invoice should be cancelled with a CREDIT NOTE, not deleted. ' +
-            'Press Cancel and use "Make credit note" instead.\n\nType DELETE to delete it anyway:';
-          const typed = prompt(msg, '');
-          if (String(typed || '').trim().toUpperCase() !== 'DELETE') return;
-        } else if (!confirm(ask)) return;
-        DB.quotes = DB.quotes.filter((x) => x.id !== b.dataset.delq);
-        removeRec('documents', b.dataset.delq);
-        save();
-        renderHistory();
-        toast('Deleted');
+            (cns.length ? cns.length + ' credit note(s) against it' : '') +
+            '. Deleting it removes those payments from your books too. For GST, an issued invoice should be cancelled with a Credit Note instead.'
+          : (q.imported
+            ? 'This is a historical document read in from your saved SSV files. Removing it here does not touch the original file, but cannot be undone in the app.'
+            : 'This permanently removes the document from this device and cloud backups. This cannot be undone.');
+        const total = q.frozenTotals ? money(q.frozenTotals.grand) : money(computeTotals(q).grand);
+        const sub = [TYPE_LABEL[template(q).key], q.customer && q.customer.name, fmtDate(q.date), total].filter(Boolean).join(' · ');
+        confirmDangerDelete({
+          title: 'Delete ' + label + '?',
+          sub: sub,
+          warn: warn,
+          expected: confirmName,
+          btnLabel: 'Delete document',
+          altLabel: hasMoney ? 'Make credit note instead' : '',
+          onAlt: hasMoney ? () => makeCreditNoteFrom(docId) : null
+        }).then((yes) => {
+          if (!yes) return;
+          DB.quotes = DB.quotes.filter((x) => x.id !== docId);
+          removeRec('documents', docId);
+          save();
+          renderHistory();
+          toast('Deleted');
+        });
       }
       return;
     }
@@ -5032,22 +5220,27 @@ function deleteProduct(id) {
   if (hist.length) bits.push(hist.length + (hist.length === 1 ? ' saved rate' : ' saved rates'));
   if (num(it.useCount)) bits.push('used ' + num(it.useCount) +
     (num(it.useCount) === 1 ? ' time' : ' times'));
-  const ask = 'Delete ' + label + '?\n\n' +
-    (bits.length ? 'It has ' + bits.join(' and ') + '. ' : '') +
-    (it.imported
-      ? 'It came in from the old SSV files. Removing it here does not touch the original ' +
-        'file, but it cannot be undone in the app.'
-      : 'This cannot be undone.');
-  if (!confirm(ask)) return;
-  DB.items = DB.items.filter((x) => x.id !== id);
-  removeRec('products', id);
-  acInvalidate();
-  save();
-  if (PROD_ID === id) closeProduct();
-  renderItemFacets();
-  renderItems();
-  refreshPickers();
-  toast('Deleted');
+  const warn = (it.imported
+    ? 'Imported from historical SSV files (removing it here leaves original files untouched). '
+    : '') + 'Deleting removes this product and its saved rate history from your Price List.';
+  confirmDangerDelete({
+    title: 'Delete product?',
+    sub: [label].concat(bits).join(' · '),
+    warn: warn,
+    expected: shortDeleteToken(it.description || 'DELETE', 36),
+    btnLabel: 'Delete product'
+  }).then((yes) => {
+    if (!yes) return;
+    DB.items = DB.items.filter((x) => x.id !== id);
+    removeRec('products', id);
+    acInvalidate();
+    save();
+    if (PROD_ID === id) closeProduct();
+    renderItemFacets();
+    renderItems();
+    refreshPickers();
+    toast('Deleted');
+  });
 }
 
 /* ---------------------------------------------------------
@@ -5107,14 +5300,23 @@ function bindCustomers() {
 
     if (b.dataset.editc) openCustDialog(c);
     else if (b.dataset.delc) {
-      if (confirm('Delete “' + c.name + '”? Saved documents keep their own copy of the address.')) {
-        DB.customers = DB.customers.filter((x) => x.id !== id);
-        removeRec('customers', id);
+      const cid = id;
+      confirmDangerDelete({
+        title: 'Delete customer “' + (c.name || 'Unnamed') + '”?',
+        sub: [c.gstin && 'GSTIN ' + c.gstin, c.phone && 'Cell ' + c.phone, c.state].filter(Boolean).join(' · '),
+        warn: 'Removes this customer from your directory. Saved documents keep their own copy of the billing address.',
+        expected: String(c.name || '').trim() || 'DELETE',
+        btnLabel: 'Delete customer'
+      }).then((yes) => {
+        if (!yes) return;
+        DB.customers = DB.customers.filter((x) => x.id !== cid);
+        removeRec('customers', cid);
         acInvalidate();
         save();
         renderCustomers();
         refreshPickers();
-      }
+        toast('Customer deleted');
+      });
     } else if (b.dataset.newfor) {
       Q = newQuote();
       Q.customerId = c.id;
@@ -5733,6 +5935,7 @@ const SET_MAP = {
   s_logoHeight: ['logoHeightMm', null, 'num'],
   s_useBoilerOnQuotation: ['useBoilerOnQuotation', null, 'bool'],
   s_docFont: ['docFontPt', null, 'num'],
+  s_headPct: ['headPct', null, 'num'],
 
   s_docTitle: ['docTitle'], s_numFormat: ['numberFormat'], s_prefix: ['prefix'],
   s_nextSeq: ['nextSeq', null, 'num'], s_pad: ['pad', null, 'num'],
@@ -5880,13 +6083,20 @@ function bindSettings() {
   $('importFile').addEventListener('change', importBackup);
   $('btnExportCsv').addEventListener('click', exportCsv);
   $('btnWipe').addEventListener('click', () => {
-    if (!confirm('Erase ALL data — settings, customers, price list and every document?')) return;
-    if (!confirm('Really erase everything? Take a backup first if you are not sure.')) return;
-    /* The old localStorage database is deliberately LEFT ALONE — it is the rollback for
-       the move to IndexedDB, and removing it is not this button's job. The migrated flag
-       survives too, so the next launch honours the erase instead of restoring everything
-       from the very database this was meant to clear. */
-    SSVStore.clearAll().then(() => location.reload(), () => location.reload());
+    confirmDangerDelete({
+      title: 'Erase ALL local data?',
+      sub: DB.quotes.length + ' documents · ' + DB.customers.length + ' customers · ' + DB.items.length + ' products',
+      warn: 'DANGER — Permanently erases all settings, customers, price list items, bills, and documents stored on this device. Download a backup first if you are not sure.',
+      expected: 'ERASE EVERYTHING',
+      btnLabel: 'Erase all data'
+    }).then((yes) => {
+      if (!yes) return;
+      /* The old localStorage database is deliberately LEFT ALONE — it is the rollback for
+         the move to IndexedDB, and removing it is not this button's job. The migrated flag
+         survives too, so the next launch honours the erase instead of restoring everything
+         from the very database this was meant to clear. */
+      SSVStore.clearAll().then(() => location.reload(), () => location.reload());
+    });
   });
 }
 
@@ -5925,12 +6135,24 @@ function bindImagePicker(btnId, fileId, clearId, previewId, key, emptyText) {
     r.readAsDataURL(f);
   });
   $(clearId).addEventListener('click', () => {
-    DB.settings[key] = '';
-    if (key === 'signatureDataUrl') DB.settings.signatureRemoved = true;
-    touchSettings();
-    save();
-    renderImgPreview(previewId, '', emptyText);
-    renderDocument();
+    if (!DB.settings[key]) { toast('Already removed'); return; }
+    const isSig = key === 'signatureDataUrl';
+    confirmDangerDelete({
+      title: isSig ? 'Remove authorized signature?' : 'Remove company stamp?',
+      sub: 'Prints on quotations, invoices, and delivery challans',
+      warn: 'Removes this image from your saved settings until you upload a replacement.',
+      expected: isSig ? 'SIGNATURE' : 'STAMP',
+      btnLabel: 'Remove image'
+    }).then((yes) => {
+      if (!yes) return;
+      DB.settings[key] = '';
+      if (isSig) DB.settings.signatureRemoved = true;
+      touchSettings();
+      save();
+      renderImgPreview(previewId, '', emptyText);
+      renderDocument();
+      toast(isSig ? 'Signature removed' : 'Stamp removed');
+    });
   });
 }
 
@@ -6316,16 +6538,23 @@ function cloudVerifyTokenHash(tokenHash, type) {
     .then((s) => { cloudKeepSession(s); return s; });
 }
 /** A valid access token, refreshed when it is about to run out. Signs out if refresh is refused. */
+/* One renewal at a time (2026-12-13): Supabase accepts each refresh token ONCE, so two parts of
+   the app renewing together (the backup and the Drive check) made the second one fail — and a
+   failed renewal signs the device out. Everyone waiting now shares the one renewal. */
+let cloudRenewing = null;
 function cloudToken() {
   const s = cloudSession();
   if (!s) return Promise.reject(new Error('Not signed in'));
   if (s.expiresAt - 60000 > Date.now()) return Promise.resolve(s.access);
-  return cloudFetch('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: JSON.stringify({ refresh_token: s.refresh }) })
-    .then((n) => { cloudKeepSession(n); return n.access_token; })
+  if (cloudRenewing) return cloudRenewing;
+  cloudRenewing = cloudFetch('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: JSON.stringify({ refresh_token: s.refresh }) })
+    .then((n) => { cloudRenewing = null; cloudKeepSession(n); return n.access_token; })
     .catch((e) => {
+      cloudRenewing = null;
       if (e.status === 400 || e.status === 401) { cloudLsSet(CLOUD_SES_KEY, null); cloudSet('signedout', 'Signed out — please sign in again'); }
       throw e;
     });
+  return cloudRenewing;
 }
 function cloudSignOut() {
   const s = cloudSession();
@@ -6403,8 +6632,179 @@ function cloudBackupNow(force) {
   }).then((done) => {
     cloudBusy = false;
     if (cloudAgain) { cloudAgain = false; cloudBackupSoon(); }
+    else driveMaybe();          /* about once a day this also lands a copy in Google Drive */
     return done;
   });
+}
+
+/* =========================================================
+   Google Drive copy (2026-12-13)
+   A second, separate home for the backups. Connect once (the website on a PC — Google does not
+   allow its sign-in window inside the phone or Windows app); after that EVERY signed-in device,
+   phone included, asks the server about once a day to copy the newest cloud backup into the
+   "SSV Backups" folder in Drive. The server holds Google's permission (encrypted); this device
+   never sees it. The files are ssv-backup-…json.gz — More → Restore / Merge reads them as is.
+   ========================================================= */
+const DRIVE_LS_KEY = 'ssv.drive';
+const DRIVE_EVERY_MS = 20 * 3600e3;    /* a fresh Drive copy about once a day */
+const DRIVE_ASK_MS = 3600e3;           /* ask the server for the Drive status at most hourly */
+const DRIVE = { busy: false, error: '', info: cloudLsGet(DRIVE_LS_KEY) };
+
+const driveUrl = (action) => assistUrl().replace(/\/api\/assist$/, '/api/drive/' + action);
+const driveCanConnectHere = () => !mobile() && !desktop();
+
+function driveApi(action, body) {
+  return cloudToken().then((tok) => fetch(driveUrl(action), {
+    method: action === 'status' ? 'GET' : 'POST',
+    headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
+    body: action === 'status' ? undefined : JSON.stringify(body || {})
+  })).then((r) => r.json().catch(() => ({})).then((d) => {
+    if (!r.ok) throw new Error(d.error || ('The server answered ' + r.status));
+    return d;
+  }));
+}
+
+function driveRemember(info) {
+  DRIVE.info = Object.assign({ at: Date.now() }, info);
+  DRIVE.error = '';            /* the server's own last_error is the lasting record */
+  cloudLsSet(DRIVE_LS_KEY, DRIVE.info);
+  renderDrive();
+  return DRIVE.info;
+}
+
+function driveRefresh() {
+  if (DRIVE.asking) return DRIVE.asking;          /* one question to the server at a time */
+  DRIVE.asking = driveApi('status').then((d) => {
+    DRIVE.asking = null;
+    const st = d.status && !d.status.error ? d.status : null;
+    return driveRemember({ configured: !!d.configured, clientId: d.clientId || '', status: st, setupError: (d.status && d.status.error) || '' });
+  }, (e) => { DRIVE.asking = null; throw e; });
+  return DRIVE.asking;
+}
+
+/* the card is on screen: make sure what it says is not older than an hour */
+function driveStatusSoon() {
+  if (!cloudReady() || DRIVE.asking || DRIVE.busy) return;
+  if (DRIVE.info && Date.now() - (DRIVE.info.at || 0) < DRIVE_ASK_MS) return;
+  driveRefresh().catch((e) => { DRIVE.error = (e && e.message) || String(e); renderDrive(); });
+}
+
+const driveConnected = () => !!(DRIVE.info && DRIVE.info.status && DRIVE.info.status.connected);
+const driveLastMs = () => { const s = DRIVE.info && DRIVE.info.status; return s && s.last_backup_at ? Date.parse(s.last_backup_at) : 0; };
+
+/** Called after every cloud backup: copies to Drive when a day has passed since the last copy. */
+function driveMaybe() {
+  if (!cloudReady() || DRIVE.busy) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  const fresh = DRIVE.info && Date.now() - (DRIVE.info.at || 0) < DRIVE_ASK_MS;
+  (fresh ? Promise.resolve(DRIVE.info) : driveRefresh()).then((i) => {
+    if (!i || !i.configured || !driveConnected()) return;
+    if (Date.now() - driveLastMs() < DRIVE_EVERY_MS) return;
+    return driveBackupNow(true);
+  }).catch(() => {});
+}
+
+function driveBackupNow(quiet) {
+  if (DRIVE.busy) return Promise.resolve(false);
+  DRIVE.busy = true; DRIVE.error = ''; renderDrive();
+  /* the server copies the NEWEST cloud backup — so send this device's latest work up first */
+  return Promise.resolve(cloudBackupNow(false)).catch(() => {})
+    .then(() => driveApi('backup'))
+    .then((d) => {
+      DRIVE.busy = false;
+      if (!d.ok) throw new Error(d.error || 'The Drive copy did not go through');
+      if (!quiet) toast(d.skipped ? 'Google Drive already has the newest backup (' + d.name + ')' : 'Copied to Google Drive — ' + d.name);
+      return driveRefresh().then(() => true);
+    })
+    .catch((e) => {
+      DRIVE.busy = false; DRIVE.error = (e && e.message) || String(e); renderDrive();
+      if (!quiet) toast('Google Drive: ' + DRIVE.error, true);
+      return false;
+    });
+}
+
+function loadGoogleSignIn() {
+  if (window.google && google.accounts && google.accounts.oauth2) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
+    s.onload = () => res();
+    s.onerror = () => rej(new Error('Google sign-in could not load — check the internet connection'));
+    document.head.appendChild(s);
+  });
+}
+
+function driveConnect() {
+  const i = DRIVE.info;
+  if (!i || !i.configured) { toast('Google Drive is not set up on the server yet (supabase/SETUP.md, step 10)', true); return; }
+  loadGoogleSignIn().then(() => new Promise((res, rej) => {
+    google.accounts.oauth2.initCodeClient({
+      client_id: i.clientId,
+      scope: 'https://www.googleapis.com/auth/drive.file',   /* only files this app makes — nothing else in Drive */
+      ux_mode: 'popup',
+      callback: (r) => (r && r.code ? res(r.code) : rej(new Error((r && (r.error_description || r.error)) || 'Google did not connect'))),
+      error_callback: (e) => rej(new Error(e && e.type === 'popup_closed' ? 'The Google window was closed before finishing'
+        : e && e.type === 'popup_failed_to_open' ? 'The browser blocked the Google window — allow pop-ups for this site' : 'Google sign-in failed'))
+    }).requestCode();
+  })).then((code) => {
+    DRIVE.busy = true; renderDrive();
+    return driveApi('connect', { code: code });
+  }).then((d) => {
+    DRIVE.busy = false;
+    toast('Google Drive connected' + (d.google_email ? ' — ' + d.google_email : '') + '. Making the first copy…');
+    return driveRefresh().then(() => driveBackupNow(false));
+  }).catch((e) => {
+    DRIVE.busy = false; renderDrive();
+    toast('Google Drive: ' + ((e && e.message) || e), true);
+  });
+}
+
+function driveDisconnect() {
+  if (!confirm('Stop copying backups to Google Drive?\n\nThe files already in your Drive stay there.')) return;
+  DRIVE.busy = true; renderDrive();
+  driveApi('disconnect').then(() => { DRIVE.busy = false; toast('Google Drive disconnected'); return driveRefresh(); })
+    .catch((e) => { DRIVE.busy = false; renderDrive(); toast('Google Drive: ' + ((e && e.message) || e), true); });
+}
+
+function renderDrive() {
+  const box = $('driveBox');
+  if (!box) return;
+  driveStatusSoon();
+  const i = DRIVE.info, st = i && i.status, connected = driveConnected();
+  const reconnect = connected && /connect google drive again|permission was removed/i.test((st && st.last_error) || DRIVE.error || '');
+  let text;
+  if (DRIVE.busy) text = 'Working with Google Drive…';
+  else if (!i) text = 'Checking Google Drive…';
+  else if (!i.configured) text = 'Not set up on the server yet — a one-time step (supabase/SETUP.md, step 10).';
+  else if (i.setupError) text = i.setupError;
+  else if (!connected) text = driveCanConnectHere()
+    ? 'Keep a copy of every day\'s backup in your own Google Drive, automatically.'
+    : 'Not connected yet. Connect it once from the website on a PC — this device then copies automatically.';
+  else {
+    text = 'Copies to the “SSV Backups” folder in ' + (st.google_email || 'Google Drive') + ' once a day.';
+    text += st.last_backup_at
+      ? ' Last copy ' + new Date(st.last_backup_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) + '.'
+      : ' No copy yet.';
+    if (st.last_error) text += ' Last attempt failed: ' + st.last_error;
+  }
+  if (DRIVE.error && !DRIVE.busy && !(st && st.last_error === DRIVE.error)) text += ' — ' + DRIVE.error;
+  $('driveStatus').textContent = text;
+  $('driveStatus').classList.toggle('is-warn', !DRIVE.busy && !!(DRIVE.error || (st && st.last_error)));
+  const conn = $('btnDriveConnect');
+  conn.hidden = !(i && i.configured) || !driveCanConnectHere() || (connected && !reconnect);
+  conn.textContent = reconnect ? 'Reconnect Google Drive' : 'Connect Google Drive';
+  $('btnDriveNow').hidden = !connected;
+  $('btnDriveOff').hidden = !connected;
+  ['btnDriveConnect', 'btnDriveNow', 'btnDriveOff'].forEach((id) => { $(id).disabled = DRIVE.busy; });
+}
+
+function bindDrive() {
+  if (!$('driveBox')) return;
+  $('btnDriveConnect').addEventListener('click', driveConnect);
+  $('btnDriveNow').addEventListener('click', () => driveBackupNow(false));
+  $('btnDriveOff').addEventListener('click', driveDisconnect);
+  /* for the automatic tests (tests/drive-ui-test.mjs): run the daily check on demand */
+  window.__ssvDrive = { maybe: driveMaybe, render: renderDrive, state: DRIVE };
 }
 
 function cloudListBackups() {
@@ -6605,6 +7005,7 @@ function renderCloud() {
       ' · ' + CLOUD.docs + ' document' + (CLOUD.docs === 1 ? '' : 's');
     else line = 'Backs up automatically a few seconds after every save.';
     $('cloudStatus').textContent = line;
+    renderDrive();
   }
   const c = cloudConfig();
   if (document.activeElement !== $('cloudUrl')) $('cloudUrl').value = c.url;
@@ -6938,6 +7339,7 @@ function handleAuthRedirect() {
 function bindCloud() {
   bindWebAuth();
   if (!$('cloudCard')) return;
+  bindDrive();
   let pendingEmail = '';
   $('btnCloudSaveCfg').addEventListener('click', () => {
     const url = $('cloudUrl').value.trim().replace(/\/+$/, ''), key = $('cloudKey').value.trim();
@@ -7208,17 +7610,21 @@ function closeMergeDialog() {
  * Steps 5 to 10. Either the merge completes and the database matches the plan, or the
  * database is exactly what it was before this function was called.
  */
-async function runMerge() {
+async function runMerge(opts) {
   const M = merging();
-  if (!M || !MERGE) return;
+  if (!M || !MERGE) return false;
+  const auto = !!(opts && opts.auto);
   const plan = MERGE.plan;
   /* off while the write is in flight, so a second press cannot start a second transaction */
-  mergeGoEnabled(false);
+  if (!auto) mergeGoEnabled(false);
 
-  /* 5. the pre-merge backup, written before anything else happens */
+  /* 5. the pre-merge backup, written before anything else happens. The automatic merge
+     (2026-12-13) skips the download: the cloud already keeps this device's copies. */
+  if (!auto) {
   const stampName = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   exportBackup('ssv-PRE-MERGE-' + (deviceLabel() || 'device').replace(/[^A-Za-z0-9]+/g, '-') +
                '-' + stampName + '.json');
+  }
 
   /* 6. what to put back if this goes wrong */
   const before = currentData();
@@ -7257,6 +7663,13 @@ async function runMerge() {
     normaliseDB();
     acInvalidate();
     await refreshConflicts();
+    if (auto) {
+      /* brought in quietly at start-up: whatever is open in the editor stays as it is */
+      fillSettings(); refreshPickers(); renderDeviceCard(); renderConflicts();
+      if (typeof renderHome === 'function' && $('view-home') && !$('view-home').hidden) renderHome();
+      MERGE = null;
+      return true;
+    }
     Q = DB.working ? mergeDefaults(DB.working, newQuote()) : newQuote();
     fillSettings(); refreshPickers(); fillEditor(); renderDeviceCard(); renderConflicts();
     closeMergeDialog();
@@ -7272,10 +7685,12 @@ async function runMerge() {
       }
       const back = await SSVStore.loadAll();
       const okAgain = back && SSVStore.fingerprint(back).hash === beforeHash;
+      if (auto) { MERGE = null; return false; }
       toast(okAgain
         ? 'Nothing was added — the merge was undone and this device is unchanged'
         : 'The merge failed AND could not be undone. Restore the backup just written.', true);
     } catch (e2) {
+      if (auto) { MERGE = null; return false; }
       toast('The merge failed. Restore the pre-merge backup that was just written.', true);
     }
     /* the dialog is still open on the same plan, so the button goes back to being available:
@@ -7433,47 +7848,41 @@ function pickBackup() {
 }
 
 /** One restore path, whichever way the file arrived. */
-function applyBackup(text, opts) {
+async function applyBackup(text, opts) {
   const quiet = !!(opts && opts.quiet);
   try {
-      const data = JSON.parse(text);
-      if (!data || typeof data !== 'object' || !data.settings) throw new Error('not a backup');
-      /* Spelled out, because this is the destructive one and it used to be the only one.
-         The counts are in the message so that replacing 199 documents with 3 cannot be
-         mistaken for adding 3. */
-      const have = (DB.quotes || []).length, coming = (data.quotes || []).length;
-      if (!quiet && !confirm('REPLACE ALL DATA ON THIS DEVICE?\n\n' +
-                   'This device has ' + have + ' document(s). They will be removed and ' +
-                   'replaced by the ' + coming + ' document(s) in this file.\n\n' +
-                   'To ADD the other device\'s work instead of replacing yours, cancel this ' +
-                   'and use "Add work from the other device".')) return;
+    const data = JSON.parse(text);
+    if (!data || typeof data !== 'object' || !data.settings) throw new Error('not a backup');
+    const have = (DB.quotes || []).length, coming = (data.quotes || []).length;
+    if (!quiet) {
+      const yes = await confirmDangerDelete({
+        title: 'Replace ALL data on this device?',
+        sub: have + ' current document(s) → ' + coming + ' document(s) in backup file',
+        warn: 'DANGER — Every existing document, customer, product, bill, and setting on this device will be permanently replaced by this backup file. To add another device\'s work without deleting, cancel and use "Add work from the other device".',
+        expected: 'REPLACE',
+        btnLabel: 'Replace all data'
+      });
+      if (!yes) return;
+    }
 
-      /* Where the file came from, taken off it before the data is used. This
-         installation keeps its OWN identity: restoring a PC backup onto the phone gives
-         the phone the PC's documents, not the PC's name — two physical devices sharing
-         one id is precisely the thing that would make a later sync unable to tell them
-         apart. What it records instead is that this data was made elsewhere. */
-      const origin = data._export || null;
-      delete data._export;
-      /* An older backup, or one made before _meta was excluded, may carry this
-         installation's bookkeeping. It is not ours and it is not business data. */
-      delete data._meta;
+    const origin = data._export || null;
+    delete data._export;
+    delete data._meta;
 
-      DB = mergeDefaults(data, defaultDB());
-      normaliseDB();
-      acInvalidate();
-      noteRestoredData(origin && origin.device, origin && origin.at);
-      /* a restore is all-or-nothing: a half-applied backup is worse than none */
-      saveAll();
-      Q = DB.working ? mergeDefaults(DB.working, newQuote()) : newQuote();
-      fillSettings();
-      refreshPickers();
-      fillEditor();
-      renderDeviceCard();
-      showView(quiet ? 'home' : 'editor');
-      toast(DEVICE && DEVICE.dataOrigin
-        ? 'Backup restored — this data was made on another device'
-        : 'Backup restored');
+    DB = mergeDefaults(data, defaultDB());
+    normaliseDB();
+    acInvalidate();
+    noteRestoredData(origin && origin.device, origin && origin.at);
+    saveAll();
+    Q = DB.working ? mergeDefaults(DB.working, newQuote()) : newQuote();
+    fillSettings();
+    refreshPickers();
+    fillEditor();
+    renderDeviceCard();
+    showView(quiet ? 'home' : 'editor');
+    toast(DEVICE && DEVICE.dataOrigin
+      ? 'Backup restored — this data was made on another device'
+      : 'Backup restored');
   } catch (err) {
     toast('That file is not a valid backup', true);
   }
@@ -7619,7 +8028,14 @@ async function undoImport() {
   let snap = null;
   try { snap = await SSVStore.getMeta(BACKUP_META); } catch (e) { snap = null; }
   if (!snap || !snap.raw) { toast('No pre-import backup is stored in this browser', true); return; }
-  if (!confirm(UNDO_IMPORT_PROMPT)) return;
+  const yes = await confirmDangerDelete({
+    title: 'Undo archive import?',
+    sub: 'Restores the pre-import snapshot stored in this browser',
+    warn: UNDO_IMPORT_PROMPT,
+    expected: 'UNDO IMPORT',
+    btnLabel: 'Undo import'
+  });
+  if (!yes) return;
   let restored;
   try { restored = mergeDefaults(JSON.parse(snap.raw), defaultDB()); }
   catch (e) { toast('The backup could not be read', true); return; }
@@ -9866,10 +10282,19 @@ function bindBills() {
     const id = tr.getAttribute('data-bill');
     if (e.target.closest('[data-bill-del]')) {
       const b = DB.bills.find((x) => x.id === id);
-      if (!b || !confirm('Delete this bill?\n\n' + b.party + ' · ' + (b.billNo || 'no number') + ' · ' + money(b.total))) return;
-      DB.bills = DB.bills.filter((x) => x.id !== id);
-      noteDeleted('bills', id);
-      touchMeta('bills'); save(); renderBills(); toast('Bill deleted');
+      if (!b) return;
+      confirmDangerDelete({
+        title: 'Delete bill?',
+        sub: [b.party, b.billNo || 'No bill number', fmtBillDate(b.date), money(b.total)].filter(Boolean).join(' · '),
+        warn: 'Permanently removes this bill / cash entry from Bills & Annual Registers.',
+        expected: String(b.billNo || '').trim() || String(b.party || '').trim() || 'DELETE',
+        btnLabel: 'Delete bill'
+      }).then((yes) => {
+        if (!yes) return;
+        DB.bills = DB.bills.filter((x) => x.id !== id);
+        noteDeleted('bills', id);
+        touchMeta('bills'); save(); renderBills(); toast('Bill deleted');
+      });
     } else editBill(id);
   });
   $('billPeriod').addEventListener('click', (e) => {
@@ -10821,11 +11246,20 @@ function initExcelHub() {
     const btnResetPur = $('btnResetPurchaseSample');
     if (btnResetPur) {
       btnResetPur.addEventListener('click', () => {
-        REG_PURCHASE_ENTRIES = [...SAMPLE_PURCHASE_BILLS_72];
-        PURCHASE_MONTH_FILTER = 'all';
-        renderRegPurchaseTable();
-        updateRegDualSummaries();
-        toast('Reset to 72 purchase vouchers (₹33,02,901)');
+        confirmDangerDelete({
+          title: 'Reset purchase register?',
+          sub: REG_PURCHASE_ENTRIES.length + ' current entries → 72 sample purchase vouchers',
+          warn: 'Replaces any unsaved edits, additions, or deletions in the Purchase Register table with the default 72 purchase vouchers.',
+          expected: 'RESET',
+          btnLabel: 'Reset register'
+        }).then((yes) => {
+          if (!yes) return;
+          REG_PURCHASE_ENTRIES = [...SAMPLE_PURCHASE_BILLS_72];
+          PURCHASE_MONTH_FILTER = 'all';
+          renderRegPurchaseTable();
+          updateRegDualSummaries();
+          toast('Reset to 72 purchase vouchers (₹33,02,901)');
+        });
       });
     }
 
@@ -10920,9 +11354,25 @@ function initExcelHub() {
         const delBtn = e.target.closest('[data-pur-del]');
         if (!delBtn) return;
         const idx = parseInt(delBtn.getAttribute('data-pur-del'), 10);
-        REG_PURCHASE_ENTRIES.splice(idx, 1);
-        renderRegPurchaseTable();
-        updateRegDualSummaries();
+        const entry = REG_PURCHASE_ENTRIES[idx];
+        if (!entry) return;
+        const inv = String(entry.invoiceNo || '').trim();
+        const seller = String(entry.seller || '').trim();
+        const token = shortDeleteToken(inv || seller || 'DELETE', 32);
+        confirmDangerDelete({
+          title: 'Delete purchase bill ' + (inv || seller || '') + '?',
+          sub: [seller, inv || 'No invoice no', entry.date, '₹' + (Number(entry.amount) || 0).toLocaleString('en-IN')].filter(Boolean).join(' · '),
+          warn: 'Removes this purchase entry from the Annual Purchase Register list.',
+          expected: token,
+          btnLabel: 'Delete bill'
+        }).then((yes) => {
+          if (!yes) return;
+          const realIdx = REG_PURCHASE_ENTRIES.indexOf(entry);
+          if (realIdx >= 0) REG_PURCHASE_ENTRIES.splice(realIdx, 1);
+          renderRegPurchaseTable();
+          updateRegDualSummaries();
+          toast('Purchase bill removed from register');
+        });
       });
     }
 
@@ -10947,9 +11397,25 @@ function initExcelHub() {
         const delBtn = e.target.closest('[data-sal-del]');
         if (!delBtn) return;
         const idx = parseInt(delBtn.getAttribute('data-sal-del'), 10);
-        REG_SALES_ENTRIES.splice(idx, 1);
-        renderRegSalesTable();
-        updateRegDualSummaries();
+        const entry = REG_SALES_ENTRIES[idx];
+        if (!entry) return;
+        const inv = String(entry.invoiceNo || '').trim();
+        const buyer = String(entry.seller || '').trim();
+        const token = shortDeleteToken(inv || buyer || 'DELETE', 32);
+        confirmDangerDelete({
+          title: 'Delete sales bill ' + (inv || buyer || '') + '?',
+          sub: [buyer, inv || 'No invoice no', entry.date, '₹' + (Number(entry.amount) || 0).toLocaleString('en-IN')].filter(Boolean).join(' · '),
+          warn: 'Removes this sales entry from the Annual Sales Register view.',
+          expected: token,
+          btnLabel: 'Delete bill'
+        }).then((yes) => {
+          if (!yes) return;
+          const realIdx = REG_SALES_ENTRIES.indexOf(entry);
+          if (realIdx >= 0) REG_SALES_ENTRIES.splice(realIdx, 1);
+          renderRegSalesTable();
+          updateRegDualSummaries();
+          toast('Sales bill removed from register');
+        });
       });
     }
 
@@ -11969,14 +12435,54 @@ async function extractDocumentFromFile(f, onProgress) {
 async function applySeriesReplacementPatch(patch) {
   if (!patch || !Array.isArray(patch.documents)) return;
   const replaceSet = new Set((patch.replaceNumbers || []).map((n) => String(n || '').trim().toUpperCase()).filter(Boolean));
+  const replaceSrcSet = new Set((patch.replaceSourceFiles || []).map((s) => String(s || '').trim()).filter(Boolean));
   const rmCustNames = new Set((patch.removeCustomerNames || []).map((n) => acNorm(n)).filter(Boolean));
   const mergeMap = patch.mergeGstinsTo && typeof patch.mergeGstinsTo === 'object' ? patch.mergeGstinsTo : {};
   const oldQuotes = (DB.quotes || []).filter((q) => q && !q.deleted && replaceSet.has(String(q.number || '').trim().toUpperCase()));
-  const ask = 'Apply verified D:\\SSV DOC update batch?\n\n' +
+
+  const rm = patch.restoreMissing && typeof patch.restoreMissing === 'object' ? patch.restoreMissing : null;
+  const rmQuotes = rm && Array.isArray(rm.quotes) ? rm.quotes : [];
+  const rmBills = rm && Array.isArray(rm.bills) ? rm.bills : [];
+  const rmItems = rm && Array.isArray(rm.items) ? rm.items : [];
+  const billNoNorm = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  const missingQuotesPlan = (() => {
+    if (!rmQuotes.length) return [];
+    const activeIds = new Set((DB.quotes || []).filter((q) => q && !q.deleted).map((q) => q.id));
+    const activeNumLay = new Set((DB.quotes || []).filter((q) => q && !q.deleted && q.number).map((q) => String(q.number).trim().toUpperCase() + '|' + (q.layout || '')));
+    const activeSrc = new Set((DB.quotes || []).filter((q) => q && !q.deleted && q.sourceFile).map((q) => String(q.sourceFile).trim()));
+    return rmQuotes.filter((bq) => {
+      if (!bq) return false;
+      const nUp = String(bq.number || '').trim().toUpperCase();
+      const src = String(bq.sourceFile || '').trim();
+      if ((nUp && replaceSet.has(nUp)) || (src && replaceSrcSet.has(src))) return false;
+      if (activeIds.has(bq.id)) return false;
+      if (nUp && activeNumLay.has(nUp + '|' + (bq.layout || ''))) return false;
+      if (src && activeSrc.has(src)) return false;
+      return true;
+    });
+  })();
+  const missingBillsPlan = (() => {
+    if (!rmBills.length) return [];
+    const haveId = new Set((DB.bills || []).filter(Boolean).map((b) => b.id));
+    const haveNoDt = new Set((DB.bills || []).filter((b) => b && b.billNo).map((b) => billNoNorm(b.billNo) + '|' + String(b.date || '') + '|' + Math.round(Number(b.total) || 0)));
+    const haveNoParty = new Set((DB.bills || []).filter((b) => b && b.billNo).map((b) => billNoNorm(b.billNo) + '|' + acNorm(b.party)));
+    return rmBills.filter((bb) => {
+      if (!bb) return false;
+      if (bb.id && haveId.has(bb.id)) return false;
+      const kNo = billNoNorm(bb.billNo);
+      if (kNo && haveNoDt.has(kNo + '|' + String(bb.date || '') + '|' + Math.round(Number(bb.total) || 0))) return false;
+      if (kNo && haveNoParty.has(kNo + '|' + acNorm(bb.party))) return false;
+      return true;
+    });
+  })();
+
+  const ask = 'Apply verified D:\\SSV DOC update' + (rm ? ' & missing-data recovery?' : ' batch?') + '\n\n' +
     '• Replaces ' + oldQuotes.length + ' existing invoice(s) in SER/041–050\n' +
     '• Loads ' + patch.documents.length + ' verified document(s) (SER/041–SER/050 + Sunrise Rice Quotation)\n' +
+    (rm ? '• Restores ' + missingQuotesPlan.length + ' missing historical doc(s) & ' + missingBillsPlan.length + ' missing bill(s) removed during testing\n' : '') +
     '• Cleans test/duplicate customers and updates Arunachala Shiva, JAR, and Sri Vijaya Ganapathi work-order ledgers.\n\n' +
-    'Everything else on this device stays untouched, and an automatic backup file will download first.';
+    'Everything else on this device (including custom quotations & payments) stays untouched, and an automatic backup file will download first.';
   if (!confirm(ask)) return;
 
   const stampName = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -11989,10 +12495,10 @@ async function applySeriesReplacementPatch(patch) {
     if (!q) return false;
     const nUp = String(q.number || '').trim().toUpperCase();
     const shouldDrop = (nUp && replaceSet.has(nUp)) ||
-      (patch.replaceSourceFiles && q.sourceFile && patch.replaceSourceFiles.includes(q.sourceFile));
+      (replaceSrcSet.size && q.sourceFile && replaceSrcSet.has(String(q.sourceFile).trim()));
     if (shouldDrop) {
       removedIds.add(q.id);
-      removeRec('quotes', q.id);
+      removeRec('documents', q.id);
       if (!DB.deletions.some((d) => d.store === 'documents' && d.id === q.id)) {
         DB.deletions.push({ store: 'documents', id: q.id, at: nowIso });
       }
@@ -12019,6 +12525,10 @@ async function applySeriesReplacementPatch(patch) {
         c.address = clean.address;
       }
       c.updatedAt = nowIso;
+      if (DB.deletions.some((d) => d.store === 'customers' && d.id === c.id)) {
+        DB.deletions = DB.deletions.filter((d) => !(d.store === 'customers' && d.id === c.id));
+        touchMeta('deletions');
+      }
     } else {
       c = blankCustomer();
       ['name', 'address', 'pin', 'state', 'phone', 'gstin', 'email'].forEach((f) => { c[f] = clean[f] || ''; });
@@ -12065,7 +12575,7 @@ async function applySeriesReplacementPatch(patch) {
     });
   }
 
-  // Insert verified documents
+  // Insert verified D:\SSV DOC documents
   patch.documents.forEach((ad) => {
     const g = String((ad.customer && ad.customer.gstin) || '').toUpperCase().trim();
     const n = acNorm((ad.customer && ad.customer.name) || '');
@@ -12073,6 +12583,59 @@ async function applySeriesReplacementPatch(patch) {
     const q = quoteFromArchive(ad, c ? c.id : '');
     DB.quotes.push(q);
   });
+
+  // Restore any missing baseline documents, bills, items, and signature removed during testing
+  const unTombstone = (store, id) => {
+    if (!id || !Array.isArray(DB.deletions)) return;
+    const before = DB.deletions.length;
+    DB.deletions = DB.deletions.filter((d) => !(d && d.store === store && d.id === id));
+    if (DB.deletions.length !== before) touchMeta('deletions');
+  };
+  let restoredQ = 0, restoredB = 0, restoredIt = 0;
+  missingQuotesPlan.forEach((bq) => {
+    const copy = JSON.parse(JSON.stringify(bq));
+    delete copy.deleted;
+    const g = String((copy.customer && copy.customer.gstin) || '').toUpperCase().trim();
+    const n = acNorm((copy.customer && copy.customer.name) || '');
+    const c = (g && custByGstin.get(g)) || (n && custByName.get(n)) || null;
+    if (c) copy.customerId = c.id;
+    copy.updatedAt = nowIso;
+    DB.quotes.push(copy);
+    unTombstone('documents', copy.id);
+    unTombstone('quotes', copy.id);
+    touchDoc(copy.id);
+    restoredQ++;
+  });
+  if (missingBillsPlan.length) {
+    missingBillsPlan.forEach((bb) => {
+      const copy = JSON.parse(JSON.stringify(bb));
+      DB.bills.push(copy);
+      unTombstone('bills', copy.id);
+      restoredB++;
+    });
+    touchMeta('bills');
+  }
+  if (rmItems.length) {
+    const haveItemKeys = new Set((DB.items || []).filter(Boolean).map((it) => itemKey(it)));
+    const haveItemIds = new Set((DB.items || []).filter(Boolean).map((it) => it.id));
+    rmItems.forEach((bi) => {
+      if (!bi) return;
+      if (bi.id && haveItemIds.has(bi.id)) return;
+      if (haveItemKeys.has(itemKey(bi))) return;
+      const copy = JSON.parse(JSON.stringify(bi));
+      DB.items.push(copy);
+      haveItemKeys.add(itemKey(copy));
+      unTombstone('products', copy.id);
+      unTombstone('items', copy.id);
+      touchProduct(copy.id);
+      restoredIt++;
+    });
+  }
+  if (rm && rm.signatureDataUrl && !DB.settings.signatureDataUrl) {
+    DB.settings.signatureDataUrl = rm.signatureDataUrl;
+    DB.settings.signatureRemoved = false;
+    touchSettings();
+  }
 
   // Update / merge verified Work Order Party Ledgers
   if (Array.isArray(patch.partyLedgers) && patch.partyLedgers.length) {
@@ -12099,11 +12662,18 @@ async function applySeriesReplacementPatch(patch) {
   acInvalidate();
   saveAll();
   refreshPickers();
+  fillSettings();
   renderHistory();
+  if (typeof renderBills === 'function') renderBills();
+  if (typeof initExcelHub === 'function') initExcelHub();
   renderCustomers();
+  renderItems();
   renderHomeSummary();
   showView('history');
-  toast('Loaded ' + patch.documents.length + ' verified documents (SER/041–SER/050 + Sunrise Quotation) and cleaned customers');
+  if (typeof cloudSaveSoon === 'function' && cloudReady()) cloudSaveSoon();
+  toast(rm
+    ? ('Synced ' + patch.documents.length + ' D:\\SSV DOC file(s) & restored ' + restoredQ + ' doc(s), ' + restoredB + ' bill(s), ' + restoredIt + ' product(s)')
+    : 'Loaded ' + patch.documents.length + ' verified documents (SER/041–SER/050 + Sunrise Quotation) and cleaned customers');
 }
 
 async function startDocUploadFiles(files) {
@@ -12130,7 +12700,7 @@ async function startDocUploadFiles(files) {
           renderDocUploadModal();
           continue;
         }
-      } catch (e) { toast('Could not read JSON file ' + f.name, true); continue; }
+      } catch (e) { console.error('[SSV Upload JSON]', e); toast('Could not read JSON file ' + f.name, true); continue; }
     }
     const isDocx = /\.docx$/i.test(low) || /wordprocessingml/i.test(f.type);
     const isXlsx = /\.xlsx$/i.test(low) || /spreadsheetml/i.test(f.type);
@@ -12249,7 +12819,26 @@ function bindDocUpload() {
   $('docUpLinesBody').addEventListener('click', (e) => {
     const del = e.target.closest('[data-up-del]');
     const item = DOCQ[0]; if (!del || !item || !item.doc) return;
-    item.doc.lines.splice(+del.getAttribute('data-up-del'), 1);
+    const idx = +del.getAttribute('data-up-del');
+    const row = item.doc.lines[idx];
+    if (row && (printableLine(row) || row.sectionHeading)) {
+      const desc = String(row.description || '').trim();
+      confirmDangerDelete({
+        title: 'Remove extracted item?',
+        sub: [desc || '(item)', row.qty, num(row.unitPrice) ? money(lineAmount(row)) : ''].filter(Boolean).join(' · '),
+        warn: 'Removes this item row before saving.',
+        expected: shortDeleteToken(desc || 'DELETE', 32),
+        btnLabel: 'Remove row'
+      }).then((yes) => {
+        if (!yes || DOCQ[0] !== item) return;
+        const realIdx = item.doc.lines.indexOf(row);
+        if (realIdx >= 0) item.doc.lines.splice(realIdx, 1);
+        if (!item.doc.lines.length) item.doc.lines.push(blankLine());
+        renderDocUpLines(item.doc);
+      });
+      return;
+    }
+    item.doc.lines.splice(idx, 1);
     if (!item.doc.lines.length) item.doc.lines.push(blankLine());
     renderDocUpLines(item.doc);
   });
@@ -13192,7 +13781,23 @@ function updateEditorExtras() {
 
 /** Quotation or proforma → GST invoice: a copy on the invoice form with today's date and
     the next invoice number; the original quotation prices remain untouched. */
-function makeInvoiceFrom(id) {
+function showUpdateBar() {
+  if ($('updateBar')) return;
+  const bar = document.createElement('div');
+  bar.id = 'updateBar';
+  bar.className = 'update-bar';
+  bar.setAttribute('role', 'status');
+  bar.innerHTML = '<span>A new version of the app is ready.</span>' +
+    '<button type="button" class="btn btn-small btn-primary" data-update-reload>Reload</button>' +
+    '<button type="button" class="icon-btn" data-update-later aria-label="Later">×</button>';
+  bar.addEventListener('click', (e) => {
+    if (e.target.closest('[data-update-reload]')) { try { saveSoon.flush(); } catch (x) { /* nothing pending */ } setTimeout(() => location.reload(), 150); }
+    if (e.target.closest('[data-update-later]')) bar.remove();
+  });
+  document.body.appendChild(bar);
+}
+
+function makeInvoiceFrom(id, sure) {
   const src = DB.quotes.find((x) => x.id === id);
   if (!src) return;
   const existing = (DB.quotes || []).filter((x) => x.id !== src.id && x.fromId === src.id && !x.deleted);
@@ -13200,7 +13805,7 @@ function makeInvoiceFrom(id) {
     ? '\n\nWarning: ' + existing.length + ' document(s) already created from this quotation (' +
       existing.map((e) => e.number || e.docType).join(', ') + '). Continue creating another invoice?'
     : '';
-  if (!confirm('Make a GST invoice from ' + (src.number || 'this document') + '?\n\nThe invoice gets today\'s date and the next invoice number. ' +
+  if (!(sure && !existing.length) && !confirm('Make a GST invoice from ' + (src.number || 'this document') + '?\n\nThe invoice gets today\'s date and the next invoice number. ' +
                'The ' + (TYPE_LABEL[template(src).key] || 'document').toLowerCase() + ' itself is kept as it is with original prices untouched.' + dupNote)) return;
   duplicateQuote(id, 'A');
   if (!Q || Q.id === id || template(Q).key !== 'invoice') return;
@@ -13579,10 +14184,20 @@ function bindMoney() {
     const b = e.target.closest('[data-paydel]'); if (!b) return;
     const q = DB.quotes.find((x) => x.id === MONEY.payId); if (!q) return;
     const p = paymentsOf(q).find((x) => x.id === b.dataset.paydel);
-    if (!p || !confirm('Remove the payment of ' + money(p.amount) + ' on ' + fmtBillDate(p.date) + '?')) return;
-    noteDeleted('payments', p.id, { doc: q.id });
-    setPayments(q.id, paymentsOf(q).filter((x) => x.id !== p.id));
-    renderPayDialog(); moneyRefresh(); toast('Payment removed');
+    if (!p) return;
+    const pid = p.id, qid = q.id;
+    confirmDangerDelete({
+      title: 'Remove payment?',
+      sub: [q.number || 'Invoice', money(p.amount), fmtBillDate(p.date), p.mode, p.note].filter(Boolean).join(' · '),
+      warn: 'Removing this payment increases the unpaid balance on the invoice and updates your Money ledger.',
+      expected: String(num(p.amount)),
+      btnLabel: 'Remove payment'
+    }).then((yes) => {
+      if (!yes) return;
+      noteDeleted('payments', pid, { doc: qid });
+      setPayments(qid, paymentsOf(q).filter((x) => x.id !== pid));
+      renderPayDialog(); moneyRefresh(); toast('Payment removed');
+    });
   });
 
   /* the statement dialog */
@@ -13752,7 +14367,7 @@ function pdfFromPage(html, name) {
         if (!vLines.length) continue;
         const bold = parseInt(cs.fontWeight, 10) >= 600 || /bold/i.test(cs.fontWeight);
         const italic = /italic/i.test(cs.fontStyle);
-        const pt = Math.max(5, Math.min(40, (parseFloat(cs.fontSize) || 13.33) * 0.75));
+        const pt = Math.max(5, Math.min(60, (parseFloat(cs.fontSize) || 13.33) * 0.75));   /* 60: room for a bigger letterhead */
         const col = pdfParseRgb(cs.color) || { r: 0, g: 0, b: 0 };
         const align = cs.textAlign === 'center' ? 'center' : (cs.textAlign === 'right' ? 'right' : 'left');
         vLines.forEach((vl) => {
@@ -14157,7 +14772,7 @@ function buildSheetDocxXml(sheet, mediaMap) {
       [...bEl.children].forEach((ln) => {
         const isB1 = ln.classList.contains('d-brand-1');
         const isB2 = ln.classList.contains('d-brand-2');
-        const pt = isB1 ? (isBoiler ? 34 : 35) : (isB2 ? (isBoiler ? 28 : 32) : 20);
+        const pt = Math.round((isB1 ? (isBoiler ? 34 : 35) : (isB2 ? (isBoiler ? 28 : 32) : 20)) * headScale() * 2) / 2;
         const sp = isB1 ? 65 : 8;
         brandParas.push(wP(wRun(ln.textContent, { pt: pt, bold: true, color: cBrand, spacingTw: sp }),
           { align: 'center', line: 228, lineRule: 'auto' }));
@@ -14173,7 +14788,7 @@ function buildSheetDocxXml(sheet, mediaMap) {
       : wRow(wCell(midCell, { w: DOCX_BODY_W, borders: 0, mar: marZero }), { cantSplit: true });
 
     const hlines = [...headEl.querySelectorAll('.d-hline')].map((el) =>
-      wP(wRun(el.textContent, { pt: 10, bold: true, color: cAccent }),
+      wP(wRun(el.textContent, { pt: Math.round(10 * headScale() * 2) / 2, bold: true, color: cAccent }),
         { align: 'center', before: el.classList.contains('tight') ? 16 : 24, line: 248 })
     ).join('');
     const row2 = hlines
@@ -14184,7 +14799,7 @@ function buildSheetDocxXml(sheet, mediaMap) {
 
   // Helper to convert any .d-items / .d-citems / .d-c2items / .d-hsn table using exact fixed mm columns summing to 10546 dxa
   const buildTableRows = (tbl, colsDxa, opts, mapColFn) => {
-    opts = opts || {};
+  opts = opts || {};
     const nCols = colsDxa.length;
     const sumCols = (from, span) => {
       let sum = 0;
@@ -14756,10 +15371,11 @@ function cloudLatest() {
 /** Bring the latest cloud copy onto an empty device — nothing here to lose, so no question. */
 function cloudLoadInto(b) {
   return cloudFetchBackup(b.id).then((data) => {
-    applyBackup(JSON.stringify(data), { quiet: true });
     cloudLsSet(CLOUD_LAST_KEY, b.created_at);
     cloudLsSet(CLOUD_HASH_KEY, null);
-    toast('Your data is here — ' + (b.doc_count || 0) + ' documents loaded from the cloud');
+    /* wait for the restore to finish before saying it is done (applyBackup became async) */
+    return Promise.resolve(applyBackup(JSON.stringify(data), { quiet: true }))
+      .then(() => toast('Your data is here — ' + (b.doc_count || 0) + ' documents loaded from the cloud'));
   });
 }
 
@@ -14785,13 +15401,46 @@ function cloudAfterSignIn() {
     .catch((e) => toast('Signed in, but the cloud could not be read: ' + e.message, true));
 }
 
+/* Newer work from another device comes in by itself (2026-12-13) — but only when that is
+   plainly safe: nothing in conflict, nothing removed, no number used twice, no fewer
+   documents than before. Anything else shows the "Add it" banner with its full preview, as
+   before. The merge itself is the same checked, undo-on-failure runMerge(). */
+function cloudAutoMerge(b) {
+  const M = merging();
+  if (!M || MERGE) { showCloudNewer(b); return Promise.resolve(false); }
+  return cloudFetchBackup(b.id).then((data) => {
+    if (!M.validate(data).ok) { showCloudNewer(b); return false; }
+    const from = data._export && data._export.device ? data._export.device : null;
+    if (from && DEVICE && from.deviceId === DEVICE.deviceId) return false;
+    const plan = M.plan(currentData(), data, { now: new Date().toISOString(), from: from });
+    const s = plan.summary;
+    const safe = !s.conflicts && !s.recordsRemoved && !(s.duplicateNumbers && s.duplicateNumbers.length) &&
+      s.after.documents >= s.before.documents;
+    if (!safe) { showCloudNewer(b); return false; }
+    MERGE = { plan: plan, from: from, exportedAt: data._export && data._export.at,
+              incomingBills: Array.isArray(data.bills) ? data.bills : [], incomingArchiveMeta: data.archiveMeta || null };
+    return runMerge({ auto: true }).then((done) => {
+      if (!done) { showCloudNewer(b); return false; }
+      cloudLsSet(CLOUD_LAST_KEY, b.created_at);
+      const d = s.documents || {};
+      if (d.add || d.updated) {
+        toast('Brought in the newer work from ' + (b.device_label || 'another device') + ' — ' +
+          (d.add ? d.add + ' new' : '') + (d.add && d.updated ? ', ' : '') + (d.updated ? d.updated + ' updated' : '') + ' document' + ((d.add + d.updated) === 1 ? '' : 's'));
+      }
+      return true;
+    });
+  }).catch(() => { showCloudNewer(b); return false; });
+}
+
 function cloudStartupCheck() {
   if (!cloudReady()) return;
   cloudLatest().then((b) => {
     if (!b) return cloudBackupNow(false);
     if (localIsEmpty()) return cloudLoadInto(b);
     const last = cloudLsGet(CLOUD_LAST_KEY) || '';
-    if (b.device_id !== (DEVICE && DEVICE.deviceId) && String(b.created_at) > String(last)) showCloudNewer(b);
+    if (b.device_id !== (DEVICE && DEVICE.deviceId) && String(b.created_at) > String(last)) {
+      return cloudAutoMerge(b).then(() => cloudBackupNow(false));
+    }
     return cloudBackupNow(false);
   }).catch(() => {});
 }
@@ -15933,6 +16582,596 @@ function docUpApplyAiResult(item, r, provider, fallbackFrom) {
   item.doc = doc;
 }
 
+/* =========================================================
+   18g. Assistant, part 2 (2026-12-13): questions, actions, memory, look, voice
+   All of this runs on THIS device from its own data — no AI, no internet, no quota:
+     · questions   "how much does ARMTEC owe", "who owes us", "sales this month",
+                   "last rate for 2 inch flange", "which quotations got no reply"
+     · actions     "received 50,000 from ARMTEC", "make invoice from quotation 45",
+                   "open INV/012", "send reminders to overdue customers"
+     · memory      "same as last time for ARMTEC", "usual items for ARMTEC", a daily summary
+     · look        "make the header a little bigger", "company name colour blue"
+   Anything that changes data shows a card first and happens only when its button is pressed
+   (the look changes at once, with Undo). Whatever is not recognised goes on to the AI as before.
+   ========================================================= */
+const AS2 = { cards: {}, n: 0, rec: null, listening: false, lang: 'en-IN' };
+const AS2_BRIEF_KEY = 'ssv.assist.brief';
+
+function as2Card(html, actions) {
+  const log = $('assistLog');
+  if (!log) return;
+  const id = 'c' + (++AS2.n);
+  AS2.cards[id] = actions || [];
+  const b = document.createElement('div');
+  b.className = 'as-msg as-assistant as-card';
+  b.innerHTML = html + ((actions && actions.length)
+    ? '<div class="as-actions">' + actions.map((a, i) => '<button type="button" class="btn btn-tiny' + (a.primary ? ' btn-primary' : '') +
+        '" data-as2="' + id + ':' + i + '">' + esc(a.label) + '</button>').join('') + '</div>'
+    : '');
+  log.appendChild(b);
+  log.scrollTop = log.scrollHeight;
+  ASSIST.msgs.push({ role: 'assistant', text: b.textContent.slice(0, 600) });
+  if (ASSIST.msgs.length > 40) ASSIST.msgs = ASSIST.msgs.slice(-40);
+}
+
+/* a row inside a card: text on the left, small buttons on the right */
+function as2Row(text, sub, btns) {
+  return '<div class="as2-row"><div><b>' + esc(text) + '</b>' + (sub ? '<small>' + esc(sub) + '</small>' : '') + '</div>' +
+    (btns ? '<div class="as2-row-btns">' + btns + '</div>' : '') + '</div>';
+}
+function as2RowBtn(id, i, label) { return '<button type="button" class="btn btn-tiny" data-as2="' + id + ':' + i + '">' + esc(label) + '</button>'; }
+
+/* words that say what is being asked, never part of a customer's or an item's name */
+const AS2_STOP = new Set(('HOW MUCH MANY DOES DID DO OWE OWES OWING OWED BALANCE BALANCES OUTSTANDING PENDING DUE DUES WHAT WHICH WHO WHOM IS ARE WAS THE FROM ' +
+  'FOR RECEIVED RECEIVE PAYMENT PAYMENTS PAID PAY GOT RECORD RECORDED COLLECTED RUPEES TODAY YESTERDAY SALES SOLD MONTH YEAR WEEK LAST THIS PREVIOUS SAME TIME ' +
+  'USUAL ITEMS ITEM RATE RATES PRICE PRICES GIVE GAVE GIVEN QUOTED ME SHOW OPEN FIND REMIND REMINDER REMINDERS WHATSAPP SEND OVERDUE CUSTOMER CUSTOMERS ALL ' +
+  'OUR US HAS HAVE THEM THEY THEIR BUYS BUY REGULAR ALWAYS NORMALLY AGAINST CASH BANK UPI CHEQUE NEFT GPAY PHONEPE BEFORE TIMES REPEAT ORDER MONEY TOTAL ' +
+  'INVOICE INVOICES QUOTATION QUOTATIONS CHALLAN CHALLANS PROFORMA THAT WITH LIKE PLEASE KINDLY AND NOT GOT REPLY REPLIED SUMMARY BAAKI BAKAYA ENTHA ' +
+  'LAKH LAKHS THOUSAND CRORE DELIVERY GST TAX MADE MAKE CREATE RAISE CONVERT').split(' '));
+function as2Clean(text) {
+  return String(text || '').replace(/[₹]/g, ' ').split(/\s+/)
+    .filter((w) => w && !AS2_STOP.has(acNorm(w).replace(/[^A-Z0-9]/g, '')) && !/^(rs\.?|inr|\d[\d,.]*[kl]?)$/i.test(w))
+    .join(' ');
+}
+
+/** Pick one entry by name. Returns {one} or {many} (a tie to ask about) or {} (no match). */
+function as2Pick(list, text, field) {
+  const hits = assistMatch(list, as2Clean(text), field || 'name', 6);
+  if (!hits.length) return {};
+  const words = assistWords(as2Clean(text));
+  const score = (x) => words.reduce((a, w) => a + ((acNorm(x[field || 'name']) || '').indexOf(w) >= 0 ? w.length : 0), 0);
+  const top = score(hits[0]);
+  const tied = hits.filter((h) => score(h) === top);
+  return tied.length === 1 ? { one: hits[0] } : { many: tied.slice(0, 5) };
+}
+
+/* customers who appear on our documents, whether or not they are saved in Customers */
+function as2Parties() {
+  const map = new Map();
+  (DB.customers || []).forEach((c) => map.set('id:' + c.id, { key: 'id:' + c.id, id: c.id, name: c.name, phone: c.phone || '' }));
+  (DB.quotes || []).forEach((q) => {
+    if (!q || !q.committed || q.deleted) return;
+    const k = moneyCustKey(q);
+    if (!map.has(k.k)) map.set(k.k, { key: k.k, id: q.customerId || '', name: k.name, phone: k.phone || '' });
+  });
+  return [...map.values()].filter((p) => String(p.name || '').trim());
+}
+const as2DocsOf = (p) => (DB.quotes || []).filter((q) => q && q.committed && !q.deleted && moneyCustKey(q).k === p.key)
+  .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.number).localeCompare(String(a.number)));
+
+/* ---- amounts, periods, document numbers ---- */
+function as2Amount(text) {
+  const t = String(text || '').toLowerCase().replace(/\S*\/\S*/g, ' ').replace(/(\d),(?=\d)/g, '$1');
+  const unit = '(k|thousand|l|lakh|lakhs|lac|lacs|cr|crore|crores)?';
+  const m = new RegExp('(?:₹|rs\\.?|inr|rupees?)\\s*(\\d+(?:\\.\\d+)?)\\s*' + unit + '\\b').exec(t) ||
+    new RegExp('(\\d+(?:\\.\\d+)?)\\s*' + unit + '\\s*(?:₹|rs\\b|rupees?|/-)').exec(t) ||
+    /(\d+(?:\.\d+)?)\s*(k|thousand|lakh|lakhs|lac|lacs|cr|crore|crores)\b/.exec(t) ||
+    /\b(\d{3,}(?:\.\d+)?)\b/.exec(t);
+  if (!m) return 0;
+  const mul = { k: 1e3, thousand: 1e3, l: 1e5, lakh: 1e5, lakhs: 1e5, lac: 1e5, lacs: 1e5, cr: 1e7, crore: 1e7, crores: 1e7 }[m[2] || ''] || 1;
+  return round2(parseFloat(m[1]) * mul);
+}
+
+const as2Iso = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+function as2Period(text, fallback) {
+  const t = String(text || '').toLowerCase(), today = todayISO();
+  const d = new Date(+today.slice(0, 4), +today.slice(5, 7) - 1, +today.slice(8, 10));
+  const fy = dashFyStart(today);
+  if (/\btoday\b|\bivvala\b|\beeroju\b/.test(t)) return { from: today, to: today, label: 'today' };
+  if (/\byesterday\b|\bninna\b/.test(t)) return { from: todayISO(-1), to: todayISO(-1), label: 'yesterday' };
+  if (/\blast week\b/.test(t)) { const s = new Date(d); s.setDate(d.getDate() - ((d.getDay() + 6) % 7) - 7); const e = new Date(s); e.setDate(s.getDate() + 6); return { from: as2Iso(s), to: as2Iso(e), label: 'last week' }; }
+  if (/\b(this )?week\b/.test(t)) { const s = new Date(d); s.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return { from: as2Iso(s), to: today, label: 'this week' }; }
+  if (/\blast month\b|\bprevious month\b/.test(t)) { const s = new Date(d.getFullYear(), d.getMonth() - 1, 1), e = new Date(d.getFullYear(), d.getMonth(), 0); return { from: as2Iso(s), to: as2Iso(e), label: s.toLocaleString('en-IN', { month: 'long', year: 'numeric' }) }; }
+  if (/\blast (financial )?year\b|\blast fy\b|\bprevious year\b/.test(t)) { const s = (+fy.slice(0, 4) - 1) + fy.slice(4); return { from: s, to: as2Iso(new Date(+fy.slice(0, 4), 2, 31)), label: 'FY ' + fyLabelOf(s) }; }
+  if (/\b(this )?(financial )?year\b|\bfy\b|\bso far\b/.test(t)) return { from: fy, to: today, label: 'this financial year (FY ' + fyLabelOf(fy) + ')' };
+  if (/\b(this )?month\b/.test(t)) return { from: today.slice(0, 8) + '01', to: today, label: 'this month' };
+  return fallback === undefined ? { from: today.slice(0, 8) + '01', to: today, label: 'this month' } : fallback;
+}
+
+/** A saved document named in the text: "INV/012/26-27", or "quotation 45" / "invoice no 12". */
+function as2FindDoc(text) {
+  const live = (DB.quotes || []).filter((q) => q && q.committed && !q.deleted && q.number);
+  const flat = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const tokens = String(text || '').split(/\s+/).filter((w) => /\d/.test(w) && /[\/\-]/.test(w)).map(flat).filter((w) => w.length >= 4);
+  for (const tk of tokens) {
+    const hit = live.filter((q) => flat(q.number) === tk);
+    if (hit.length) return hit[0];
+    const part = live.filter((q) => flat(q.number).indexOf(tk) >= 0);
+    if (part.length === 1) return part[0];
+  }
+  const kind = as2Kind(text);
+  const m = /\b(?:no\.?|number|#)?\s*0*(\d{1,5})\b(?!\s*(?:nos|pcs|kg|rs|₹|%))/i.exec(String(text || '').replace(/\S*\/\S*/g, ' '));
+  if (kind && m) {
+    const re = new RegExp('(^|\\D)0*' + m[1] + '(\\D|$)');
+    const hit = live.filter((q) => template(q).key === kind && re.test(String(q.number)))
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    if (hit.length) return hit[0];
+  }
+  return null;
+}
+function as2Kind(text) {
+  const t = String(text || '').toLowerCase();
+  if (/\bcredit note\b/.test(t)) return 'credit_note';
+  if (/\bproforma\b/.test(t)) return 'proforma_invoice';
+  if (/\b(delivery )?challans?\b|\bdc\b/.test(t)) return 'delivery_challan';
+  if (/\bquot(ation|e)s?\b|\bqtn\b/.test(t)) return 'quotation';
+  if (/\b(tax |gst )?invoices?\b|\bbill\b/.test(t)) return 'invoice';
+  return '';
+}
+const as2DocLine = (q) => (TYPE_LABEL[template(q).key] || 'Document') + ' ' + (q.number || '') + ' · ' + fmtBillDate(q.date) +
+  ' · ' + (q.customer && q.customer.name || '') + ' · ' + money(num(moneyTotals(q).grand) || 0);
+
+/* ---- questions ---- */
+function as2Dues() {
+  const F = moneyFigures('all');
+  return Object.values(F.groups).filter((g) => g.pending > 0.5).sort((a, b) => b.pending - a.pending);
+}
+
+function as2AnswerDues(text) {
+  const groups = as2Dues();
+  const total = groups.reduce((a, g) => a + g.pending, 0);
+  const asked = as2Clean(text).trim();
+  const named = asked ? as2Pick(groups, text, 'name') : {};
+  if (named.many) return as2AskWhich(named.many, (g) => as2AnswerDues(g.name + ' owe'));
+  const nobody = asked && !named.one ? as2Pick(as2Parties(), text, 'name').one : null;
+  if (nobody) { assistSay('assistant', nobody.name + ' owes nothing — every invoice is paid or settled.'); return true; }
+  if (named.one) {
+    const g = named.one;
+    const open = g.list.filter((st) => st.balance > 0.5).sort((a, b) => String(a.q.date).localeCompare(String(b.q.date)));
+    const acts = [];
+    const rows = open.map((st) => {
+      const i = acts.length; acts.push({ run: () => { openQuote(st.q.id); return ''; }, keep: true });
+      const j = acts.length; acts.push({ run: () => { waForDoc(st.q); return ''; }, keep: true });
+      return as2Row(st.q.number + ' — ' + money(st.balance),
+        fmtBillDate(st.q.date) + (st.status === 'overdue' ? ' · overdue ' + st.late + ' day' + (st.late === 1 ? '' : 's') : ' · due ' + fmtBillDate(st.due)),
+        '{B' + i + '}{B' + j + '}');
+    });
+    const late = open.filter((st) => st.status === 'overdue');
+    as2CardWithRows('<p><b>' + esc(g.name) + '</b> owes <b>' + esc(money(g.pending)) + '</b> on ' + open.length + ' invoice' + (open.length === 1 ? '' : 's') +
+      (late.length ? ' — ' + late.length + ' overdue.' : '.') + '</p>', rows, acts, ['Open', 'WhatsApp'],
+      [{ label: 'Record a payment', run: () => { $('assistInput').value = 'Received  from ' + g.name; $('assistInput').focus(); return ''; }, keep: true }]);
+    return true;
+  }
+  if (!groups.length) { assistSay('assistant', 'Nobody owes anything — every tracked invoice is paid.'); return true; }
+  const acts = [];
+  const rows = groups.slice(0, 10).map((g) => {
+    const i = acts.length; acts.push({ run: () => { as2AnswerDues(g.name + ' owe'); return ''; }, keep: true });
+    return as2Row(g.name + ' — ' + money(g.pending), g.list.filter((s) => s.balance > 0.5).length + ' invoice(s)' + (g.late ? ' · up to ' + g.late + ' days late' : ''), '{B' + i + '}');
+  });
+  as2CardWithRows('<p>Customers owe <b>' + esc(money(total)) + '</b> in all (' + groups.length + ' customer' + (groups.length === 1 ? '' : 's') + ').' +
+    (groups.length > 10 ? ' The top 10:' : '') + '</p>', rows, acts, ['Details']);
+  return true;
+}
+
+/* rows carry {B0}, {B1}… placeholders for their own buttons; labels by position in each row */
+function as2CardWithRows(head, rows, acts, rowLabels, extra) {
+  const id = 'c' + (AS2.n + 1);
+  let k = 0;
+  const body = rows.map((r) => r.replace(/\{B(\d+)\}/g, (_, i) => as2RowBtn(id, +i, rowLabels[(k++) % rowLabels.length]))).join('');
+  const all = acts.slice();
+  const tail = (extra || []).map((a) => { all.push(a); return a; });
+  /* the extra actions become the card's bottom buttons; the row buttons stay in their rows */
+  AS2.n++;
+  AS2.cards[id] = all;
+  const log = $('assistLog');
+  if (!log) return;
+  const b = document.createElement('div');
+  b.className = 'as-msg as-assistant as-card';
+  b.innerHTML = head + (body ? '<div class="as2-rows">' + body + '</div>' : '') +
+    (tail.length ? '<div class="as-actions">' + tail.map((a, i) => '<button type="button" class="btn btn-tiny' + (a.primary ? ' btn-primary' : '') +
+      '" data-as2="' + id + ':' + (acts.length + i) + '">' + esc(a.label) + '</button>').join('') + '</div>' : '');
+  log.appendChild(b);
+  log.scrollTop = log.scrollHeight;
+  ASSIST.msgs.push({ role: 'assistant', text: b.textContent.slice(0, 600) });
+}
+
+function as2AskWhich(list, then) {
+  as2Card('<p>Which one do you mean?</p>', list.map((x) => ({ label: x.name, run: () => { then(x); return ''; } })));
+  return true;
+}
+
+function as2AnswerSales(text) {
+  const p = as2Period(text);
+  let n = 0, billed = 0, taxable = 0, credits = 0, quotes = 0, quoted = 0;
+  (DB.quotes || []).forEach((q) => {
+    const d = String(q && q.date || '');
+    if (!q || d < p.from || d > p.to) return;
+    if (isOwnInvoice(q)) { const t = moneyTotals(q); n++; billed += num(t.grand); taxable += num(t.grand) - num(t.taxSum); }
+    else if (isCreditNote(q)) { const t = moneyTotals(q); credits += num(t.grand); taxable -= num(t.grand) - num(t.taxSum); }
+    else if (q.committed && !q.deleted && template(q).key === 'quotation') { quotes++; quoted += num(moneyTotals(q).grand); }
+  });
+  assistSay('assistant', 'Sales ' + p.label + ': ' + n + ' invoice' + (n === 1 ? '' : 's') + ' for ' + money(billed - credits) + ' with GST (' +
+    money(taxable) + ' before GST)' + (credits ? ', after ' + money(credits) + ' of credit notes' : '') + '.' +
+    (quotes ? ' Also ' + quotes + ' quotation' + (quotes === 1 ? '' : 's') + ' worth ' + money(quoted) + ' were given.' : ''));
+  return true;
+}
+
+function as2AnswerFollowUps() {
+  const list = followUps().filter((x) => !fuExpired(x.q));
+  if (!list.length) { assistSay('assistant', 'No quotation is waiting for a reply right now.'); return true; }
+  const acts = [];
+  const rows = list.slice(0, 10).map((x) => {
+    const i = acts.length; acts.push({ run: () => { openQuote(x.q.id); return ''; }, keep: true });
+    const j = acts.length; acts.push({ run: () => { waForDoc(x.q); return ''; }, keep: true });
+    return as2Row((x.q.number || '') + ' — ' + (x.q.customer && x.q.customer.name || ''), money(num(moneyTotals(x.q).grand)) + ' · sent ' + x.days + ' days ago', '{B' + i + '}{B' + j + '}');
+  });
+  as2CardWithRows('<p>' + list.length + ' quotation' + (list.length === 1 ? '' : 's') + ' with no reply yet' + (list.length > 10 ? ' (oldest 10)' : '') + ':</p>', rows, acts, ['Open', 'WhatsApp']);
+  return true;
+}
+
+function as2AnswerLastRate(text) {
+  const parties = as2Parties();
+  const who = as2Pick(parties, text, 'name');
+  const p = who.one && assistWords(as2Clean(text)).some((w) => acNorm(who.one.name).indexOf(w) >= 0 && w.length >= 4) ? who.one : null;
+  const nameWords = p ? new Set(assistWords(p.name)) : new Set();
+  const words = assistWords(as2Clean(text)).filter((w) => !nameWords.has(w));
+  if (!words.length) { assistSay('assistant', 'Which item? For example: "last rate for 2 inch flange" or "last rate for valve to ARMTEC".'); return true; }
+  const hits = [];
+  (DB.quotes || []).forEach((q) => {
+    if (!q || !q.committed || q.deleted || isCreditNote(q)) return;
+    if (p && moneyCustKey(q).k !== p.key) return;
+    (q.lines || []).forEach((l) => {
+      const d = acNorm(l.description);
+      if (!(num(l.unitPrice) > 0) || !words.every((w) => d.indexOf(w) >= 0 || (w.length > 4 && /S$/.test(w) && d.indexOf(w.replace(/E?S$/, '')) >= 0))) return;
+      hits.push({ q: q, l: l });
+    });
+  });
+  hits.sort((a, b) => String(b.q.date).localeCompare(String(a.q.date)));
+  if (!hits.length) { assistSay('assistant', 'I found no saved document with "' + words.join(' ').toLowerCase() + '"' + (p ? ' for ' + p.name : '') + '.'); return true; }
+  const acts = [];
+  const rows = hits.slice(0, 6).map((h) => {
+    const i = acts.length; acts.push({ run: () => { openQuote(h.q.id); return ''; }, keep: true });
+    return as2Row(money(num(h.l.unitPrice)) + ' / ' + (h.l.unit || 'unit') + ' — ' + h.l.description,
+      (TYPE_LABEL[template(h.q).key] || '') + ' ' + h.q.number + ' · ' + (h.q.customer && h.q.customer.name || '') + ' · ' + fmtBillDate(h.q.date), '{B' + i + '}');
+  });
+  as2CardWithRows('<p>Last rate' + (p ? ' for <b>' + esc(p.name) + '</b>' : '') + ': <b>' + esc(money(num(hits[0].l.unitPrice))) + '</b>' +
+    (hits.length > 1 ? ' (newest first):' : '') + '</p>', rows, acts, ['Open']);
+  return true;
+}
+
+/* ---- actions ---- */
+function as2PayMode(text) {
+  const t = String(text || '').toLowerCase();
+  if (/\bcash\b/.test(t)) return 'cash';
+  if (/\b(upi|gpay|google pay|phonepe|paytm)\b/.test(t)) return 'upi';
+  if (/\bcheque|\bcheck\b|\bchq\b/.test(t)) return 'cheque';
+  if (/\btds\b/.test(t)) return 'tds';
+  return 'bank';
+}
+
+function as2RecordPayment(text) {
+  const amount = as2Amount(text);
+  if (!(amount > 0)) { assistSay('assistant', 'How much was received? For example: "received 50,000 from ARMTEC by cheque".'); return true; }
+  const groups = as2Dues();
+  const pick = as2Pick(groups, text, 'name');
+  if (pick.many) return as2AskWhich(pick.many, (g) => as2RecordPayment(text.replace(/\bfrom\b.*$/i, '') + ' from ' + g.name));
+  if (!pick.one) {
+    const other = as2Pick(as2Parties(), text, 'name').one;
+    assistSay('assistant', other ? other.name + ' has no unpaid invoice, so there is nothing to record it against. Open an invoice and use Payments if it is an advance.'
+      : 'Whose payment is it? Say the customer\'s name, e.g. "received 50,000 from ARMTEC".');
+    return true;
+  }
+  const g = pick.one, mode = as2PayMode(text);
+  const doc = as2FindDoc(text);
+  let open = g.list.filter((st) => st.balance > 0.5).sort((a, b) => String(a.q.date).localeCompare(String(b.q.date)) || String(a.q.number).localeCompare(String(b.q.number)));
+  if (doc) open = open.filter((st) => st.q.id === doc.id).concat(open.filter((st) => st.q.id !== doc.id));
+  /* oldest invoice first, unless one was named */
+  let left = amount;
+  const plan = [];
+  open.forEach((st) => { if (left <= 0.005) return; const a = round2(Math.min(left, st.balance)); plan.push({ st: st, a: a }); left = round2(left - a); });
+  if (left > 0.005 && plan.length) plan[plan.length - 1].a = round2(plan[plan.length - 1].a + left);
+  const rows = plan.map((x) => '<li>' + esc(x.st.q.number) + ': ' + esc(money(x.a)) + (x.a >= x.st.balance - 0.5 ? (x.a > x.st.balance + 0.5 ? ' (more than its balance of ' + esc(money(x.st.balance)) + ')' : ' — clears it') : ' (' + esc(money(round2(x.st.balance - x.a))) + ' still due)') + '</li>').join('');
+  as2Card('<p>Record <b>' + esc(money(amount)) + '</b> received from <b>' + esc(g.name) + '</b> today by ' + esc(PAY_MODES[mode] || mode) + '?</p><ul class="as2-list">' + rows + '</ul>' +
+    (left > 0.005 ? '<p class="as-check-note">That is ' + esc(money(left)) + ' more than everything they owe.</p>' : ''), [
+    { label: 'Record payment', primary: true, run: () => {
+      const at = new Date().toISOString();
+      plan.forEach((x) => setPayments(x.st.q.id, paymentsOf(x.st.q).concat([{ id: uid(), date: todayISO(), amount: x.a, mode: mode, note: 'Recorded by the assistant', at: at }])));
+      moneyRefresh();
+      return 'Recorded ' + money(amount) + ' from ' + g.name + ' against ' + plan.map((x) => x.st.q.number).join(', ') + '. You can change it on the Money screen.';
+    } },
+    { label: 'Cancel', run: () => 'Not recorded.' }
+  ]);
+  return true;
+}
+
+function as2MakeInvoice(text) {
+  const src = as2FindDoc(text);
+  if (!src) { assistSay('assistant', 'Which quotation? Say its number, e.g. "make invoice from quotation 45" or "invoice from QTN/045/26-27".'); return true; }
+  if (template(src).key === 'invoice' || isCreditNote(src)) { assistSay('assistant', src.number + ' is already an invoice.'); return true; }
+  as2Card('<p>Make a GST invoice from <b>' + esc(as2DocLine(src)) + '</b>?</p><p class="hint">It gets today\'s date and the next invoice number, and opens for you to check before saving. The ' +
+    esc((TYPE_LABEL[template(src).key] || 'document').toLowerCase()) + ' stays as it is.</p>', [
+    { label: 'Make invoice', primary: true, run: () => { makeInvoiceFrom(src.id, true); return Q && template(Q).key === 'invoice' && !Q.committed ? 'The invoice is open — check it, then Save.' : ''; } },
+    { label: 'Cancel', run: () => 'Left as it is.' }
+  ]);
+  return true;
+}
+
+function as2Open(text) {
+  const doc = as2FindDoc(text);
+  if (doc) { openQuote(doc.id); assistSay('assistant', 'Opened ' + as2DocLine(doc) + '.'); return true; }
+  const kind = as2Kind(text);
+  const who = as2Pick(as2Parties(), text, 'name');
+  if (who.many) return as2AskWhich(who.many, (p) => as2Open(text + ' ' + p.name));
+  if (who.one) {
+    const list = as2DocsOf(who.one).filter((q) => !kind || template(q).key === kind);
+    if (list.length) { openQuote(list[0].id); assistSay('assistant', 'Opened the latest: ' + as2DocLine(list[0]) + '.'); return true; }
+    assistSay('assistant', 'No saved ' + (kind ? (TYPE_LABEL[kind] || 'document').toLowerCase() : 'document') + ' for ' + who.one.name + '.');
+    return true;
+  }
+  return false;
+}
+
+function as2Reminders(text) {
+  const F = moneyFigures('all');
+  let late = F.open.filter((st) => st.status === 'overdue');
+  const who = as2Clean(text).trim() ? as2Pick(Object.values(F.groups), text, 'name') : {};
+  if (who.one) late = F.open.filter((st) => moneyCustKey(st.q).k === who.one.key && st.balance > 0.5);
+  late.sort((a, b) => b.late - a.late);
+  if (!late.length) { assistSay('assistant', who.one ? who.one.name + ' has nothing pending.' : 'No invoice is overdue. 🎉'); return true; }
+  const acts = [];
+  const rows = late.slice(0, 15).map((st) => {
+    const c = moneyCustKey(st.q);
+    const i = acts.length; acts.push({ run: () => { waForDoc(st.q); return ''; }, keep: true });
+    return as2Row(c.name + ' — ' + money(st.balance), st.q.number + (st.late ? ' · ' + st.late + ' days late' : ' · due ' + fmtBillDate(st.due)) + (c.phone ? '' : ' · no phone saved'), '{B' + i + '}');
+  });
+  as2CardWithRows('<p>' + late.length + ' invoice' + (late.length === 1 ? '' : 's') + (who.one ? ' pending for ' + esc(who.one.name) : ' overdue') +
+    '. Press WhatsApp on each — the reminder message is filled in for you (the browser allows one WhatsApp window per press).</p>', rows, acts, ['WhatsApp']);
+  return true;
+}
+
+/* ---- memory ---- */
+function as2SameAsLast(text) {
+  const who = as2Pick(as2Parties(), text, 'name');
+  if (who.many) return as2AskWhich(who.many, (p) => as2SameAsLast('same as last time for ' + p.name + ' ' + as2Kind(text)));
+  if (!who.one) { assistSay('assistant', 'For which customer? e.g. "same as last time for ARMTEC".'); return true; }
+  const docs = as2DocsOf(who.one).filter((q) => !isCreditNote(q) && (q.lines || []).some((l) => String(l.description || '').trim()));
+  if (!docs.length) { assistSay('assistant', 'There is no earlier document for ' + who.one.name + ' to repeat.'); return true; }
+  const last = docs[0];
+  const kind = as2Kind(text) || template(last).key;
+  const r = {
+    action: 'new', docType: kind, customerId: who.one.id || '', customerName: who.one.id ? '' : who.one.name,
+    lines: (last.lines || []).filter((l) => String(l.description || '').trim() && !l.sectionHeading)
+      .map((l) => ({ description: l.description, hsn: l.hsn, qty: num(l.qty) || 1, unit: l.unit, rate: num(l.unitPrice) }))
+  };
+  const msg = assistApply(r);
+  if (!r._applied) { assistSay('assistant', msg || 'Could not start it.'); return true; }
+  if (!r.customerId && last.customer) { PARTY_FIELDS.forEach((f) => { if (!Q.customer[f]) Q.customer[f] = last.customer[f] || ''; }); fillEditor(); }
+  assistSay('assistant', 'Started a new ' + (TYPE_LABEL[kind] || 'document').toLowerCase() + ' for ' + who.one.name + ' with the ' + r.lines.length +
+    ' item' + (r.lines.length === 1 ? '' : 's') + ' and rates from ' + last.number + ' (' + fmtBillDate(last.date) + '). Change anything, then Save.', '', assistActionHtml(r));
+  return true;
+}
+
+function as2Usual(text) {
+  const who = as2Pick(as2Parties(), text, 'name');
+  if (who.many) return as2AskWhich(who.many, (p) => as2Usual('usual items for ' + p.name));
+  if (!who.one) { assistSay('assistant', 'For which customer? e.g. "usual items for ARMTEC".'); return true; }
+  const seen = new Map();
+  as2DocsOf(who.one).filter((q) => !isCreditNote(q)).forEach((q) => (q.lines || []).forEach((l) => {
+    const k = acNorm(l.description);
+    if (!k || l.sectionHeading) return;
+    const e = seen.get(k) || { l: l, n: 0, q: q };
+    e.n++;
+    seen.set(k, e);           /* docs come newest first, so the first one kept holds the latest rate */
+  }));
+  const top = [...seen.values()].sort((a, b) => b.n - a.n).slice(0, 8);
+  if (!top.length) { assistSay('assistant', 'No items found on documents for ' + who.one.name + '.'); return true; }
+  const rows = '<ul class="as2-list">' + top.map((e) => '<li><b>' + esc(e.l.description) + '</b> — ' + e.n + ' time' + (e.n === 1 ? '' : 's') +
+    (num(e.l.unitPrice) ? ', last ' + esc(money(num(e.l.unitPrice))) + ' / ' + esc(e.l.unit || 'unit') : '') + '</li>').join('') + '</ul>';
+  as2Card('<p>What <b>' + esc(who.one.name) + '</b> usually takes:</p>' + rows, [
+    { label: 'Start a quotation with these', primary: true, run: () => {
+      const r = { action: 'new', docType: 'quotation', customerId: who.one.id || '', customerName: who.one.id ? '' : who.one.name,
+        lines: top.map((e) => ({ description: e.l.description, hsn: e.l.hsn, qty: num(e.l.qty) || 1, unit: e.l.unit, rate: num(e.l.unitPrice) })) };
+      const m = assistApply(r);
+      return r._applied ? 'Quotation started with these ' + top.length + ' items at their last rates — set the quantities, then Save.' : (m || '');
+    } }
+  ]);
+  return true;
+}
+
+function as2Brief(force) {
+  const today = todayISO();
+  if (!force) {
+    let last = '';
+    try { last = localStorage.getItem(AS2_BRIEF_KEY) || ''; } catch (e) { /* no storage */ }
+    if (last === today) return false;
+  }
+  try { localStorage.setItem(AS2_BRIEF_KEY, today); } catch (e) { /* no storage */ }
+  const F = moneyFigures('all');
+  const late = F.open.filter((st) => st.status === 'overdue');
+  const soon = F.open.filter((st) => st.status !== 'overdue' && st.balance > 0.5 && String(st.due) <= todayISO(7));
+  const fu = followUps().filter((x) => !fuExpired(x.q));
+  const draft = Q && !Q.committed && (String(Q.customer && Q.customer.name || '').trim() || (Q.lines || []).some((l) => String(l.description || '').trim()));
+  const p = as2Period('this month');
+  let sales = 0, n = 0;
+  (DB.quotes || []).forEach((q) => { if (isOwnInvoice(q) && q.date >= p.from && q.date <= p.to) { n++; sales += num(moneyTotals(q).grand); } });
+  const sum = (l) => money(l.reduce((a, st) => a + st.balance, 0));
+  const items = [
+    late.length ? '<li><b>' + late.length + '</b> overdue invoice' + (late.length === 1 ? '' : 's') + ' — ' + esc(sum(late)) + '</li>' : '<li>No overdue invoices.</li>',
+    soon.length ? '<li><b>' + soon.length + '</b> falling due this week — ' + esc(sum(soon)) + '</li>' : '',
+    fu.length ? '<li><b>' + fu.length + '</b> quotation' + (fu.length === 1 ? '' : 's') + ' waiting for a reply</li>' : '',
+    draft ? '<li>An unsaved ' + esc((TYPE_LABEL[template(Q).key] || 'document').toLowerCase()) + ' is open in the editor</li>' : '',
+    '<li>This month so far: ' + n + ' invoice' + (n === 1 ? '' : 's') + ', ' + esc(money(sales)) + '</li>'
+  ].filter(Boolean).join('');
+  const acts = [];
+  if (late.length) acts.push({ label: 'Send reminders', run: () => { as2Reminders('overdue'); return ''; }, keep: true });
+  if (fu.length) acts.push({ label: 'Show follow-ups', run: () => { as2AnswerFollowUps(); return ''; }, keep: true });
+  acts.push({ label: 'Who owes us', run: () => { as2AnswerDues('who owes'); return ''; }, keep: true });
+  as2Card('<p><b>Today, ' + esc(fmtBillDate(today)) + '</b></p><ul class="as2-list">' + items + '</ul>', acts);
+  return true;
+}
+
+/* ---- look: the letterhead, text, logo and colours (Settings → Logo & page) ---- */
+const AS2_COLOURS = {
+  'dark red': '#9c1006', maroon: '#800000', red: '#c62828', 'dark blue': '#0d2b5c', navy: '#0d2b5c', blue: '#1f4e9c', 'light blue': '#2f80c0',
+  'dark green': '#0b5a32', green: '#0b6b3a', teal: '#0f6e6e', black: '#000000', grey: '#555555', gray: '#555555', orange: '#e8a33d',
+  gold: '#b8860b', yellow: '#c9a100', purple: '#5b2c83', brown: '#6d3b1f', pink: '#c2185b'
+};
+function as2Look(text) {
+  const t = String(text || '').toLowerCase();
+  const s = DB.settings;
+  const target = /\blogo\b/.test(t) ? 'logo'
+    : /\b(header|letterhead|letter head|company name|firm name|big name|top part)\b/.test(t) ? 'head'
+    : /\b(address lines?|address colou?r)\b/.test(t) ? 'address'
+    : /\b(heading|title)\b/.test(t) ? (/colou?r/.test(t) ? 'title' : 'head')
+    : /\b(text|font|letters|writing|page text|items text)\b/.test(t) ? 'text' : '';
+  if (!target) return false;
+  const colourName = Object.keys(AS2_COLOURS).sort((a, b) => b.length - a.length).find((c) => new RegExp('\\b' + c + '\\b').test(t));
+  const hex = (/#([0-9a-f]{6})\b/.exec(t) || [])[0];
+  const before = JSON.parse(JSON.stringify({ headPct: s.headPct, docFontPt: s.docFontPt, logoHeightMm: s.logoHeightMm, colors: s.colors }));
+  let said = '';
+  if ((colourName || hex) && /colou?r|make .* (red|blue|green|black)/.test(t)) {
+    const val = hex || AS2_COLOURS[colourName];
+    const slot = target === 'title' ? 'title' : target === 'address' ? 'accent' : 'brand';
+    s.colors[slot] = val;
+    said = ({ title: 'Heading', accent: 'Address lines', brand: 'Company name' })[slot] + ' colour is now ' + (colourName || val) + '.';
+  } else {
+    const up = /\b(bigger|larger|increase|big|large|grow|zoom|more)\b/.test(t), down = /\b(smaller|reduce|decrease|small|less|shrink)\b/.test(t);
+    const reset = /\b(reset|default|normal|original)\b/.test(t);
+    if (!up && !down && !reset) return false;
+    const step = /\b(little|bit|slightly|thoda|konchem)\b/.test(t) ? 1 : /\b(lot|much|very|double)\b/.test(t) ? 3 : 2;
+    const dir = up ? 1 : -1;
+    if (target === 'head' || target === 'title' || target === 'address') {
+      const was = num(s.headPct) || 100;
+      s.headPct = reset ? 100 : Math.min(HEAD_PCT_MAX, Math.max(HEAD_PCT_MIN, was + dir * step * 5));
+      said = 'Letterhead size ' + was + '% → ' + s.headPct + '%' + (s.headPct === was && !reset ? ' (that is the ' + (up ? 'largest' : 'smallest') + ' it goes)' : '') + '.';
+    } else if (target === 'text') {
+      const was = num(s.docFontPt) || 10;
+      s.docFontPt = reset ? 10 : Math.min(14, Math.max(7, was + dir * step * 0.5));
+      said = 'Page text size ' + was + 'pt → ' + s.docFontPt + 'pt.';
+    } else {
+      const was = num(s.logoHeightMm) || 18;
+      s.logoHeightMm = reset ? 18 : Math.min(MAX_LOGO_MM, Math.max(8, was + dir * step));
+      said = 'Logo height ' + was + 'mm → ' + s.logoHeightMm + 'mm' + (isBoilerActive(s) ? ' (the steam-boiler image keeps its own size; this applies to the round emblem)' : '') + '.';
+    }
+  }
+  touchSettings(); save(); fillSettings();
+  if (Q) renderDocument();
+  as2Card('<p>' + esc(said) + ' It applies to every document; Settings → Logo &amp; page has the same controls.</p>', [
+    { label: 'Undo', run: () => { Object.assign(s, { headPct: before.headPct, docFontPt: before.docFontPt, logoHeightMm: before.logoHeightMm, colors: before.colors }); touchSettings(); save(); fillSettings(); if (Q) renderDocument(); return 'Put back as it was.'; } },
+    { label: 'Preview', run: () => { showView('editor'); renderDocument(); return ''; }, keep: true }
+  ]);
+  return true;
+}
+
+/** Everything above, tried in order. true = handled here; false = let the AI / typed commands have it. */
+function assistLocal(text) {
+  const t = String(text || '').trim(), l = t.toLowerCase();
+  if (!t) return false;
+  const q = /^(how|what|who|which|whose|when|show|list|tell|give me|any|is|are|did|does|has|entha|evaru)\b|\?$/.test(l);
+  if (/\b(header|letterhead|letter head|logo|company name|heading|title|font|text size|page text|letters|address lines?)\b/.test(l) &&
+      /\b(bigger|larger|smaller|increase|decrease|reduce|big|small|colou?r|reset|default|grow|shrink)\b/.test(l) && as2Look(t)) return true;
+  if (/^(summary|today|brief|daily summary|good morning|status|what'?s pending)\b/.test(l) || /\btoday'?s (summary|work)\b/.test(l) || /^ఈ ?రోజు/.test(t)) return as2Brief(true);
+  if (!q && /\b(received|receive|got|collected|record(ed)?|credited|came)\b/.test(l) && as2Amount(t) > 0 && !/\b(quotation|challan|proforma)\s+for\b/.test(l)) return as2RecordPayment(t);
+  if (/\b(remind|reminder|reminders)\b/.test(l) || (/\bwhatsapp\b/.test(l) && /\b(overdue|due|pending|owe)\b/.test(l))) return as2Reminders(t);
+  if (/\b(owe|owes|owing|outstanding|balance|dues|receivables?|baaki|bakaya|pending (payment|amount)s?)\b/.test(l) || /\bwho (has to|should|must) pay\b/.test(l) || /బాకీ|బకాయి|ఇవ్వాలి/.test(t)) return as2AnswerDues(t);
+  if ((/\b(sales|sold|turnover|revenue|billing|billed|business)\b/.test(l) && (q || as2Period(t, null))) || /అమ్మకాలు|సేల్స్/.test(t)) return as2AnswerSales(t);
+  if (/\b(follow.?ups?|no reply|not replied|no response|waiting for (a )?reply|pending quotations?)\b/.test(l)) return as2AnswerFollowUps();
+  if (/\b(make|create|convert|raise|prepare)\b.*\binvoice\b.*\b(from|of|for)\b/.test(l) && as2FindDoc(t.replace(/^.*?\binvoice\b/i, ''))) return as2MakeInvoice(t.replace(/^.*?\binvoice\b/i, ''));
+  if (/^(open|show|find|go to|pull up)\b/.test(l) && !/\b(owe|sales|rate|price|follow|usual)\b/.test(l) && as2Open(t)) return true;
+  if (/\b(last|previous|recent|old|latest)\b.{0,25}\b(rate|price)s?\b|\b(rate|price)s?\b.{0,40}\b(last time|before|previously|gave|given|quoted)\b|^what (rate|price)\b/.test(l)) return as2AnswerLastRate(t);
+  if (/\b(same as (last|previous|before)|last time|repeat (the )?(last|previous|order))\b/.test(l)) return as2SameAsLast(t);
+  if (/\b(usual|usually|regular|always (buy|take)s?|normally)\b/.test(l)) return as2Usual(t);
+  return false;
+}
+
+/* ---- voice: tap the mic, speak in English or Telugu; the words land in the box and are sent ---- */
+const as2SpeechApi = () => (typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition)) || null;
+function as2Mic() {
+  const Api = as2SpeechApi();
+  const btn = $('assistMic');
+  if (!Api || !btn) return;
+  if (AS2.listening && AS2.rec) { AS2.rec.stop(); return; }
+  const rec = new Api();
+  AS2.rec = rec;
+  rec.lang = AS2.lang;
+  rec.interimResults = true;
+  rec.maxAlternatives = 1;
+  const input = $('assistInput');
+  const start = input.value ? input.value.replace(/\s*$/, ' ') : '';
+  let finalText = '';
+  rec.onresult = (e) => {
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
+      else interim += e.results[i][0].transcript;
+    }
+    input.value = start + finalText + interim;
+  };
+  rec.onerror = (e) => {
+    const why = e && e.error;
+    if (why === 'not-allowed' || why === 'service-not-allowed') toast('Allow the microphone for this site to talk to the assistant', true);
+    else if (why === 'no-speech') toast('I did not hear anything — tap the mic and speak', true);
+    else if (why !== 'aborted') toast('Voice input stopped (' + why + ')', true);
+  };
+  rec.onend = () => {
+    AS2.listening = false;
+    btn.classList.remove('is-listening');
+    btn.setAttribute('aria-pressed', 'false');
+    if (finalText.trim()) $('assistForm').requestSubmit();
+  };
+  try { rec.start(); } catch (e) { toast('Voice input could not start', true); return; }
+  AS2.listening = true;
+  btn.classList.add('is-listening');
+  btn.setAttribute('aria-pressed', 'true');
+}
+
+function bindAssist2() {
+  const mic = $('assistMic'), lang = $('assistLang');
+  const can = !!as2SpeechApi();
+  if (mic) { mic.hidden = !can; mic.addEventListener('click', as2Mic); }
+  if (lang) {
+    lang.hidden = !can;
+    try { AS2.lang = localStorage.getItem('ssv.assist.lang') || 'en-IN'; } catch (e) { /* no storage */ }
+    const show = () => { lang.textContent = AS2.lang === 'te-IN' ? 'తె' : 'EN'; lang.title = AS2.lang === 'te-IN' ? 'Speaking Telugu — tap for English' : 'Speaking English — tap for Telugu'; };
+    show();
+    lang.addEventListener('click', () => {
+      AS2.lang = AS2.lang === 'te-IN' ? 'en-IN' : 'te-IN';
+      try { localStorage.setItem('ssv.assist.lang', AS2.lang); } catch (e) { /* no storage */ }
+      show();
+      toast(AS2.lang === 'te-IN' ? 'Voice: Telugu' : 'Voice: English');
+    });
+  }
+  const log = $('assistLog');
+  if (log) log.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-as2]');
+    if (!b) return;
+    const [id, i] = b.dataset.as2.split(':');
+    const act = AS2.cards[id] && AS2.cards[id][+i];
+    if (!act) return;
+    if (!act.keep) {
+      /* a decision is made once: the card's decision buttons switch off */
+      const card = b.closest('.as-card');
+      if (card) card.querySelectorAll('.as-actions [data-as2]').forEach((x) => {
+        const a = AS2.cards[id][+x.dataset.as2.split(':')[1]];
+        if (a && !a.keep) x.disabled = true;
+      });
+    }
+    const out = act.run();
+    if (out) assistSay('assistant', out);
+  });
+  window.__ssvAssist2 = { local: assistLocal, brief: as2Brief, amount: as2Amount, findDoc: as2FindDoc };
+}
+
 async function assistSend(text) {
   text = String(text || '').trim();
   if (ASSIST.busy) return;
@@ -15943,6 +17182,11 @@ async function assistSend(text) {
   if (!text && !hasAtt) return;
   const userLabel = (hasAtt ? '[Attached: ' + att.name + ']\n' : '') + (text || 'Convert this document.');
   assistSay('user', userLabel);
+  /* questions, actions, memory and look — answered on this device, no AI needed (18g) */
+  if (!hasAtt) {
+    try { if (assistLocal(text)) return; }
+    catch (e) { console.error('assistant', e); }
+  }
   const local = assistParse(text);
   const online = typeof navigator === 'undefined' || navigator.onLine !== false;
   /* plain deterministic commands run offline immediately without spending AI quota */
@@ -15992,7 +17236,8 @@ function openAssist(on) {
   ['assistOpen', 'assistFab'].forEach((id) => { const b = $(id); if (b) b.setAttribute('aria-expanded', String(!!on)); });
   if (on) {
     $('assistMode').textContent = cloudReady() || assistLocalDev() ? 'AI (Gemini + Workers AI) · photos & files supported' : 'typed commands · attach file · sign in for AI';
-    if (!ASSIST.msgs.length) assistSay('assistant', 'Tell me what to make — or attach an image, PDF, Word (.docx), or Excel (.xlsx) file to convert and edit. I fill the editor; you check and Save.');
+    if (!ASSIST.msgs.length) assistSay('assistant', 'Tell me what to make, or ask me things — "who owes us?", "sales this month", "received 50,000 from ARMTEC", "same as last time for ARMTEC", "make the header a little bigger". You can attach a photo, PDF, Word or Excel file, or tap the mic and speak. I fill the editor; you check and Save.');
+    try { as2Brief(false); } catch (e) { console.error('assistant brief', e); }
     setTimeout(() => $('assistInput').focus(), 30);
   }
 }
@@ -16008,6 +17253,8 @@ function bindChat() {
     if (e.key === 'Escape') openAssist(false);
   });
   $('assistChips').addEventListener('click', (e) => {
+    const run = e.target.closest('[data-as-run]');
+    if (run) { assistSend(run.dataset.asRun); return; }
     const c = e.target.closest('[data-as]'); if (!c) return;
     const i = $('assistInput'); i.value = c.dataset.as; i.focus();
   });
@@ -16057,6 +17304,7 @@ function bindChat() {
       }
     });
   }
+  bindAssist2();
   ['dragenter', 'dragover'].forEach((ev) => panel.addEventListener(ev, (e) => { e.preventDefault(); panel.classList.add('drag-over'); }));
   ['dragleave', 'drop'].forEach((ev) => panel.addEventListener(ev, (e) => { e.preventDefault(); panel.classList.remove('drag-over'); }));
   panel.addEventListener('drop', (e) => {
@@ -16386,6 +17634,7 @@ function init() {
   bindCustomers();
   bindCustomerHub();
   bindNavHistory();
+  bindDeleteConfirm();
   bindBills();
   bindMoney();
   bindExport();
@@ -16419,7 +17668,15 @@ function init() {
   if (isWebBuild() && typeof navigator !== 'undefined' && 'serviceWorker' in navigator &&
       typeof location !== 'undefined' && /^https?:$/.test(location.protocol) &&
       !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    /* A new release (2026-12-13): the new worker takes over at once (skipWaiting + claim), but
+       this page is still running the old code — say so, with a Reload button. The draft in
+       the editor is saved as you type, so reloading loses nothing. */
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) showUpdateBar(); });
+    navigator.serviceWorker.register('./sw.js').then((reg) => {
+      /* a tab left open all day still hears about a release */
+      setInterval(() => { reg.update().catch(() => {}); }, 3600e3);
+    }).catch(() => {});
   }
 
   /* load() has already tried the store; tell the user straight away rather than at the

@@ -119,8 +119,9 @@ const MANIFEST = {
 fs.writeFileSync(path.join(DIST, 'manifest.webmanifest'), JSON.stringify(MANIFEST, null, 2));
 bytes += fs.statSync(path.join(DIST, 'manifest.webmanifest')).size;
 
+const BUILD_STAMP = new Date().toISOString().replace(/[^0-9]/g, '').slice(0, 14);
 const SW_JS = `/* SSV Quotations PWA service worker — network-first for fresh releases, cache fallback offline */
-const CACHE = 'ssv-pwa-v1';
+const CACHE = 'ssv-pwa-' + '${BUILD_STAMP}';   /* new name each build, so old caches are cleared */
 const SHELL = ['/', '/quotation.html', '/assets/ui.css', '/assets/document.css', '/assets/storage.js', '/assets/merge.js', '/assets/doc-utils.js', '/assets/app.js', '/manifest.webmanifest'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL).catch(() => {})).then(() => self.skipWaiting()));

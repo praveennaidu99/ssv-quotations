@@ -63,7 +63,8 @@ try {
   const pos = await js(`(()=>{const b=document.getElementById('assistOpen').getBoundingClientRect();const n=document.getElementById('tabs').getBoundingClientRect();return {b:b.bottom,n:n.bottom,vis:b.width>0}})()`);
   ok('Assistant button sits at the bottom of the sidebar', pos.vis && pos.n - pos.b < 40, JSON.stringify(pos));
   await js(`document.getElementById('assistOpen').click()`); await sleep(300);
-  ok('the chat opens, with a greeting', !(await js(`document.getElementById('assistPanel').hidden`)) && /Tell me what to make/.test(await lastReply()));
+  ok('the chat opens, with a greeting and the day\'s summary', !(await js(`document.getElementById('assistPanel').hidden`)) &&
+    await js(`[...document.querySelectorAll('#assistLog .as-msg')].some((m) => /Tell me what to make/.test(m.textContent)) && /Today,/.test((document.querySelector('#assistLog .as-card') || {}).textContent || '')`));
   ok('signed out it says typed commands', /typed commands/.test(await js(`document.getElementById('assistMode').textContent`)));
 
   /* 1. typed command, offline reader, no AI */

@@ -386,11 +386,13 @@ try {
     JSON.stringify({ slCells, mainGridSum, grids: noHsnDiscGrids.length }));
 
   // Test Letterhead Quotation (C) & Proforma (C2) without HSN -> then enable HSN live
-  await click(`document.getElementById('btnNewQuote')`); await sleep(400);
-  await click(`document.querySelector('#newDocChoices button[data-layout="C"]')`); await sleep(600);
+  await click(`document.getElementById('btnNewQuote')`);
+  for (let w = 0; w < 15 && await js(`document.getElementById('newDocDialog').hidden`); w++) await sleep(150);
+  await click(`document.querySelector('#newDocChoices button[data-layout="C"]')`);
+  for (let w = 0; w < 20 && !await js(`!!document.querySelector('#sheet .d-cletter')`); w++) await sleep(100);
   await type(`[...document.querySelectorAll('#linesBody [data-f="description"]')].at(-1)`, 'BOILER ANNUAL INSPECTION');
   await type(`[...document.querySelectorAll('#linesBody [data-f="unitPrice"]')].at(-1)`, '22000');
-  await sleep(250);
+  for (let w = 0; w < 20 && !await js(`!!document.querySelector('#sheet table.d-citems') && document.querySelector('#sheet')?.textContent.includes('BOILER ANNUAL INSPECTION')`); w++) await sleep(100);
   const qCNoHsn = await js(`(()=>{const s=document.getElementById('sheet'),sc=s.getBoundingClientRect().width/s.offsetWidth||1;return {cols:s.querySelectorAll('table.d-citems colgroup col').length,ths:[...s.querySelectorAll('table.d-citems thead th')].map(x=>x.textContent.trim()),gap:Math.round(((s.querySelector('table.d-citems').getBoundingClientRect().top-s.querySelector('.d-cletter').getBoundingClientRect().bottom)/sc)*10)/10};})()`);
   ok('Letterhead Quotation omits HSN column cleanly and keeps top gap before items table',
     qCNoHsn.cols === 5 && !qCNoHsn.ths.some((t) => /HSN/i.test(t)) && qCNoHsn.gap >= 12,
@@ -625,6 +627,67 @@ try {
       patchCheck.ledgers.some((p) => /ARUNACHALA SHIVA/i.test(p)) &&
       patchCheck.ledgers.some((p) => /J A R/i.test(p)),
       JSON.stringify(patchCheck));
+  }
+
+  // Full recovery upload test (SSV-recover-missing-and-041-050.json): restores deleted docs/bills/items/signature, clears tombstones, keeps custom web docs
+  const recoverFile = path.resolve(process.cwd(), 'backups/SSV-recover-missing-and-041-050.json');
+  if (fs.existsSync(recoverFile)) {
+    const recMeta = JSON.parse(fs.readFileSync(recoverFile, 'utf8'));
+    const sampleDoc = (recMeta.restoreMissing?.quotes || []).find((q) => q && q.number === 'SER/001/26-27') || recMeta.restoreMissing?.quotes?.[0] || {};
+    const sampleBill = (recMeta.restoreMissing?.bills || [])[0] || {};
+    await js(`(async()=>{
+      const cur = await SSVStore.loadAll();
+      cur.customers = [
+        {id:'junk1',name:'BASEDON THIS ITEMS',address:'',pin:'500040',state:'Name',phone:'',gstin:'36AABFG9295L1ZS',contact:'',email:'',aliases:[],notes:''},
+        {id:'armbad1',name:'ARMTEC ENGINEERING',address:'',pin:'500040',state:'Telangana',phone:'8247032775',gstin:'36BJGPG0949E1ZE',contact:'',email:'',aliases:[],notes:''}
+      ];
+      cur.quotes = [
+        {id:'customPi1',layout:'C2',docType:'PROFORMA INVOICE',number:'PI/001/26-27',date:'2026-12-01',status:'sent',committed:true,customer:{name:'ARMTEC ENGINEERINGS',gstin:'36BCMPP1302F1ZV'},lines:[{description:'CUSTOM WEB DOC',qty:1,unitPrice:1333}],tax1:{on:true,label:'CGST',rate:9},tax2:{on:true,label:'SGST',rate:9}},
+        {id:'bad047',layout:'A',docType:'INVOICE',number:'SER/047/26-27',date:'2026-12-04',status:'issued',committed:true,customer:{name:'INVOICE NO 47',gstin:''},lines:[{description:'WRONG47',qty:1,unitPrice:88660}],tax1:{on:true,label:'CGST',rate:9},tax2:{on:true,label:'SGST',rate:9}}
+      ];
+      cur.bills = [];
+      cur.items = [];
+      cur.deletions = [
+        {store:'documents', id:${JSON.stringify(sampleDoc.id || '')}, at:'2026-12-13T00:00:00Z'},
+        {store:'bills', id:${JSON.stringify(sampleBill.id || '')}, at:'2026-12-13T00:00:00Z'}
+      ];
+      cur.settings = Object.assign({}, cur.settings, { signatureDataUrl: '', signatureRemoved: true });
+      await SSVStore.replaceAll(cur);
+      window.__oldPage = true;
+      location.reload();
+    })()`);
+    await sleep(350);
+    for (let w = 0; w < 60 && !(await js(`!window.__oldPage && typeof window.__ssvNavBack === 'function'`)); w++) await sleep(200);
+    await click(`document.querySelector('#tabs .tab[data-view="history"]')`); await sleep(350);
+    await js(`window.confirm=()=>true`);
+    const rDoc = await send('DOM.getDocument', {});
+    const rIn = await send('DOM.querySelector', { nodeId: rDoc.result.root.nodeId, selector: '#docUploadFile' });
+    await send('DOM.setFileInputFiles', { nodeId: rIn.result.nodeId, files: [recoverFile] });
+    for (let w = 0; w < 45; w++) {
+      await sleep(250);
+      const ready = await js(`SSVStore.loadAll().then(d=>(d.bills||[]).length>=560&&(d.quotes||[]).length>=260)`);
+      if (ready) break;
+    }
+    const recCheck = await js(`SSVStore.loadAll().then(d=>({
+      quoteCount: (d.quotes||[]).length,
+      billCount: (d.bills||[]).length,
+      itemCount: (d.items||[]).length,
+      hasCustomPi: (d.quotes||[]).some(q=>q.id==='customPi1'&&q.number==='PI/001/26-27'),
+      hasBad47: (d.quotes||[]).some(q=>q.id==='bad047'),
+      hasSer001: (d.quotes||[]).some(q=>q.number==='SER/001/26-27'),
+      hasSig: !!(d.settings&&d.settings.signatureDataUrl),
+      clearedDocTombstone: !(d.deletions||[]).some(x=>x.id===${JSON.stringify(sampleDoc.id || '')}),
+      clearedBillTombstone: !(d.deletions||[]).some(x=>x.id===${JSON.stringify(sampleBill.id || '')}),
+      hasJunkCust: (d.customers||[]).some(c=>c.name==='BASEDON THIS ITEMS'||c.gstin==='36BJGPG0949E1ZE'),
+      inv41_50: (d.quotes||[]).filter(q=>/^SER\\/0(4[1-9]|50)\\/26-27$/.test(q.number)).map(q=>({n:q.number,g:q.frozenTotals?.grand})).sort((a,b)=>a.n.localeCompare(b.n))
+    }))`);
+    ok('Recovery bundle upload restores deleted docs, bills, items & signature, clears tombstones, fixes 041-050 & keeps custom docs',
+      recCheck.quoteCount >= 260 && recCheck.billCount >= 560 && recCheck.itemCount >= 500 &&
+      recCheck.hasCustomPi && !recCheck.hasBad47 && recCheck.hasSer001 && recCheck.hasSig &&
+      recCheck.clearedDocTombstone && recCheck.clearedBillTombstone && !recCheck.hasJunkCust &&
+      recCheck.inv41_50.length === 10 &&
+      recCheck.inv41_50[0].g === 517389 && recCheck.inv41_50[6].g === 104312 && recCheck.inv41_50[9].g === 16520,
+      JSON.stringify(recCheck));
   }
 
   ok('no script errors', errors.length === 0, errors.slice(0, 3).join(' || '));

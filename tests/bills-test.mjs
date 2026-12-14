@@ -118,10 +118,29 @@ try {
     s('kind','sale');s('party','Walk-in customer');s('total','2500');s('taxable','2500');s('mode','cash');document.querySelector('#billQueue [data-bq-save]').click();})()`); await sleep(500);
   check('a bill typed in by hand is saved', (await js(`document.querySelectorAll('#billBody tr[data-bill]').length`)) === 4);
 
+  // Purchase Register row delete opens GitHub-style type-to-confirm modal requiring exact bill number
+  const regDelPre = await js(`(()=>{const d=document.querySelector('[data-pur-del]');if(!d)return null;const cnt=document.querySelectorAll('[data-pur-del]').length;d.click();return {cnt,open:!document.getElementById('deleteConfirmDialog').hidden,exp:document.getElementById('delConfirmExpected').textContent,dis:document.getElementById('delConfirmOk').disabled};})()`);
+  await js(`(()=>{const i=document.getElementById('delConfirmInput');i.value='WRONG';i.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  const stillDis = await js(`document.getElementById('delConfirmOk').disabled`);
+  await js(`document.getElementById('delConfirmCancel').click()`); await sleep(150);
+  const afterCancelCnt = await js(`document.querySelectorAll('[data-pur-del]').length`);
+  // Now test actual type-to-confirm delete on the first Purchase Register row
+  await js(`document.querySelector('[data-pur-del]').click()`); await sleep(150);
+  await js(`(()=>{const i=document.getElementById('delConfirmInput');i.value=document.getElementById('delConfirmExpected').textContent;i.dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('delConfirmOk').click();})()`);
+  await sleep(150);
+  const afterDelCnt = await js(`document.querySelectorAll('[data-pur-del]').length`);
+  check('Annual Purchase Register delete requires typing exact invoice number, Cancel preserves, matching text deletes',
+    !!regDelPre && regDelPre.open && !!regDelPre.exp && regDelPre.dis && stillDis &&
+    afterCancelCnt === regDelPre.cnt && afterDelCnt === regDelPre.cnt - 1,
+    JSON.stringify({ regDelPre, stillDis, afterCancelCnt, afterDelCnt }));
+
   // restore a backup that carries bills
   await js(`(async()=>{const b={version:2,settings:{company:{name:'X',gst:'36GKYPS9767L1ZG'}},customers:[],items:[],quotes:[],
      bills:[{id:'bkp1',kind:'purchase',party:'From backup',gstin:'',billNo:'B-1',date:'2026-10-01',taxable:100,cgst:9,sgst:9,igst:0,total:118,mode:'cash',note:'',source:'test',createdAt:'2026-10-01T00:00:00Z'}]};
      const f=new File([JSON.stringify(b)],'b.json',{type:'application/json'});const inp=document.getElementById('importFile');const dt=new DataTransfer();dt.items.add(f);inp.files=dt.files;inp.dispatchEvent(new Event('change',{bubbles:true}));
+     for(let w=0;w<20&&document.getElementById('deleteConfirmDialog').hidden;w++)await new Promise(r=>setTimeout(r,80));
+     const di=document.getElementById('delConfirmInput');
+     if(di&&!document.getElementById('deleteConfirmDialog').hidden){di.value='REPLACE';di.dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('delConfirmOk').click();}
      await new Promise(r=>setTimeout(r,1500));})()`);
   await js(`document.querySelector('#tabs .tab[data-view="home"]').click(); document.querySelector('#tabs .tab[data-view="bills"]').click()`); await sleep(600);
   await js(`document.querySelector('#billPeriod [data-period="all"]').click()`); await sleep(300);

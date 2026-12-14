@@ -1002,6 +1002,47 @@ press Save. If a name fits two customers or two products, it asks which one.
 - What is sent to the AI: the conversation, the open document, and only the customers and products whose names match
   the words typed — never the whole database.
 
+### Questions, actions, memory, look and voice (13 December 2026)
+
+These are answered **on the device, from your own data** — no AI, no internet, no daily limit:
+
+| Say | What happens |
+|---|---|
+| `who owes us?` · `how much does ARMTEC owe` | Balances, oldest first, with **Open** and **WhatsApp** on each invoice |
+| `sales this month` · `sales last month` · `sales this year` | Invoices, total with and without GST, less credit notes |
+| `last rate for 2 inch flange` · `last rate for gasket to DELHI STEEL` | The newest rates given, with the document |
+| `which quotations got no reply` | The follow-up list |
+| `received 50,000 from ARMTEC by cheque` | A card shows which invoices it goes against (oldest first); **Record payment** saves it |
+| `make invoice from quotation 45` | A card; **Make invoice** opens it unsaved for you to check |
+| `open INV/012/26-27` · `open last challan for KUMAR` | Opens it |
+| `remind overdue customers` | One **WhatsApp** button per overdue invoice, message filled in |
+| `same as last time for ARMTEC` | A new document with their last items and rates — unsaved |
+| `usual items for ARMTEC` | What they take most, with last rates; one press starts a quotation |
+| `make the header a little bigger` · `text smaller` · `logo bigger` · `company name colour blue` | Changes the look at once, for every document, with **Undo** |
+| `today` | The daily summary (it also appears once a day when the chat opens) |
+
+Nothing that changes data happens until its button is pressed, and a card's button works once. The **mic** speaks
+instead of typing (English, or తె for Telugu — tap the small EN/తె under the mic); it needs Chrome or Edge, and the
+microphone allowed for the site. Telugu speech is understood for questions like బాకీ / అమ్మకాలు; customer names are
+matched best when they are spoken or typed in English letters.
+
+## Google Drive copy, PO number, round off and the rest (13 December 2026)
+
+- **Google Drive copy** — More → Cloud backup → **Connect Google Drive** (once, on the website). Every signed-in
+  device then puts the day's backup in the **SSV Backups** folder in your Drive; newest 30 kept, then one a month.
+  Setup: `supabase/SETUP.md`, step 10. Google's permission is kept on the server, encrypted — never on a device.
+- **Newer work from another device** comes in by itself at start-up when that is plainly safe (nothing in conflict,
+  nothing removed, no number used twice). Otherwise the "Add it" banner shows the full preview, as before.
+- **Customer PO no. and PO date** — under More on the document; printed as `PO NO … dt …` on invoices, challans and
+  credit notes.
+- **Round off** — when the grand total is rounded to the rupee, the printed page shows the `Round off` line (−0.40).
+- **Letterhead size** — Settings → Logo & page → *Letterhead size (%)*, 80–130. Screen, print, PDF and Word follow it.
+- **Delete box** — ordinary deletes also unlock with the word `DELETE`; the dangerous ones (payments recorded, erase
+  everything, replace all data) still need exactly what is shown.
+- **New version** — the website says *A new version of the app is ready — Reload* after a release.
+- **Before a deploy** — `node check-before-deploy.mjs` runs every test, builds `web/dist` and checks nothing private
+  went in. It never deploys; it prints the command when everything is green.
+
 ## Changing the printed page
 
 The printed document lives in exactly two places, separate from the rest of the app:
